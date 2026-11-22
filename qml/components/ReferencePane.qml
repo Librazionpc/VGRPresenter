@@ -73,19 +73,26 @@ Item {
         return b.name + " " + root.chapterNumber
     }
     property var searchResults: []
-    property real booksColWidth: Number(SettingsService.values["session.referencePaneBooksWidth"] ?? 150)
-    property real chaptersColWidth: Number(SettingsService.values["session.referencePaneChaptersWidth"] ?? 52)
-    property real previewColWidth: Number(SettingsService.values["session.referencePanePreviewWidth"] ?? Math.max(320, Math.min(420, root.width * 0.3)))
+    // ---- The columns: one set of widths per tab -------------------------------
+    // Scripture and The Table are the same component, and one shared set of widths meant dragging a column in one tab
+    // silently moved the other tab's columns. Each tab keeps its own keys (the store carries an older reader's shared
+    // widths over to both tabs, once, when it loads).
+    readonly property string widthKeyPrefix:
+        "session." + ((root.adapter && root.adapter.optionsPrefix) ? String(root.adapter.optionsPrefix) : "reference")
+        + "ReferencePane"
+    property real booksColWidth: Number(SettingsService.values[root.widthKeyPrefix + "BooksWidth"] ?? 150)
+    property real chaptersColWidth: Number(SettingsService.values[root.widthKeyPrefix + "ChaptersWidth"] ?? 52)
+    property real previewColWidth: Number(SettingsService.values[root.widthKeyPrefix + "PreviewWidth"] ?? Math.max(320, Math.min(420, root.width * 0.3)))
     // Whether a width was already remembered before this pane ever auto-widened the chapters column for titles (below) - if so, that
     // remembered width IS the user's choice, and the auto-widen must not override it.
-    readonly property bool chaptersWidthRemembered: SettingsService.values["session.referencePaneChaptersWidth"] !== undefined
+    readonly property bool chaptersWidthRemembered: SettingsService.values[root.widthKeyPrefix + "ChaptersWidth"] !== undefined
     Timer {
         id: saveColumnWidthsTimer
         interval: 500
         onTriggered: {
-            SettingsService.setValue("session.referencePaneBooksWidth", Math.round(root.booksColWidth))
-            SettingsService.setValue("session.referencePaneChaptersWidth", Math.round(root.chaptersColWidth))
-            SettingsService.setValue("session.referencePanePreviewWidth", Math.round(root.previewColWidth))
+            SettingsService.setValue(root.widthKeyPrefix + "BooksWidth", Math.round(root.booksColWidth))
+            SettingsService.setValue(root.widthKeyPrefix + "ChaptersWidth", Math.round(root.chaptersColWidth))
+            SettingsService.setValue(root.widthKeyPrefix + "PreviewWidth", Math.round(root.previewColWidth))
         }
     }
     onBooksColWidthChanged: saveColumnWidthsTimer.restart()

@@ -561,3 +561,65 @@ void TestAppSettingsShippedBaseline() {
     CHECK(plain.GetString("appearance.accent") == "purple" && plain.GetString("appearance.theme") == "light");
     (void)Fs().RemoveAll(kRoot);
 }
+// The reference pane is one component shown by two tabs (Scripture and The Table). Every option it offers belongs to
+// the tab it was changed in: changing one tab's max words, numbers, split or columns must leave the other's alone.
+void TestReferencePaneSettingsArePerTab() {
+    (void)Fs().RemoveAll(kRoot);
+    const std::string file = kRoot + "/settings.json";
+    {
+        st::AppSettings s(file);
+        CHECK(s.Load().ok());
+
+        // The shipped defaults, read through the pane's own two entry points.
+        const auto scripture = s.Scripture();
+        const auto table = s.TheTable();
+        CHECK(scripture.maxPerSlide == 3 && table.maxPerSlide == 1);   // the one deliberate difference
+        CHECK(s.GetInt("session.tableReferencePaneBooksWidth") == 150);
+        CHECK(s.GetInt("session.scriptureReferencePaneBooksWidth") == 150);
+
+        // Scripture chooses; The Table keeps every one of its own.
+        CHECK(s.Set("scripture.wordsPerSlide", J::Number(28)).ok());
+        CHECK(s.Set("scripture.splitLongVerses", J::Bool(true)).ok());
+        CHECK(s.Set("scripture.verseNumbers", J::Bool(false)).ok());
+        CHECK(s.Set("scripture.template", J::String("tpl-a")).ok());
+        CHECK(s.Set("session.scriptureReferencePaneBooksWidth", J::Number(200)).ok());
+        CHECK(s.GetInt("table.wordsPerSlide") == table.wordsPerSlide);
+        CHECK(s.GetBool("table.splitLongVerses") == table.splitLongItems);
+        CHECK(s.GetBool("table.verseNumbers") == table.numbers);
+        CHECK(s.GetString("table.template") != "tpl-a");
+        CHECK(s.GetInt("session.tableReferencePaneBooksWidth") == 150);
+        CHECK(s.Scripture().wordsPerSlide == 28 && s.Scripture().splitLongItems);
+
+        // And back: The Table chooses, Scripture's choices stand.
+        CHECK(s.Set("table.wordsPerSlide", J::Number(44)).ok());
+        CHECK(s.Set("table.splitLongVerses", J::Bool(false)).ok());
+        CHECK(s.GetInt("scripture.wordsPerSlide") == 28);
+        CHECK(s.GetBool("scripture.splitLongVerses"));
+        CHECK(s.GetInt("session.scriptureReferencePaneBooksWidth") == 200);
+        CHECK(s.TheTable().wordsPerSlide == 44 && !s.TheTable().splitLongItems);
+    }
+    // Both tabs' choices come back after a restart, each under its own key.
+    st::AppSettings again(file);
+    CHECK(again.Load().ok());
+    CHECK(again.GetInt("scripture.wordsPerSlide") == 28);
+    CHECK(again.GetInt("table.wordsPerSlide") == 44);
+    CHECK(again.GetInt("session.scriptureReferencePaneBooksWidth") == 200);
+    CHECK(again.GetInt("session.tableReferencePaneBooksWidth") == 150);
+
+    // An older file's shared widths carry over to both tabs when it loads, once: a tab that already chose keeps its own
+    // choice, and the retired shared key stops answering.
+    (void)Fs().RemoveAll(kRoot);
+    const std::string older = kRoot + "/settings.json";
+    CHECK(Fs().WriteAtomic(older, "{\"version\":1,\"settings\":{\"session.referencePaneBooksWidth\":200,"
+                                   "\"session.referencePaneChaptersWidth\":90,"
+                                   "\"session.tableReferencePaneChaptersWidth\":70}}")
+              .ok());
+    st::AppSettings carried(older);
+    CHECK(carried.Load().ok());
+    CHECK(carried.GetInt("session.scriptureReferencePaneBooksWidth") == 200);   // carried over
+    CHECK(carried.GetInt("session.tableReferencePaneBooksWidth") == 200);
+    CHECK(carried.GetInt("session.scriptureReferencePaneChaptersWidth") == 90);
+    CHECK(carried.GetInt("session.tableReferencePaneChaptersWidth") == 70);     // already its own
+    CHECK(carried.GetInt("session.referencePaneBooksWidth") == 150);            // retired: its default again
+    (void)Fs().RemoveAll(kRoot);
+}

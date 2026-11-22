@@ -237,9 +237,17 @@ std::vector<SettingDef> BuildDefinitions() {
     d.push_back(Choice("session.slideView", "session", "Slide view", "grid", {
         C("grid", "Grid"), C("list", "List"), C("lyrics", "Lyrics"),
     }));
+    // The shared widths, kept only so a reader who already has them keeps their columns (the pane reads them once).
     d.push_back(IntRange("session.referencePaneBooksWidth", "session", "Reference books column width", 150, 50, 340));
     d.push_back(IntRange("session.referencePaneChaptersWidth", "session", "Reference chapters column width", 52, 40, 420));
     d.push_back(IntRange("session.referencePanePreviewWidth", "session", "Reference preview column width", 360, 260, 560));
+    // One set per tab: the pane is one component, and one shared set meant a column dragged in Scripture moved The Table's.
+    d.push_back(IntRange("session.scriptureReferencePaneBooksWidth", "session", "Scripture books column width", 150, 50, 340));
+    d.push_back(IntRange("session.scriptureReferencePaneChaptersWidth", "session", "Scripture chapters column width", 52, 40, 420));
+    d.push_back(IntRange("session.scriptureReferencePanePreviewWidth", "session", "Scripture preview column width", 360, 260, 560));
+    d.push_back(IntRange("session.tableReferencePaneBooksWidth", "session", "The Table books column width", 150, 50, 340));
+    d.push_back(IntRange("session.tableReferencePaneChaptersWidth", "session", "The Table chapters column width", 52, 40, 420));
+    d.push_back(IntRange("session.tableReferencePanePreviewWidth", "session", "The Table preview column width", 360, 260, 560));
     d.push_back(IntRange("session.projectsColumnWidth", "session", "Projects column width", -1, -1, 560));
     d.push_back(IntRange("session.outputsColumnWidth", "session", "Output monitors column width", -1, -1, 560));
     d.push_back(IntRange("session.templateColumnWidth", "session", "Template column width", -1, -1, 560));
@@ -348,6 +356,22 @@ Result<void> AppSettings::Load() {
             if (value.ToString() == def->dflt.ToString()) continue;   // same as the code default: nothing to adopt
             values_[key] = value;
         }
+    }
+
+    // The reference pane used to share its three column widths between Scripture and The Table. Each tab keeps its own
+    // now: a reader who already has widths gets them in both tabs, and the shared key is retired once it has carried
+    // them over (it is declared only so an older file still reads).
+    struct WidthCarry { std::string_view suffix; std::string_view shared; };
+    for (const WidthCarry carry : {WidthCarry{"BooksWidth", "session.referencePaneBooksWidth"},
+                                   WidthCarry{"ChaptersWidth", "session.referencePaneChaptersWidth"},
+                                   WidthCarry{"PreviewWidth", "session.referencePanePreviewWidth"}}) {
+        const auto shared = values_.find(carry.shared);
+        if (shared == values_.end()) continue;
+        for (const std::string_view tab : {"scripture", "table"}) {
+            const std::string own = std::format("session.{}ReferencePane{}", tab, carry.suffix);
+            if (!values_.contains(own)) values_[own] = shared->second;
+        }
+        values_.erase(shared);
     }
     return {};
 }

@@ -991,10 +991,11 @@ void TestTheTableMappedText() {
                                 "Another sermon begins with a different opening line of text for the mapped test.\n\n"
                                 "And a closing paragraph about believing that reads long enough to be kept as text.").ok());
     }
+    // The cache's text blob (it used to be a per-run "<library>.text.<seq>-<tick>" swap).
     const auto textFiles = [&] {
         size_t n = 0;
         for (const auto& e : std::filesystem::directory_iterator(dir))
-            if (e.path().filename().string().find(".text.") != std::string::npos) ++n;
+            if (e.path().filename().string().find(".cache.text") != std::string::npos) ++n;
         return n;
     };
 
@@ -1023,11 +1024,12 @@ void TestTheTableMappedText() {
                                 "With another paragraph following it so that the chapter holds two of them.").ok());
         CHECK(lib->Save().ok());
     }
-    // The library is gone, but a copied verse still reads (it shares what keeps the file alive), and the file stays until it goes too.
+    // The library is gone, but a copied verse still reads (it shares what keeps the file alive). The blob is the CACHE's
+    // text now, not a per-run swap: it stays for the next launch.
     CHECK(textFiles() == 1);
     CHECK(keptCopy.size() == 2 && keptCopy[1].text == para2);
     keptCopy.clear();
-    CHECK(textFiles() == 0);
+    CHECK(textFiles() == 1);
 
     {
         auto lib = lib::TheTableLibrary::Open(file);   // reload from the saved JSON
@@ -1039,6 +1041,139 @@ void TestTheTableMappedText() {
             CHECK(ch.value().verses[0].text.view().rfind("A third sermon", 0) == 0);
     }
     lib::TheTableLibrary::SetMapThresholdBytes(4u << 20);
-    CHECK(textFiles() == 0);
+    CHECK(textFiles() == 1);   // (the cache outlives the library object)
+    std::filesystem::remove_all(dir);
+}
+
+// The persisted cache (TheTableLibrary::Load): an unchanged library is adopted on the next launch (its text is mapped,
+// nothing is parsed or tokenized), a note RE-KEYS it, an import drops it, and a torn payload, a missing key or a moved
+// library file is discarded rather than trusted.
+void TestTheTableCache() {
+    const std::string dir = kRoot + "/cache";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string file = dir + "/table.json";
+    const std::string cacheFile = file + ".cache";
+    const std::string keyFile = file + ".cache.key";
+    const auto exists = [](const std::string& path) {
+        std::error_code ec;
+        return std::filesystem::exists(path, ec);
+    };
+    // Same bytes, a new modification time: what an external rewrite of the library looks like.
+    const auto touch = [&](const std::string& path) {
+        std::string bytes;
+        {
+            std::ifstream in(path, std::ios::binary);
+            bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        WriteFileBytes(path, bytes);
+    };
+
+    lib::TheTableLibrary::SetMapThresholdBytes(0);
+    {
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(lib->ImportSermon("downloads/1953/53_0217_Only_Believe.txt",
+                                "Only believe, all things are possible to them that believe.\n\n"
+                                "The second paragraph carries more words so it survives the length filter easily, cached.").ok());
+        CHECK(lib->ImportSermon("downloads/1954/54_0101_Second_Sermon.txt",
+                                "Another sermon begins with a different opening line of text for the cache test.\n\n"
+                                "And a closing paragraph about believing that reads long enough to be kept as text.").ok());
+    }
+    // The first real load builds the cache; the word-list pass adds its words and blooms to it.
+    {
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(!lib->LoadedFromCache());
+        CHECK(exists(cacheFile) && exists(keyFile));
+        CHECK(lib->IndexVocabularyWithSearchEngine().ok());
+    }
+
+    // 1. AN UNCHANGED LIBRARY IS ADOPTED ON THE NEXT LAUNCH, and it still reads and searches.
+    {
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(lib->LoadedFromCache());
+        auto ch = lib->GetChapter("Y1953", 1);
+        CHECK(ch.ok() && ch.value().verses.size() == 2);
+        if (ch.ok() && ch.value().verses.size() == 2)
+            CHECK(ch.value().verses[1].text.view().find("cached") != std::string::npos);
+        auto hits = lib->Search("believing paragraph");
+        CHECK(hits.ok() && !hits.value().empty());
+        // The word list and blooms came back with the cache: no second walk of every paragraph.
+        CHECK(lib->IndexVocabularyWithSearchEngine().ok());
+        CHECK(lib->Books().size() == 2);
+    }
+
+    // 2. A NOTE RE-KEYS THE CACHE: the paragraph text did not change, so the next launch still maps.
+    {
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(lib->LoadedFromCache());
+        CHECK(lib->AddNote("Y1953", 1, 1, "a note to keep").ok());
+    }
+    {
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(lib->LoadedFromCache());
+        auto notes = lib->Notes();
+        CHECK(notes.ok() && notes.value().size() == 1);
+        if (notes.ok() && !notes.value().empty())
+            CHECK(notes.value().front().text == "a note to keep");
+    }
+
+    // 3. A TORN PAYLOAD IS DISCARDED, not trusted (half the bytes, the key still naming the whole).
+    {
+        std::string bytes;
+        {
+            std::ifstream in(cacheFile, std::ios::binary);
+            bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        CHECK(bytes.size() > 16);
+        WriteFileBytes(cacheFile, bytes.substr(0, bytes.size() / 2));
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(!lib->LoadedFromCache());
+        auto ch = lib->GetChapter("Y1954", 1);
+        CHECK(ch.ok() && ch.value().verses.size() == 2);
+    }
+    // 4. A MISSING KEY IS NOT ENOUGH: the load above rebuilt the set, and one missing file discards all of it.
+    {
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(lib->LoadedFromCache());
+    }
+    {
+        std::filesystem::remove(keyFile);
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(!lib->LoadedFromCache());
+    }
+    {
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(lib->LoadedFromCache());
+    }
+
+    // 5. THE LIBRARY MOVED (same bytes, later mtime): parsed again, and a fresh cache taken after that.
+    {
+        touch(file);
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(!lib->LoadedFromCache());
+        CHECK(lib->Books().size() == 2);
+    }
+    {
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(lib->LoadedFromCache());
+    }
+
+    // 6. AN IMPORT DROPS THE CACHE: its blobs no longer hold every paragraph, so nothing may name them.
+    {
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(lib->LoadedFromCache());
+        CHECK(lib->ImportSermon("downloads/1955/55_0301_Third_Sermon.txt",
+                                "A third sermon added after the load has its own paragraph of sufficient length.\n\n"
+                                "With another paragraph following it so that the chapter holds two of them.").ok());
+    }
+    CHECK(!exists(keyFile));
+    {
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(!lib->LoadedFromCache());
+        CHECK(lib->Books().size() == 3);
+        auto ch = lib->GetChapter("Y1955", 1);
+        CHECK(ch.ok() && ch.value().verses.size() == 2);
+    }
+    lib::TheTableLibrary::SetMapThresholdBytes(4u << 20);
     std::filesystem::remove_all(dir);
 }

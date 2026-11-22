@@ -1516,6 +1516,7 @@ TheTableLibrary::TheTableLibrary(std::string filePath) : filePath_(std::move(fil
 std::shared_ptr<TheTableLibrary> TheTableLibrary::Open(const std::string& filePath) {
     auto lib = std::shared_ptr<TheTableLibrary>(new TheTableLibrary(filePath));
     (void)lib->Load();   // a missing file is an empty library, not an error
+    lib->StoreCacheAfterLoad();   // (after Load's locks are gone: writing the cache is a file write)
     return lib;
 }
 
@@ -1526,7 +1527,20 @@ Result<void> TheTableLibrary::Save() const {
         std::shared_lock<std::shared_mutex> lock(mutex_);
         snapshot = books_;
     }
-    return Persist(snapshot);
+    const auto saved = Persist(snapshot);
+    if (!saved.ok())
+        return saved;
+    // The cache is keyed on this file's size and modification time, and this write just moved both. A save that carried
+    // only a note or a highlight left the paragraph text alone, so the cache is RE-KEYED to the new file and the next
+    // launch still maps instead of parsing 110 MB again; an import changed the text itself, and then the cache is
+    // dropped and rebuilt by the load that follows.
+    if (cacheDirty_.exchange(false)) {
+        cacheWritable_.store(false);
+        DropCacheKey();
+    } else {
+        RefreshCacheAfterSave();
+    }
+    return Ok();
 }
 
 Result<void> TheTableLibrary::Persist(const std::vector<TheTableBook>& books) const {
@@ -1704,19 +1718,114 @@ long long IntOf(std::string_view valueText) {
 // stays the one source of truth, this one is rebuilt on every Load and removed with the last verse that uses it (and a
 // crash's leftovers are removed by the next Load).
 std::atomic<size_t> gMapThresholdBytes{4u << 20};   // a library file smaller than this keeps its text on the heap
-std::atomic<uint64_t> gBlobSeq{0};
 
 struct TextBlob {
     std::shared_ptr<const platform::IMappedFile> map;
     std::string path;
+    // A per-run swap is removed with the last verse that reads it. The persisted cache's blobs are NOT: they ARE the
+    // next launch's text, so removing them would undo the cache (see Load).
+    bool ownsFile = true;
     ~TextBlob() {
         map.reset();   // the file cannot be removed while it is mapped
+        if (!ownsFile) return;
         // (std::filesystem, not the platform accessor: this can run while the process is shutting down)
         std::error_code ec;
         const std::u8string p(reinterpret_cast<const char8_t*>(path.data()), path.size());
         std::filesystem::remove(std::filesystem::path(p), ec);
     }
 };
+
+// ---- THE PERSISTED CACHE (see TheTableLibrary::Load) ---------------------------------------------------------
+// Opening The Table used to cost the whole JSON parse (~110 MB, seconds) and then a second walk of every paragraph to
+// build the word list, on EVERY launch. What those passes produce is kept beside the library now, keyed on that
+// file's size and modification time:
+//
+//   <library>.cache.text    every paragraph's bytes (what each verse borrows; mapped, not heap)
+//   <library>.cache.lower   the same bytes lowercased (what Search scans)
+//   <library>.cache         the structure: books, sermons, each paragraph's span in the text, headings, notes,
+//                           highlights, the word list and the per-sermon word blooms
+//   <library>.cache.key     which library the three above were made from, plus the payload's size and hash —
+//                           WRITTEN LAST, so a payload without a matching key is never trusted
+//
+// The key is removed before any file it names is replaced, and the payload is written with an atomic replace, so a
+// crash, a kill or a half-written file leaves either the previous consistent cache or none at all. The reader trusts
+// nothing it cannot check: magic, version, library size + mtime, all three file sizes, the payload's hash, and that the
+// spans cover the text blob exactly; the first disagreement discards the whole set and the library is parsed instead.
+namespace tcache {
+constexpr char kMagic[8] = { 'B', 'P', 'S', 'T', 'C', 'H', '0', '1' };
+constexpr char kEnd[8] = { 'B', 'P', 'S', 'T', 'E', 'N', 'D', '0' };
+constexpr uint32_t kVersion = 2;
+constexpr size_t kKeyBytes = 8 + 4 + 8 + 8 + 8 + 8 + 8 + 8 + 8;   // magic version size mtime text lower payload hash end
+
+inline uint64_t Hash(const uint8_t* bytes, size_t n) {
+    uint64_t h = 1469598103934665603ull;   // FNV-1a: the payload is a few MB and a torn write must not pass
+    for (size_t i = 0; i < n; ++i) {
+        h ^= bytes[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+struct Writer {
+    std::string bytes;
+    void Raw(const char* p, size_t n) { bytes.append(p, n); }
+    void U8(uint8_t v) { bytes.push_back(static_cast<char>(v)); }
+    void U32(uint32_t v) { for (int i = 0; i < 4; ++i) U8(static_cast<uint8_t>(v >> (8 * i))); }
+    void U64(uint64_t v) { for (int i = 0; i < 8; ++i) U8(static_cast<uint8_t>(v >> (8 * i))); }
+    void I32(int32_t v) { U32(static_cast<uint32_t>(v)); }
+    void I64(int64_t v) { U64(static_cast<uint64_t>(v)); }
+    void Str(std::string_view s) {
+        U32(static_cast<uint32_t>(s.size()));
+        bytes.append(s);
+    }
+};
+
+struct Reader {
+    const uint8_t* p = nullptr;
+    size_t n = 0;
+    size_t at = 0;
+    bool ok = true;
+    Reader() = default;
+    explicit Reader(const std::vector<uint8_t>& bytes) : p(bytes.data()), n(bytes.size()) {}
+    bool Need(size_t count) {
+        if (!ok || at > n || count > n - at) {
+            ok = false;
+            return false;
+        }
+        return true;
+    }
+    void Raw(void* out, size_t count) {
+        if (!Need(count)) return;
+        std::memcpy(out, p + at, count);
+        at += count;
+    }
+    uint8_t U8() { return Need(1) ? p[at++] : 0; }
+    uint32_t U32() {
+        uint32_t v = 0;
+        for (int i = 0; i < 4; ++i) v |= static_cast<uint32_t>(U8()) << (8 * i);
+        return v;
+    }
+    uint64_t U64() {
+        uint64_t v = 0;
+        for (int i = 0; i < 8; ++i) v |= static_cast<uint64_t>(U8()) << (8 * i);
+        return v;
+    }
+    int32_t I32() { return static_cast<int32_t>(U32()); }
+    int64_t I64() { return static_cast<int64_t>(U64()); }
+    // A length-prefixed string; `maxLen` stops a damaged length from asking for gigabytes.
+    std::string Str(size_t maxLen) {
+        const uint32_t len = U32();
+        if (!ok || len > maxLen || !Need(len)) {
+            ok = false;
+            return {};
+        }
+        std::string s(reinterpret_cast<const char*>(p + at), len);
+        at += len;
+        return s;
+    }
+    bool AtEnd() const { return ok && at == n; }
+};
+} // namespace tcache
 
 // One sermon's tree -> the library's own structure. The paragraph text MOVES out of the tree (no copy).
 TheTableChapter ChapterFromJson(J& cv) {
@@ -1754,6 +1863,44 @@ TheTableChapter ChapterFromJson(J& cv) {
 
 void TheTableLibrary::SetMapThresholdBytes(size_t bytes) { gMapThresholdBytes.store(bytes); }
 
+namespace {
+// Notes and highlights out of a library file's two sections. Older files carry neither (both stay empty then), and a
+// damaged note is skipped while the rest are read — the rule Load has always had. Shared with AdoptCache, which reads
+// exactly these two sections from the library file because USER DATA IS NOT IN THE CACHE PAYLOAD: it changes without the
+// sermon text changing, and one source of truth means it can never disagree with what Save wrote.
+void ReadUserSections(std::string_view notesText, std::string_view highlightsText,
+                      std::map<std::string, TableNote>& notes,
+                      std::map<std::string, bool>& highlights) {
+    if (!notesText.empty() && notesText.front() == '[') {
+        (void)EachElement(notesText, [&](std::string_view noteText) {
+            auto parsed = json::Parse(noteText);
+            if (!parsed.ok()) return true;   // skip a damaged entry, keep the rest
+            const J& nv = parsed.value();
+            TableNote note;
+            note.id = std::string(nv.Find("id") ? nv.Find("id")->asString() : "");
+            note.ref = std::string(nv.Find("ref") ? nv.Find("ref")->asString() : "");
+            note.bookId = std::string(nv.Find("bookId") ? nv.Find("bookId")->asString() : "");
+            note.chapter = static_cast<int>(nv.Find("chapter") ? nv.Find("chapter")->asInt() : 0);
+            note.verse = static_cast<int>(nv.Find("verse") ? nv.Find("verse")->asInt() : 0);
+            note.text = std::string(nv.Find("text") ? nv.Find("text")->asString() : "");
+            note.createdMs = static_cast<int64_t>(nv.Find("createdMs") ? nv.Find("createdMs")->asNumber() : 0.0);
+            note.modifiedMs = static_cast<int64_t>(nv.Find("modifiedMs") ? nv.Find("modifiedMs")->asNumber() : 0.0);
+            if (note.bookId.empty() || note.text.empty())
+                return true;
+            notes[NoteKey(note.bookId, note.chapter, note.verse)] = std::move(note);
+            return true;
+        });
+    }
+    if (!highlightsText.empty() && highlightsText.front() == '[') {
+        (void)EachElement(highlightsText, [&](std::string_view hlText) {
+            const std::string key = TextOf(hlText);
+            if (!key.empty()) highlights[key] = true;
+            return true;
+        });
+    }
+}
+} // namespace
+
 Result<void> TheTableLibrary::Load() {
     // TEMPORARY PERF TRACE (the 13 s library open): every phase of the open is
     // timed and logged as one TheTableLoadPhases line at the end.
@@ -1762,6 +1909,16 @@ Result<void> TheTableLibrary::Load() {
     long long jsonParseMs = 0;
     long long chapterBuildMs = 0;
     auto& platform = platform::PlatformAccessor::Get();
+    // ---- THE PERSISTED CACHE, BEFORE ANY PARSING ---------------------------------------------------------------
+    // A launch whose library file is the one the cache was built from adopts it: the text and its lowercase copy are
+    // mapped, the structure comes back with them, and neither the JSON nor the word list is walked again. A cache that
+    // cannot be fully checked is discarded here and the library file is parsed below, which rebuilds it.
+    cacheTextPath_ = filePath_ + ".cache.text";
+    cacheLowerPath_ = filePath_ + ".cache.lower";
+    cachePayloadPath_ = filePath_ + ".cache";
+    cacheKeyPath_ = filePath_ + ".cache.key";
+    if (AdoptCache())
+        return Ok();
     const auto readStart = std::chrono::steady_clock::now();
     auto body = platform.Filesystem().ReadText(filePath_);
     const auto readEnd = std::chrono::steady_clock::now();
@@ -1793,26 +1950,30 @@ Result<void> TheTableLibrary::Load() {
         const size_t cut = filePath_.find_last_of("/\\");
         const std::string dir = cut == std::string::npos ? std::string(".") : filePath_.substr(0, cut);
         const std::string name_ = (cut == std::string::npos ? filePath_ : filePath_.substr(cut + 1));
-        const std::string stem = name_ + ".text.";
-        const std::string lowerStem = name_ + ".lower.";
-        // A crash or a kill leaves its file behind: remove those (one still mapped by another process cannot be, and stays).
+        // A crash or a kill leaves a per-run file behind (the old ".text.<seq>-<tick>" swap), and a torn cache build
+        // leaves its ".tmp": remove those (one still mapped by another process cannot be, and stays). The cache's own
+        // text/lower files are NOT touched here — they are the ones this load is about to replace, and the key that
+        // named them was already dropped.
         if (auto entries = platform.Filesystem().Enumerate(dir); entries.ok()) {
             for (const std::string& entry : entries.value()) {
                 const size_t slash = entry.find_last_of("/\\");
                 const std::string name = slash == std::string::npos ? entry : entry.substr(slash + 1);
-                if (name.rfind(stem, 0) == 0 || name.rfind(lowerStem, 0) == 0)
+                const bool perRun = name.rfind(name_ + ".text.", 0) == 0 || name.rfind(name_ + ".lower.", 0) == 0;
+                const bool torn = name.rfind(name_ + ".cache.text.tmp", 0) == 0
+                                  || name.rfind(name_ + ".cache.lower.tmp", 0) == 0;
+                if (perRun || torn)
                     (void)platform.Filesystem().Remove(entry);
             }
         }
-        const std::string stamp = std::to_string(++gBlobSeq) + "-"
-                                  + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-        blobPath = filePath_ + ".text." + stamp;
+        // The cache's own two blobs (see the tcache block): a plain write, because the key that named the previous
+        // pair is gone by now, so a half-written file can never be trusted by the next launch.
+        blobPath = filePath_ + ".cache.text";
         if (auto opened = platform.Filesystem().OpenWriteStream(blobPath); opened.ok())
             blobOut = std::move(opened.value());
         else
             blobFailed = true;
         // (only beside a text file: without one there is nothing to lowercase)
-        lowerPath = filePath_ + ".lower." + stamp;
+        lowerPath = filePath_ + ".cache.lower";
         if (blobOut) {
             if (auto opened = platform.Filesystem().OpenWriteStream(lowerPath); opened.ok())
                 lowerOut = std::move(opened.value());
@@ -1917,34 +2078,9 @@ Result<void> TheTableLibrary::Load() {
                 if (damage.empty()) damage = "a book or sermon in the library file is malformed";
             }
         }
-        // User data (older files carry none — both sections stay empty then).
-        if (!damaged && !notesText.empty() && notesText.front() == '[') {
-            (void)EachElement(notesText, [&](std::string_view noteText) {
-                auto parsed = json::Parse(noteText);
-                if (!parsed.ok()) return true;   // skip a damaged entry, keep the rest
-                const J& nv = parsed.value();
-                TableNote note;
-                note.id = std::string(nv.Find("id") ? nv.Find("id")->asString() : "");
-                note.ref = std::string(nv.Find("ref") ? nv.Find("ref")->asString() : "");
-                note.bookId = std::string(nv.Find("bookId") ? nv.Find("bookId")->asString() : "");
-                note.chapter = static_cast<int>(nv.Find("chapter") ? nv.Find("chapter")->asInt() : 0);
-                note.verse = static_cast<int>(nv.Find("verse") ? nv.Find("verse")->asInt() : 0);
-                note.text = std::string(nv.Find("text") ? nv.Find("text")->asString() : "");
-                note.createdMs = static_cast<int64_t>(nv.Find("createdMs") ? nv.Find("createdMs")->asNumber() : 0.0);
-                note.modifiedMs = static_cast<int64_t>(nv.Find("modifiedMs") ? nv.Find("modifiedMs")->asNumber() : 0.0);
-                if (note.bookId.empty() || note.text.empty())
-                    return true;
-                loadedNotes[NoteKey(note.bookId, note.chapter, note.verse)] = std::move(note);
-                return true;
-            });
-        }
-        if (!damaged && !highlightsText.empty() && highlightsText.front() == '[') {
-            (void)EachElement(highlightsText, [&](std::string_view hlText) {
-                const std::string key = TextOf(hlText);
-                if (!key.empty()) loadedHighlights[key] = true;
-                return true;
-            });
-        }
+        // User data: notes and highlights (older files carry none — both stay empty then).
+        if (!damaged)
+            ReadUserSections(notesText, highlightsText, loadedNotes, loadedHighlights);
     }
     const auto parseEnd = std::chrono::steady_clock::now();
     if (damaged) {
@@ -1979,6 +2115,7 @@ Result<void> TheTableLibrary::Load() {
             auto blob = std::make_shared<TextBlob>();
             blob->map = map;
             blob->path = blobPath;
+            blob->ownsFile = false;   // the cached text: the next launch's, not this run's swap
             const std::shared_ptr<const void> keep = blob;
             // THE LOWERCASE COPY THE SEARCH SCANS (see TheTableVerse::lower), mapped beside the text and addressed by
             // the same spans. A copy that was not written whole is dropped and the file removed: the search then
@@ -1990,6 +2127,7 @@ Result<void> TheTableLibrary::Load() {
                     lowerBlob = std::make_shared<TextBlob>();
                     lowerBlob->map = lm.value();
                     lowerBlob->path = lowerPath;
+                    lowerBlob->ownsFile = false;   // part of the cache, like the text above
                 }
             }
             if (!lowerPath.empty() && !lowerBlob) {
@@ -2003,6 +2141,10 @@ Result<void> TheTableLibrary::Load() {
                     v.lower = VerseText::Borrowed(
                         std::string_view(lowerBlob->map->Data() + s.first, s.second), lowerBlob);
             });
+            // What the cache payload addresses its spans from, and the promise that those blobs are current.
+            cacheMappedBase_ = map->Data();
+            cacheMappedBytes_ = blobWritten;
+            cacheWritable_.store(true);
             Logger::Instance().Info(std::format("The Table text kept in a mapped file ({} paragraphs, {} MB{})",
                                                 spans.size(), blobWritten >> 20,
                                                 lowerBlob ? std::format(", {} MB of it lowercased for search",
@@ -2010,6 +2152,7 @@ Result<void> TheTableLibrary::Load() {
                                                           : std::string()),
                                     kModule);
         } else {
+            DropCacheKey();   // whatever text is on disk is not this library's any more
             if (!damaged && !spans.empty()) {
                 // Mapping (or a write) failed after some sermons had already moved out: give them their strings back.
                 auto bytes = platform.Filesystem().ReadBinary(blobPath);
@@ -2076,6 +2219,328 @@ Result<void> TheTableLibrary::Load() {
 
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
+// ---- the cache: read, write, key --------------------------------------------
+bool TheTableLibrary::AdoptCache() {
+    const auto startedAt = std::chrono::steady_clock::now();
+    auto& fs = platform::PlatformAccessor::Get().Filesystem();
+    const auto discard = [this] {
+        DiscardCacheFiles();
+        return false;
+    };
+    auto lib = fs.Metadata(filePath_);
+    if (!lib.ok() || !lib.value().isRegularFile)
+        return discard();   // no library file (or not a file): a cache beside it names nothing
+    // The key first: it is the only file written last, so its absence alone says "do not trust the rest".
+    auto keyBytes = fs.ReadBinary(cacheKeyPath_);
+    if (!keyBytes.ok() || keyBytes.value().size() != tcache::kKeyBytes)
+        return discard();
+    tcache::Reader k(keyBytes.value());
+    char magic[8] = {};
+    k.Raw(magic, 8);
+    const uint32_t version = k.U32();
+    const uint64_t libSize = k.U64();
+    const int64_t libMtime = k.I64();
+    const uint64_t textSize = k.U64();
+    const uint64_t lowerSize = k.U64();
+    const uint64_t payloadSize = k.U64();
+    const uint64_t payloadHash = k.U64();
+    char end[8] = {};
+    k.Raw(end, 8);
+    if (!k.ok || std::memcmp(magic, tcache::kMagic, 8) != 0 || version != tcache::kVersion
+        || std::memcmp(end, tcache::kEnd, 8) != 0)
+        return discard();
+    // THE LIBRARY MOVED (an import, a note, a re-scrape): the text beside it is no longer its text, so parse it and
+    // build a new cache. Size AND modification time, because either alone can repeat after a replace.
+    if (libSize != lib.value().sizeBytes || libMtime != lib.value().modifiedEpochNs
+        || textSize == 0 || lowerSize != textSize || payloadSize == 0)
+        return discard();
+    const auto payloadMeta = fs.Metadata(cachePayloadPath_);
+    const auto textMeta = fs.Metadata(cacheTextPath_);
+    const auto lowerMeta = fs.Metadata(cacheLowerPath_);
+    if (!payloadMeta.ok() || payloadMeta.value().sizeBytes != payloadSize
+        || !textMeta.ok() || textMeta.value().sizeBytes != textSize
+        || !lowerMeta.ok() || lowerMeta.value().sizeBytes != lowerSize)
+        return discard();   // a missing, short or foreign file: the set as a whole is not trustable
+    auto payload = fs.ReadBinary(cachePayloadPath_);
+    if (!payload.ok() || payload.value().size() != payloadSize
+        || tcache::Hash(payload.value().data(), payload.value().size()) != payloadHash)
+        return discard();   // torn or edited payload
+
+    std::vector<TheTableBook> books;
+    std::map<std::string, TableNote> notes;
+    std::map<std::string, bool> highlights;
+    std::vector<std::pair<std::string, uint32_t>> words;
+    std::unordered_map<std::string, WordBloom> blooms;
+    std::vector<std::pair<uint64_t, uint32_t>> spans;
+    {
+        // NOTES AND HIGHLIGHTS COME FROM THE LIBRARY FILE, not from the payload: they change without the sermon text
+        // changing (and a note edit re-keys the cache), and reading them from the one place Save writes means the two
+        // can never disagree. Only those two sections are read — the books are not parsed. The ~105 MB is let go before
+        // the text is mapped.
+        auto body = fs.ReadText(filePath_);
+        if (!body.ok())
+            return discard();
+        std::string_view notesText, highlightsText;
+        const bool rootOk = EachMember(body.value(), [&](std::string_view key, std::string_view value) {
+            if (key == "notes") notesText = value;
+            else if (key == "highlights") highlightsText = value;
+            return true;
+        });
+        if (!rootOk)
+            return discard();   // not a JSON object: the parse path below quarantines it
+        ReadUserSections(notesText, highlightsText, notes, highlights);
+    }
+    tcache::Reader r(payload.value());
+    const uint32_t bookCount = r.U32();
+    uint64_t nextSpan = 0;
+    for (uint32_t bi = 0; bi < bookCount && r.ok; ++bi) {
+        TheTableBook book;
+        book.id = r.Str(4096);
+        book.name = r.Str(4096);
+        book.order = r.I32();
+        const uint32_t chapterCount = r.U32();
+        if (!r.ok) break;
+        for (uint32_t ci = 0; ci < chapterCount && r.ok; ++ci) {
+            TheTableChapter ch;
+            ch.number = r.I32();
+            ch.title = r.Str(1u << 16);
+            ch.code = r.Str(4096);
+            const uint32_t verseCount = r.U32();
+            if (!r.ok) break;
+            for (uint32_t vi = 0; vi < verseCount && r.ok; ++vi) {
+                TheTableVerse v;
+                v.number = r.I32();
+                v.heading = r.Str(1u << 16);
+                const uint64_t off = r.U64();
+                const uint32_t len = r.U32();
+                if (!r.ok) break;
+                // Paragraphs are stored end to end and must cover the text blob exactly: a span list with a hole, an
+                // overlap or a byte past the end is a broken cache, not a library to show.
+                if (off != nextSpan || off + len > textSize) {
+                    r.ok = false;
+                    break;
+                }
+                nextSpan = off + len;
+                spans.emplace_back(off, len);
+                ch.verses.push_back(std::move(v));
+            }
+            if (r.ok) book.chapters.push_back(std::move(ch));
+        }
+        if (r.ok) books.push_back(std::move(book));
+    }
+    const uint32_t wordCount = r.U32();
+    words.reserve(wordCount < (1u << 20) ? wordCount : 0);
+    for (uint32_t i = 0; i < wordCount && r.ok; ++i) {
+        std::string word = r.Str(1u << 16);
+        const uint32_t df = r.U32();
+        if (!r.ok) break;
+        words.emplace_back(std::move(word), df);
+    }
+    const uint32_t bloomCount = r.U32();
+    blooms.reserve(bloomCount < 100000 ? bloomCount : 0);
+    for (uint32_t i = 0; i < bloomCount && r.ok; ++i) {
+        std::string id = r.Str(4096);
+        if (!r.ok) break;
+        if (!r.Need(sizeof(WordBloom))) {
+            r.ok = false;
+            break;
+        }
+        WordBloom bloom{};
+        std::memcpy(bloom.data(), r.p + r.at, sizeof(WordBloom));
+        r.at += sizeof(WordBloom);
+        blooms.emplace(std::move(id), bloom);
+    }
+    if (!r.AtEnd() || nextSpan != textSize)
+        return discard();
+    const auto textMap = fs.MapReadOnly(cacheTextPath_);
+    const auto lowerMap = fs.MapReadOnly(cacheLowerPath_);
+    if (!textMap.ok() || textMap.value()->Size() != textSize
+        || !lowerMap.ok() || lowerMap.value()->Size() != lowerSize) {
+        DropCacheKey();   // (a mapped file cannot be removed; stop trusting it)
+        return false;
+    }
+    auto textBlob = std::make_shared<TextBlob>();
+    textBlob->map = textMap.value();
+    textBlob->path = cacheTextPath_;
+    textBlob->ownsFile = false;
+    auto lowerBlob = std::make_shared<TextBlob>();
+    lowerBlob->map = lowerMap.value();
+    lowerBlob->path = cacheLowerPath_;
+    lowerBlob->ownsFile = false;
+    const std::shared_ptr<const platform::IMappedFile> text = textBlob->map;
+    const std::shared_ptr<const platform::IMappedFile> lower = lowerBlob->map;
+    const std::shared_ptr<const void> keepText = textBlob;
+    const std::shared_ptr<const void> keepLower = lowerBlob;
+    size_t assigned = 0;
+    for (TheTableBook& book : books)
+        for (TheTableChapter& ch : book.chapters)
+            for (TheTableVerse& v : ch.verses) {
+                if (assigned >= spans.size()) break;
+                const std::pair<uint64_t, uint32_t>& s = spans[assigned++];
+                v.text = VerseText::Borrowed(std::string_view(text->Data() + s.first, s.second), keepText);
+                v.lower = VerseText::Borrowed(std::string_view(lower->Data() + s.first, s.second), keepLower);
+            }
+    size_t sermons = 0;
+    for (const TheTableBook& book : books) sermons += book.chapters.size();
+    const size_t bookTotal = books.size();
+    const size_t bloomTotal = blooms.size();
+    const size_t wordTotal = words.size();
+    const size_t paragraphTotal = spans.size();
+    {
+        // The same pair a Load commit takes (see Load): an import or a search never sees half a library.
+        std::lock_guard<std::mutex> scanLock(scanMutex_);
+        std::unique_lock<std::shared_mutex> lock(mutex_);
+        std::sort(books.begin(), books.end(),
+                  [](const TheTableBook& a, const TheTableBook& b) { return a.order < b.order; });
+        books_ = std::move(books);
+        notes_ = std::move(notes);
+        highlights_ = std::move(highlights);
+        exactWordBlooms_ = std::move(blooms);
+        exactWordBloomsReady_ = !exactWordBlooms_.empty();
+        ++libraryRevision_;
+    }
+    cachedVocabulary_ = std::move(words);
+    cacheMappedBase_ = text->Data();
+    cacheMappedBytes_ = textSize;
+    cacheWritable_.store(true);
+    loadedFromCache_.store(true);
+    Logger::Instance().Info(std::format(
+        "TheTableLoadPhases cache total={} ms books={} sermons={} paragraphs={} text={} MB words={} blooms={}",
+        traceMs(startedAt, std::chrono::steady_clock::now()), bookTotal, sermons, paragraphTotal, textSize >> 20,
+        wordTotal, bloomTotal), kModule);
+    return true;
+}
+
+void TheTableLibrary::StoreCacheAfterLoad() {
+    // The cache's structure half — no word list yet (IndexVocabularyWithSearchEngine adds that when it runs), so even a
+    // launch that closes before the word-list pass finds a usable cache next time. Called OUTSIDE any lock: this writes
+    // a file, and a lock held across a file write is the pile-up the engine's lock-scope guard exists to prevent.
+    // AN ADOPTED CACHE IS NOT REWRITTEN: its payload already carries the word list and blooms, and replacing it with
+    // this (vocabulary-free) snapshot would throw them away on every launch.
+    if (!cacheWritable_.load() || loadedFromCache_.load())
+        return;
+    if (auto written = WriteCachePayload({}, {}); !written.ok())
+        Logger::Instance().Warning("The Table cache was not written: " + written.error().message, kModule);
+}
+
+void TheTableLibrary::DiscardCacheFiles() {
+    auto& fs = platform::PlatformAccessor::Get().Filesystem();
+    (void)fs.Remove(cacheKeyPath_);
+    (void)fs.Remove(cachePayloadPath_);
+    (void)fs.Remove(cacheTextPath_);
+    (void)fs.Remove(cacheLowerPath_);
+}
+
+void TheTableLibrary::DropCacheKey() const {
+    if (cacheKeyPath_.empty()) return;
+    (void)platform::PlatformAccessor::Get().Filesystem().Remove(cacheKeyPath_);
+}
+
+Result<void> TheTableLibrary::WriteCachePayload(
+    const std::vector<std::pair<std::string, uint32_t>>& words,
+    const std::unordered_map<std::string, WordBloom>& blooms) const {
+    if (!cacheWritable_.load() || cacheMappedBase_ == nullptr || cachePayloadPath_.empty())
+        return Error::Make(Err::Unsupported, kModule, "the library's text is not in a cacheable mapped file");
+    tcache::Writer w;
+    {
+        std::shared_lock<std::shared_mutex> lock(mutex_);
+        const char* base = cacheMappedBase_;
+        const char* end = base + cacheMappedBytes_;
+        w.U32(static_cast<uint32_t>(books_.size()));
+        for (const TheTableBook& book : books_) {
+            w.Str(book.id);
+            w.Str(book.name);
+            w.I32(book.order);
+            w.U32(static_cast<uint32_t>(book.chapters.size()));
+            for (const TheTableChapter& ch : book.chapters) {
+                w.I32(ch.number);
+                w.Str(ch.title);
+                w.Str(ch.code);
+                w.U32(static_cast<uint32_t>(ch.verses.size()));
+                for (const TheTableVerse& v : ch.verses) {
+                    const char* at = v.text.data();
+                    if (at == nullptr || at < base || at > end || static_cast<size_t>(end - at) < v.text.size())
+                        return Error::Make(Err::IoError, kModule,
+                                           "a paragraph is not in the mapped text; the cache was not written");
+                    w.I32(v.number);
+                    w.Str(v.heading);
+                    w.U64(static_cast<uint64_t>(at - base));
+                    w.U32(static_cast<uint32_t>(v.text.size()));
+                }
+            }
+        }
+    }
+    w.U32(static_cast<uint32_t>(words.size()));
+    for (const auto& [word, df] : words) {
+        w.Str(word);
+        w.U32(df);
+    }
+    w.U32(static_cast<uint32_t>(blooms.size()));
+    for (const auto& [id, bloom] : blooms) {
+        w.Str(id);
+        for (uint64_t word : bloom) w.U64(word);
+    }
+
+    auto& fs = platform::PlatformAccessor::Get().Filesystem();
+    auto lib = fs.Metadata(filePath_);
+    if (!lib.ok()) return lib.error();
+    // The payload replaces atomically (a file of its own), and the key naming it goes LAST: until that write lands a
+    // payload on disk is either the previous one (still named by the previous key, whose sizes still match) or new and
+    // unnamed — never a mixture the reader would accept.
+    if (auto written = fs.WriteAtomic(cachePayloadPath_, w.bytes); !written.ok())
+        return written.error();
+    tcache::Writer key;
+    key.Raw(tcache::kMagic, 8);
+    key.U32(tcache::kVersion);
+    key.U64(lib.value().sizeBytes);
+    key.I64(lib.value().modifiedEpochNs);
+    key.U64(cacheMappedBytes_);
+    key.U64(cacheMappedBytes_);
+    key.U64(w.bytes.size());
+    key.U64(tcache::Hash(reinterpret_cast<const uint8_t*>(w.bytes.data()), w.bytes.size()));
+    key.Raw(tcache::kEnd, 8);
+    if (auto kk = fs.WriteAtomic(cacheKeyPath_, key.bytes); !kk.ok()) {
+        (void)fs.Remove(cacheKeyPath_);
+        return kk.error();
+    }
+    return Ok();
+}
+
+void TheTableLibrary::RefreshCacheAfterSave() const {
+    if (!cacheWritable_.load() || cacheKeyPath_.empty()) return;
+    auto& fs = platform::PlatformAccessor::Get().Filesystem();
+    auto keyBytes = fs.ReadBinary(cacheKeyPath_);
+    if (!keyBytes.ok() || keyBytes.value().size() != tcache::kKeyBytes) return;
+    auto lib = fs.Metadata(filePath_);
+    if (!lib.ok()) return;
+    tcache::Reader r(keyBytes.value());
+    char magic[8] = {};
+    r.Raw(magic, 8);
+    const uint32_t version = r.U32();
+    (void)r.U64();
+    (void)r.I64();
+    const uint64_t textSize = r.U64();
+    const uint64_t lowerSize = r.U64();
+    const uint64_t payloadSize = r.U64();
+    const uint64_t payloadHash = r.U64();
+    char end[8] = {};
+    r.Raw(end, 8);
+    if (!r.ok || std::memcmp(magic, tcache::kMagic, 8) != 0 || version != tcache::kVersion
+        || std::memcmp(end, tcache::kEnd, 8) != 0)
+        return;
+    tcache::Writer key;
+    key.Raw(tcache::kMagic, 8);
+    key.U32(tcache::kVersion);
+    key.U64(lib.value().sizeBytes);
+    key.I64(lib.value().modifiedEpochNs);
+    key.U64(textSize);
+    key.U64(lowerSize);
+    key.U64(payloadSize);
+    key.U64(payloadHash);
+    key.Raw(tcache::kEnd, 8);
+    (void)fs.WriteAtomic(cacheKeyPath_, key.bytes);
+}
+
 namespace {
 class TheTableIndexAdapter final : public search::IIndexAdapter {
 public:
@@ -2247,6 +2712,18 @@ Result<size_t> TheTableLibrary::IndexVocabularyWithSearchEngine(const std::atomi
         for (const TheTableBook& book : books_)
             total += book.chapters.size();
     }
+    // THE CACHE'S OWN WORD LIST: the payload carries the words with their document counts and the per-sermon blooms, so
+    // a launch that adopted the cache has nothing to tokenize — this pass is exactly what the cache saves.
+    if (!cachedVocabulary_.empty() && exactWordBloomsReady_) {
+        const auto cachedStart = std::chrono::steady_clock::now();
+        engine.SetVocabulary("table", std::move(cachedVocabulary_));
+        cachedVocabulary_.clear();
+        const auto cachedEnd = std::chrono::steady_clock::now();
+        Logger::Instance().Info(std::format(
+            "TheTableWordListPhases tokenize=0 ms publish=0 ms setVocabulary={} ms total={} ms sermons={} words=cached",
+            traceMs(cachedStart, cachedEnd), traceMs(cachedStart, cachedEnd), total), kModule);
+        return total;
+    }
     // TEMPORARY PERF TRACE: the word-list pass runs while the pane is usable, so
     // its length and phases are part of "the first search feels dead".
     const auto wordListStart = std::chrono::steady_clock::now();
@@ -2310,7 +2787,14 @@ Result<size_t> TheTableLibrary::IndexVocabularyWithSearchEngine(const std::atomi
     for (auto& [word, n] : df) list.emplace_back(word, n);
     df = {};
     const size_t wordCount = list.size();
+    const auto wordsForCache = list;   // (the engine takes `list`; the cache keeps its own copy)
     engine.SetVocabulary("table", std::move(list));
+    // The words and the blooms together, so the next launch starts with typo correction, completions and the sermon
+    // summaries already in place instead of walking 95 MB of paragraphs again.
+    if (cacheWritable_.load()) {
+        if (auto written = WriteCachePayload(wordsForCache, blooms); !written.ok())
+            Logger::Instance().Warning("The Table cache was not written: " + written.error().message, kModule);
+    }
     // TEMPORARY PERF TRACE: the word-list pass, phase by phase.
     {
         const auto wordListEnd = std::chrono::steady_clock::now();
@@ -3166,6 +3650,10 @@ Result<std::string> TheTableLibrary::AddCleanText(std::string_view fileName, con
     exactWordBlooms_.clear();
     exactWordBloomsReady_ = false;
     ++libraryRevision_;
+    // The cache's blobs no longer hold every paragraph: the next Save drops it (see Save), so nothing maps text that is
+    // not this library's.
+    cacheDirty_.store(true);
+    cachedVocabulary_.clear();
     TheTableBook& book = BookForYear(place.year);
     TheTableChapter ch;
     ch.number = static_cast<int>(book.chapters.size()) + 1;

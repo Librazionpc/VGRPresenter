@@ -218,6 +218,10 @@ public:
     Result<void> Load();
     // A library file at least this big keeps its sermon text in a memory-mapped file (default 4 MB). Tests set 0 to map a tiny one.
     static void SetMapThresholdBytes(size_t bytes);
+    // Whether this library was ADOPTED from the persisted cache beside the library file instead of parsed from the
+    // JSON (see Load): true means the library file's size and modification time matched the cache and nothing was
+    // re-parsed or re-tokenized.
+    bool LoadedFromCache() const { return loadedFromCache_.load(std::memory_order_relaxed); }
 
 private:
     explicit TheTableLibrary(std::string filePath);
@@ -253,5 +257,33 @@ private:
     std::unordered_map<std::string, WordBloom> exactWordBlooms_;
     bool exactWordBloomsReady_ = false;
     uint64_t libraryRevision_ = 0;
+
+    // ---- The persisted cache beside the library file (see Load) ----------------------------------
+    // <library>.cache.text / .cache.lower hold every paragraph's bytes (and their lowercase copy); the cache payload
+    // names each paragraph's span in them along with the books, notes, highlights, word list and blooms; the key says
+    // which library file (size + modification time) they were made from, and is written LAST.
+    std::string cacheTextPath_;
+    std::string cacheLowerPath_;
+    std::string cachePayloadPath_;
+    std::string cacheKeyPath_;
+    const char* cacheMappedBase_ = nullptr;   // the mapped text's first byte (a span is an offset from it)
+    uint64_t cacheMappedBytes_ = 0;
+    std::vector<std::pair<std::string, uint32_t>> cachedVocabulary_;   // from the payload; published, not re-tokenized
+    mutable std::atomic<bool> cacheWritable_{false};   // the mapped blobs are current, so a cache may be (re)written
+    mutable std::atomic<bool> cacheDirty_{false};   // the books changed (an import): the blobs no longer hold every paragraph
+    std::atomic<bool> loadedFromCache_{false};
+    // Reads the cache; true means "adopted, do not parse". Discards a cache it cannot fully trust.
+    bool AdoptCache();
+    // Serialises books + notes + highlights + `words` + `blooms` and installs the payload, then the key.
+    Result<void> WriteCachePayload(const std::vector<std::pair<std::string, uint32_t>>& words,
+                                   const std::unordered_map<std::string, WordBloom>& blooms) const;
+    // A save that left the paragraph text alone (a note, a highlight) re-keys the cache to the file it just wrote, so
+    // the next launch still maps instead of parsing 110 MB again.
+    void RefreshCacheAfterSave() const;
+    void DropCacheKey() const;
+    void DiscardCacheFiles();
+    // Writes the structure half of the cache after a Load that mapped fresh text (Open calls it: a file write must not
+    // happen under Load's locks). The word-list pass adds the words and blooms when it runs.
+    void StoreCacheAfterLoad();
 };
 } // namespace bps::library
