@@ -52,12 +52,13 @@ std::string DocId(std::string_view bibleId, const BibleVerse& v) {
 } // namespace
 
 // PassageRef::ToString (declared in BibleTypes.hpp).
-std::string PassageRef::ToString() const {
+std::string PassageRef::ToString(const std::string& divider) const {
     std::string out = bookId;
     if (IsWholeBook()) return out;
     out += std::format(" {}", chapter);
     if (IsWholeChapter()) return out;
-    out += std::format(":{}", verseStart);
+    const std::string d = divider.empty() ? std::string(":") : divider;
+    out += std::format("{}{}", d, verseStart);
     if (verseEnd != verseStart) out += std::format("-{}", verseEnd);
     return out;
 }
@@ -1049,9 +1050,10 @@ std::vector<BibleBook> BibleEngine::BooksFor(std::string_view bibleId) const {
 }
 
 Result<PassageRef> BibleEngine::ResolveReference(std::string_view text,
-                                                 std::string_view bibleId) const {
+                                                 std::string_view bibleId,
+                                                 std::string_view divider) const {
     resolveCount_.fetch_add(1);
-    auto ref = ReferenceResolver::Resolve(text, BooksFor(bibleId));
+    auto ref = ReferenceResolver::Resolve(text, BooksFor(bibleId), std::string(divider));
     if (ref.ok())
         (void)EventBus::Instance().Publish(events::BiblePassageResolved{
             std::string(text), ref.value().bookId, ref.value().chapter,
@@ -1060,8 +1062,9 @@ Result<PassageRef> BibleEngine::ResolveReference(std::string_view text,
 }
 
 Result<std::vector<PassageRef>> BibleEngine::ResolveReferences(std::string_view text,
-                                                               std::string_view bibleId) const {
-    return ReferenceResolver::ResolveAll(text, BooksFor(bibleId));
+                                                               std::string_view bibleId,
+                                                               std::string_view divider) const {
+    return ReferenceResolver::ResolveAll(text, BooksFor(bibleId), std::string(divider));
 }
 
 // ---------------------------------------------------------------------------
@@ -1070,7 +1073,9 @@ Result<std::vector<PassageRef>> BibleEngine::ResolveReferences(std::string_view 
 Result<std::vector<BibleSearchHit>> BibleEngine::Search(std::string_view query,
                                                         std::string_view bibleId,
                                                         std::string_view bookId,
-                                                        int chapter) const {
+                                                        int chapter,
+                                                        std::string_view divider) const {
+    const std::string joiner = divider.empty() ? std::string(":") : std::string(divider);
     std::vector<BibleSearchHit> hits;
     const auto inScope = [&](std::string_view hitBible, std::string_view hitBook, int hitChapter) {
         if (!bookId.empty() && hitBook != bookId) return false;
@@ -1079,7 +1084,7 @@ Result<std::vector<BibleSearchHit>> BibleEngine::Search(std::string_view query,
         return true;
     };
     // 1. Reference resolution: "John 3:16" is a lookup, not a text search.
-    if (auto refs = ResolveReferences(query, bibleId); refs.ok()) {
+    if (auto refs = ResolveReferences(query, bibleId, joiner); refs.ok()) {
         std::vector<std::string> ids;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -1098,7 +1103,7 @@ Result<std::vector<BibleSearchHit>> BibleEngine::Search(std::string_view query,
                         PassageRef r = ref;
                         r.verseStart = v.verse;
                         r.verseEnd = v.verse;
-                        hit.reference = r.ToString();
+                        hit.reference = r.ToString(joiner);
                         hit.bookId = v.bookId;
                         hit.chapter = v.chapter;
                         hit.verse = v.verse;
@@ -1139,7 +1144,7 @@ Result<std::vector<BibleSearchHit>> BibleEngine::Search(std::string_view query,
             hit.bookId = r.documentId.substr(p2 + 1, p3 - p2 - 1);
             hit.chapter = std::atoi(r.documentId.substr(p3 + 1, p4 - p3 - 1).c_str());
             hit.verse = std::atoi(r.documentId.substr(p4 + 1).c_str());
-            hit.reference = std::format("{} {}:{}", hit.bookId, hit.chapter, hit.verse);
+            hit.reference = std::format("{} {}{}{}", hit.bookId, hit.chapter, joiner, hit.verse);
             hit.snippet = r.snippet.empty() ? r.title : r.snippet;
             hit.score = r.score;
             // (The id prefix above already narrowed the slice; this keeps the

@@ -29,6 +29,14 @@ namespace {
 
 QString qstr(const std::string &s) { return QString::fromStdString(s); }
 
+// The Scripture reference divider this tab writes and parses with. Read on the
+// interface thread before a worker starts (SettingsService is not a worker's).
+QString referenceDivider()
+{
+    const QString d = qstr(SettingsService::instance().scriptureSettings().referenceDivider);
+    return d.isEmpty() ? QStringLiteral(":") : d;
+}
+
 // The query's words, lower-cased (a word = a letter/digit run) — what the
 // padlock's whole-word filter tests each verse against.
 QStringList queryWords(const QString &text)
@@ -258,9 +266,13 @@ QString ScriptureService::chapterCacheKey(const QString &bibleId, const QString 
     return bibleId + QLatin1Char('\n') + bookId + QLatin1Char('\n') + QString::number(chapter);
 }
 
-QString ScriptureService::referenceCacheKey(const QString &bibleId, const QString &text)
+QString ScriptureService::referenceCacheKey(const QString &bibleId, const QString &text,
+                                            const QString &divider)
 {
-    return bibleId + QLatin1Char('\n') + text.trimmed();
+    // The divider is part of the answer: the same words mean a verse under one
+    // divider and nothing under another, so a cached miss must not answer a
+    // later parse made with a different one.
+    return bibleId + QLatin1Char('\n') + divider + QLatin1Char('\n') + text.trimmed();
 }
 
 void ScriptureService::dropCorpusCaches() const
@@ -377,20 +389,21 @@ void ScriptureService::refreshChapterOffThread(const QString &bibleId, const QSt
     runner->start();
 }
 
-void ScriptureService::refreshReferenceOffThread(const QString &bibleId, const QString &text) const
+void ScriptureService::refreshReferenceOffThread(const QString &bibleId, const QString &text,
+                                                const QString &divider) const
 {
-    const QString key = referenceCacheKey(bibleId, text);
+    const QString key = referenceCacheKey(bibleId, text, divider);
     if (referenceInFlight_.contains(key) || !EngineBridge::instance().booted())
         return;
     referenceInFlight_.insert(key);
     const int gen = corpusGeneration_;   // the corpus this read describes (see dropCorpusCaches)
-    auto *runner = QThread::create([this, bibleId, text, key, gen] {
-        const QVariantMap ref = readResolve(text, bibleId);
-        QMetaObject::invokeMethod(const_cast<ScriptureService *>(this), [this, bibleId, text, key, gen, ref]() {
+    auto *runner = QThread::create([this, bibleId, text, divider, key, gen] {
+        const QVariantMap ref = readResolve(text, bibleId, divider);
+        QMetaObject::invokeMethod(const_cast<ScriptureService *>(this), [this, bibleId, text, divider, key, gen, ref]() {
             referenceInFlight_.remove(key);
             if (gen != corpusGeneration_) {
                 // See refreshBiblesOffThread: drop the stale resolution, ask again.
-                refreshReferenceOffThread(bibleId, text);
+                refreshReferenceOffThread(bibleId, text, divider);
                 return;
             }
             referenceCache_.insert(key, ref);
@@ -404,22 +417,22 @@ void ScriptureService::refreshReferenceOffThread(const QString &bibleId, const Q
 
 void ScriptureService::refreshSearchOffThread(const QString &text, const QString &bibleId, int limit,
                                               bool exactWords, const QString &scopeBookId,
-                                              int scopeChapter) const
+                                              int scopeChapter, const QString &divider) const
 {
     const QString key = QString::number(limit) + QLatin1Char('\n') + (exactWords ? QStringLiteral("1") : QStringLiteral("0"))
                         + QLatin1Char('\n') + scopeBookId + QLatin1Char('\n') + QString::number(scopeChapter)
-                        + QLatin1Char('\n') + bibleId + QLatin1Char('\n') + text.trimmed();
+                        + QLatin1Char('\n') + bibleId + QLatin1Char('\n') + divider + QLatin1Char('\n') + text.trimmed();
     if (searchInFlight_.contains(key) || !EngineBridge::instance().booted())
         return;
     searchInFlight_.insert(key);
     const int gen = corpusGeneration_;   // the corpus this read describes (see dropCorpusCaches)
-    auto *runner = QThread::create([this, text, bibleId, limit, exactWords, scopeBookId, scopeChapter, key, gen] {
-        const QVariantList rows = readSearch(text, bibleId, limit, exactWords, scopeBookId, scopeChapter);
-        QMetaObject::invokeMethod(const_cast<ScriptureService *>(this), [this, text, bibleId, limit, exactWords, scopeBookId, scopeChapter, key, gen, rows]() {
+    auto *runner = QThread::create([this, text, bibleId, limit, exactWords, scopeBookId, scopeChapter, divider, key, gen] {
+        const QVariantList rows = readSearch(text, bibleId, limit, exactWords, scopeBookId, scopeChapter, divider);
+        QMetaObject::invokeMethod(const_cast<ScriptureService *>(this), [this, text, bibleId, limit, exactWords, scopeBookId, scopeChapter, divider, key, gen, rows]() {
             searchInFlight_.remove(key);
             if (gen != corpusGeneration_) {
                 // See refreshBiblesOffThread: the hits describe a corpus that moved.
-                refreshSearchOffThread(text, bibleId, limit, exactWords, scopeBookId, scopeChapter);
+                refreshSearchOffThread(text, bibleId, limit, exactWords, scopeBookId, scopeChapter, divider);
                 return;
             }
             searchCache_.insert(key, rows);
@@ -724,19 +737,22 @@ QVariantMap ScriptureService::resolve(const QString &text, const QString &bibleI
     const QString typed = text.trimmed();
     if (typed.isEmpty() || bibleId.isEmpty())
         return {};
-    const auto it = referenceCache_.constFind(referenceCacheKey(bibleId, typed));
+    const QString divider = referenceDivider();
+    const auto it = referenceCache_.constFind(referenceCacheKey(bibleId, typed, divider));
     if (it == referenceCache_.constEnd()) {
-        refreshReferenceOffThread(bibleId, typed);
+        refreshReferenceOffThread(bibleId, typed, divider);
         return {};
     }
     return *it;
 }
 
-QVariantMap ScriptureService::readResolve(const QString &text, const QString &bibleId) const
+QVariantMap ScriptureService::readResolve(const QString &text, const QString &bibleId,
+                                          const QString &divider) const
 {
     if (!EngineBridge::instance().booted() || text.trimmed().isEmpty())
         return {};
-    auto ref = bb::BibleEngine::Instance().ResolveReference(text.toStdString(), bibleId.toStdString());
+    auto ref = bb::BibleEngine::Instance().ResolveReference(text.toStdString(), bibleId.toStdString(),
+                                                            divider.toStdString());
     if (!ref.ok() || !ref.value().Valid())
         return {};
     return { { QStringLiteral("bookId"), qstr(ref.value().bookId) }, { QStringLiteral("book"), qstr(ref.value().bookName) },
@@ -756,12 +772,13 @@ QVariantList ScriptureService::search(const QString &text, const QString &bibleI
     const QString typed = text.trimmed();
     if (typed.isEmpty() || bibleId.isEmpty())
         return {};
+    const QString divider = referenceDivider();
     const QString key = QString::number(limit) + QLatin1Char('\n') + (exactWords ? QStringLiteral("1") : QStringLiteral("0"))
                         + QLatin1Char('\n') + scopeBookId + QLatin1Char('\n') + QString::number(scopeChapter)
-                        + QLatin1Char('\n') + bibleId + QLatin1Char('\n') + typed;
+                        + QLatin1Char('\n') + bibleId + QLatin1Char('\n') + divider + QLatin1Char('\n') + typed;
     const auto it = searchCache_.constFind(key);
     if (it == searchCache_.constEnd()) {
-        refreshSearchOffThread(text, bibleId, limit, exactWords, scopeBookId, scopeChapter);
+        refreshSearchOffThread(text, bibleId, limit, exactWords, scopeBookId, scopeChapter, divider);
         return {};
     }
     return *it;
@@ -769,7 +786,7 @@ QVariantList ScriptureService::search(const QString &text, const QString &bibleI
 
 QVariantList ScriptureService::readSearch(const QString &text, const QString &bibleId, int limit,
                                          bool exactWords, const QString &scopeBookId,
-                                         int scopeChapter) const
+                                         int scopeChapter, const QString &divider) const
 {
     QVariantList out;
     if (!EngineBridge::instance().booted() || text.trimmed().isEmpty())
@@ -780,7 +797,7 @@ QVariantList ScriptureService::readSearch(const QString &text, const QString &bi
     // query is answered from the open chapter, not from the whole Bible filtered
     // down to whatever survived the engine's candidate cap.
     auto hits = engine.Search(text.toStdString(), bibleId.toStdString(),
-                              scopeBookId.toStdString(), scopeChapter);
+                              scopeBookId.toStdString(), scopeChapter, divider.toStdString());
     if (!hits.ok())
         return out;
     // THE PADLOCK: the engine's index matches fuzzily (completions, corrections)
@@ -821,7 +838,7 @@ QVariantList ScriptureService::readSearch(const QString &text, const QString &bi
         auto book = engine.GetBook(h.bibleId, h.bookId);
         const QString bookName = book.ok() ? qstr(book.value().name) : qstr(h.bookId);
         QVariantMap row{
-            { QStringLiteral("reference"), QStringLiteral("%1 %2:%3").arg(bookName).arg(h.chapter).arg(h.verse) },
+            { QStringLiteral("reference"), QStringLiteral("%1 %2%3%4").arg(bookName).arg(h.chapter).arg(divider).arg(h.verse) },
             { QStringLiteral("bookId"), qstr(h.bookId) }, { QStringLiteral("book"), bookName },
             { QStringLiteral("chapter"), h.chapter }, { QStringLiteral("verse"), h.verse },
             { QStringLiteral("snippet"), qstr(h.snippet) },
@@ -846,7 +863,8 @@ QVariantList ScriptureService::readSearch(const QString &text, const QString &bi
 
 QString ScriptureService::reference(const QString &book, int chapter, const QVariantList &verses) const
 {
-    return qstr(pf::BookReference(book.toStdString(), chapter, numbersOf(verses), pf::ContentFamily::Scripture));
+    const std::string divider = SettingsService::instance().scriptureSettings().referenceDivider;
+    return qstr(pf::BookReference(book.toStdString(), chapter, numbersOf(verses), pf::ContentFamily::Scripture, divider));
 }
 
 // ASYNC search (the Quick-search pattern): the pill pane runs this per keystroke;
@@ -856,8 +874,9 @@ void ScriptureService::searchAsync(const QString &text, const QString &bibleId,
                                    int limit, int token, bool exactWords,
                                    const QString &scopeBookId, int scopeChapter)
 {
-    auto *runner = QThread::create([this, text, bibleId, limit, token, exactWords, scopeBookId, scopeChapter] {
-        const QVariantList rows = readSearch(text, bibleId, limit, exactWords, scopeBookId, scopeChapter);
+    const QString divider = referenceDivider();
+    auto *runner = QThread::create([this, text, bibleId, limit, token, exactWords, scopeBookId, scopeChapter, divider] {
+        const QVariantList rows = readSearch(text, bibleId, limit, exactWords, scopeBookId, scopeChapter, divider);
         QMetaObject::invokeMethod(this, [this, token, rows] {
             if (token == latestSearchToken_)
                 emit searchResultsReady(token, rows);
@@ -1114,17 +1133,19 @@ const QString *ScriptureService::canonicalRef(const QString &bibleId, const QStr
     // 3:16"), so a caller's own wording has to be resolved the same way — on a
     // worker, once per (Bible, text), because the reference grammar lives in the
     // engine and this thread must not run a resolver inside a row's binding.
-    const QString key = bibleId.trimmed() + QLatin1Char('\n') + text.trimmed();
+    const QString divider = referenceDivider();
+    const QString key = bibleId.trimmed() + QLatin1Char('\n') + divider + QLatin1Char('\n') + text.trimmed();
     const auto it = refCanonical_.constFind(key);
     if (it != refCanonical_.constEnd())
         return &it.value();
     if (refPending_.contains(key))
         return nullptr;   // in flight: no answer for this question yet
     refPending_.insert(key);
-    QThread *runner = QThread::create([this, key, bibleId, text]() {
+    QThread *runner = QThread::create([this, key, bibleId, text, divider]() {
         const QString id = bibleId.trimmed();
         auto ref = bb::BibleEngine::Instance().ResolveReference(text.trimmed().toStdString(),
-                                                                id.toStdString());
+                                                                id.toStdString(),
+                                                                divider.toStdString());
         const QString canonical = (ref.ok() && ref.value().Valid()) ? qstr(ref.value().ToString())
                                                                     : QString();
         QMetaObject::invokeMethod(const_cast<ScriptureService *>(this), [this, key, canonical]() {

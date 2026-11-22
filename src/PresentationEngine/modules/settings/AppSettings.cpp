@@ -45,10 +45,10 @@ SettingDef IntRange(std::string key, std::string group, std::string label, long 
     return d;
 }
 
-SettingDef Text(std::string key, std::string group, std::string label) {
+SettingDef Text(std::string key, std::string group, std::string label, std::string dflt = {}) {
     SettingDef d;
     d.key = std::move(key); d.group = std::move(group); d.label = std::move(label);
-    d.kind = SettingKind::Text; d.dflt = J::String("");
+    d.kind = SettingKind::Text; d.dflt = J::String(std::move(dflt));
     return d;
 }
 
@@ -198,6 +198,7 @@ std::vector<SettingDef> BuildDefinitions() {
     for (const FillTab &tab : kFillTabs)
         AddFillOptions(d, tab.key, tab.one, tab.lowerOne, tab.lowerMany);
 
+    d.push_back(Text("scripture.referenceDivider", "scripture", "Reference divider", ":"));
     d.push_back(Text("scripture.scrollWalk", "scripture", "Scroll the passage"));
     d.push_back(Text("table.scrollWalk", "table", "Scroll the passage"));
     d.push_back(Text("shows.scrollWalk", "shows", "Scroll the passage"));
@@ -484,6 +485,10 @@ presentation::BookFillOptions AppSettings::FillOptionsFor(const std::string& p) 
     s.splitSuffix = false;
     s.wordsPerSlide = static_cast<int>(GetInt(p + ".wordsPerSlide"));
     s.maxPerSlide = p == "table" ? 1 : 3;
+    if (p == "scripture")
+        s.referenceDivider = GetString("scripture.referenceDivider");
+    else
+        s.referenceDivider = ":";
     return s;
 }
 

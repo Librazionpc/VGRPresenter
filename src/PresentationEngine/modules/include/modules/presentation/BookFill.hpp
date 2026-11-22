@@ -174,6 +174,9 @@ struct BookFillOptions {
     // Scripture's, so a caller that passes no options gets the same fill it
     // always did.
     int maxPerSlide = 3;
+    // The character that joins a chapter to its verse numbers in a Scripture
+    // reference ("Genesis 1:1-3"). Defaults to ":" to keep the old shape.
+    std::string referenceDivider = ":";
 };
 
 // ---- THE ONE PLACEHOLDER VOCABULARY -----------------------------------------
@@ -305,7 +308,11 @@ bool HasPlaceholders(const std::vector<ContentBlock>& templateBlocks);
 // produces a reference that looks like a Bible verse, which is what the family
 // argument exists to prevent.
 std::string BookReference(const std::string& book, int chapter, const std::vector<int>& numbers,
-                          ContentFamily family = ContentFamily::Scripture);
+                          ContentFamily family = ContentFamily::Scripture,
+                          const std::string& divider = ":");
+// Scripture-family convenience: divider as the fourth argument.
+std::string BookReference(const std::string& book, int chapter, const std::vector<int>& numbers,
+                          const std::string& divider);
 // "1-3, 5" — the item numbers alone.
 std::string NumberRange(const std::vector<int>& numbers);
 

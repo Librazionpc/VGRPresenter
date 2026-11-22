@@ -87,7 +87,8 @@ const char* ReferenceResolver::CanonicalAbbreviation(std::string_view bookId) {
 
 Result<PassageRef> ReferenceResolver::ParseBody(const std::string& normalized,
                                                 const std::string& raw,
-                                                const BibleBook& book) {
+                                                const BibleBook& book,
+                                                const std::string& divider) {
     PassageRef ref;
     ref.bookId = book.id;
     ref.bookName = book.name;
@@ -112,15 +113,38 @@ Result<PassageRef> ReferenceResolver::ParseBody(const std::string& normalized,
                            "no chapter after book name: " + raw);
     ref.chapter = chapter;
 
-    skipSpaces(i);
+    // The chapter/verse divider is the configured one (Scripture's reference
+    // divider), with the historical ":" when it is blank. A SPACE divider is
+    // the one shape that needs care: the space after the chapter IS the
+    // separator (skipSpaces would otherwise eat it).
+    //
+    // ":" is ALWAYS a separator as well, whatever is configured: references that
+    // were pasted in, copied out of a sermon or typed the older way ("John 3:16")
+    // must keep resolving with a custom divider set, instead of failing here and
+    // then being treated as a text search.
+    const std::string d = divider.empty() ? std::string(":") : divider;
     if (i == normalized.size()) return ref;   // whole chapter
-
-    if (normalized[i] != ':')
-        return Error::Make(Err::Bible_InvalidReference, "BibleEngine",
-                           "unexpected text after chapter: " + raw);
-    ++i;
+    if (normalized[i] == ':') {
+        ++i;
+    } else if (d == " ") {
+        if (normalized[i] != ' ')
+            return Error::Make(Err::Bible_InvalidReference, "BibleEngine",
+                               "unexpected text after chapter: " + raw);
+        while (i < normalized.size() && normalized[i] == ' ') ++i;
+        if (i < normalized.size() && normalized[i] == ':') ++i;   // "John 3 : 16"
+    } else {
+        skipSpaces(i);
+        if (i == normalized.size()) return ref;   // whole chapter
+        if (normalized.compare(i, d.size(), d) == 0)
+            i += d.size();
+        else if (normalized.compare(i, 1, ":") == 0)
+            ++i;                                  // "John 3 : 16" under a custom divider
+        else
+            return Error::Make(Err::Bible_InvalidReference, "BibleEngine",
+                               "unexpected text after chapter: " + raw);
+    }
     skipSpaces(i);
-    if (i == normalized.size()) return ref;   // "John 3:" mid-typing (the input's auto-colon): whole chapter
+    if (i == normalized.size()) return ref;   // "John 3:" mid-typing (the input's auto-divider): whole chapter
 
     int verse = 0;
     while (i < normalized.size() && std::isdigit(static_cast<unsigned char>(normalized[i]))) {
@@ -155,7 +179,9 @@ Result<PassageRef> ReferenceResolver::ParseBody(const std::string& normalized,
 }
 
 Result<PassageRef> ReferenceResolver::Resolve(std::string_view text,
-                                              const std::vector<BibleBook>& books) {
+                                              const std::vector<BibleBook>& books,
+                                              const std::string& divider) {
+    const std::string d = divider.empty() ? std::string(":") : divider;
     const std::string normalized = Normalize(text);
     if (normalized.empty())
         return Error::Make(Err::Bible_InvalidReference, "BibleEngine", "empty reference");
@@ -195,7 +221,8 @@ Result<PassageRef> ReferenceResolver::Resolve(std::string_view text,
             bool boundary = normalized.size() == k.key.size() ||
                             normalized[k.key.size()] == ' ' ||
                             normalized[k.key.size()] == ':' ||
-                            normalized[k.key.size()] == ',';
+                            normalized[k.key.size()] == ',' ||
+                            normalized[k.key.size()] == d.front();
             if (boundary && k.key.size() > bestLen) {
                 best = &k;
                 bestLen = k.key.size();
@@ -231,8 +258,9 @@ Result<PassageRef> ReferenceResolver::Resolve(std::string_view text,
                     if (b.id == found->book.id) { resolved = b; break; }
                 std::string body = normalized.substr(head.size());
                 if (!body.empty() && body.front() == ' ') body.erase(0, 1);
-                if (body.empty() || body[0] == ':' || std::isdigit(static_cast<unsigned char>(body[0])))
-                    return ParseBody(body, std::string(text), resolved);
+                if (body.empty() || body[0] == ':' || body[0] == d.front() ||
+                    std::isdigit(static_cast<unsigned char>(body[0])))
+                    return ParseBody(body, std::string(text), resolved, d);
                 break;                         // tail is not a reference -> unknown
             }
         }
@@ -243,11 +271,12 @@ Result<PassageRef> ReferenceResolver::Resolve(std::string_view text,
     // Keep the caller's book metadata when available (aliases + testament).
     std::string body = normalized.substr(bestLen);
     if (!body.empty() && body[0] == ' ') body.erase(0, 1);
-    return ParseBody(body, std::string(text), best->book);
+    return ParseBody(body, std::string(text), best->book, d);
 }
 
 Result<std::vector<PassageRef>> ReferenceResolver::ResolveAll(
-    std::string_view text, const std::vector<BibleBook>& books) {
+    std::string_view text, const std::vector<BibleBook>& books,
+    const std::string& divider) {
     const std::string normalized = Normalize(text);
     std::vector<PassageRef> out;
     size_t start = 0;
@@ -259,7 +288,7 @@ Result<std::vector<PassageRef>> ReferenceResolver::ResolveAll(
                                : normalized.substr(start, end - start);
         std::string trimmed = Normalize(part);
         if (!trimmed.empty()) {
-            if (auto r = Resolve(trimmed, books); r.ok())
+            if (auto r = Resolve(trimmed, books, divider); r.ok())
                 out.push_back(r.value());
             else
                 return r.error();   // a malformed item fails the whole batch

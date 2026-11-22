@@ -395,7 +395,7 @@ std::string NumberRange(const std::vector<int>& numbers) {
 }
 
 std::string BookReference(const std::string& book, int chapter, const std::vector<int>& numbers,
-                          ContentFamily family) {
+                          ContentFamily family, const std::string& divider) {
     std::string out = book;
     // A CHAPTER is a Bible's: a sermon's `book` is already its whole citation
     // line ("47-0412 - Faith Is The Substance"), so there is nothing to append.
@@ -404,15 +404,22 @@ std::string BookReference(const std::string& book, int chapter, const std::vecto
     if (family == ContentFamily::Scripture && chapter > 0)
         out += std::format(" {}", chapter);
     if (!numbers.empty()) {
-        // The JOINER is the family's: a colon is a Bible reference
-        // ("Genesis 1:1-3"); a citation joins with a space ("… Substance 1-3"),
-        // which is how the printed sermon reference is written.
+        // The JOINER is the family's: a colon (or the configured divider) is a
+        // Bible reference ("Genesis 1:1-3"); a citation joins with a space
+        // ("… Substance 1-3"), which is how the printed sermon reference is
+        // written. The divider only applies to Scripture references.
         if (family == ContentFamily::Scripture)
-            out += std::format(":{}", NumberRange(numbers));
+            out += std::format("{}{}", divider.empty() ? std::string(":") : divider,
+                               NumberRange(numbers));
         else
             out += std::format(" {}", NumberRange(numbers));
     }
     return out;
+}
+
+std::string BookReference(const std::string& book, int chapter, const std::vector<int>& numbers,
+                          const std::string& divider) {
+    return BookReference(book, chapter, numbers, ContentFamily::Scripture, divider);
 }
 
 std::vector<BookSlide> FillBookSlides(const std::vector<ContentBlock>& tmpl, const BookSource& source,
@@ -498,7 +505,7 @@ std::vector<BookSlide> FillBookSlides(const std::vector<ContentBlock>& tmpl, con
     // ---- fill the template once per slide ----
     std::vector<int> allNumbers;
     for (const BookItem& v : source.items) allNumbers.push_back(v.number);
-    const std::string fullReference = BookReference(source.book, source.chapter, allNumbers, source.family);
+    const std::string fullReference = BookReference(source.book, source.chapter, allNumbers, source.family, options.referenceDivider);
 
     for (size_t g = 0; g < groups.size(); ++g) {
         std::string text;
@@ -518,7 +525,7 @@ std::vector<BookSlide> FillBookSlides(const std::vector<ContentBlock>& tmpl, con
         // "what is this content?" from here instead of re-deriving it.
         values.family = source.family;
         values.text = text;
-        values.reference = BookReference(source.book, source.chapter, numbersHere, source.family);
+        values.reference = BookReference(source.book, source.chapter, numbersHere, source.family, options.referenceDivider);
         values.referenceFull = fullReference;
         values.referenceLast = g + 1 == groups.size() ? fullReference : std::string();
         values.numbers = NumberRange(numbersHere);

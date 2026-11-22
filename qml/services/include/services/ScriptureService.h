@@ -171,19 +171,19 @@ private:
     QVariantList readBibles() const;
     QVariantList readBooks(const QString &bibleId) const;
     QVariantList readChapter(const QString &bibleId, const QString &bookId, int chapter) const;
-    QVariantMap readResolve(const QString &text, const QString &bibleId) const;
+    QVariantMap readResolve(const QString &text, const QString &bibleId, const QString &divider) const;
     QVariantList readSearch(const QString &text, const QString &bibleId, int limit, bool exactWords,
-                            const QString &scopeBookId, int scopeChapter) const;
+                            const QString &scopeBookId, int scopeChapter, const QString &divider) const;
 
     static QString chapterCacheKey(const QString &bibleId, const QString &bookId, int chapter);
-    static QString referenceCacheKey(const QString &bibleId, const QString &text);
+    static QString referenceCacheKey(const QString &bibleId, const QString &text, const QString &divider);
 
     void refreshBiblesOffThread() const;
     void refreshBooksOffThread(const QString &bibleId) const;
     void refreshChapterOffThread(const QString &bibleId, const QString &bookId, int chapter) const;
-    void refreshReferenceOffThread(const QString &bibleId, const QString &text) const;
+    void refreshReferenceOffThread(const QString &bibleId, const QString &text, const QString &divider) const;
     void refreshSearchOffThread(const QString &text, const QString &bibleId, int limit, bool exactWords,
-                                const QString &scopeBookId, int scopeChapter) const;
+                                const QString &scopeBookId, int scopeChapter, const QString &divider) const;
     // An import can replace a Bible under the same id, so every published answer
     // is dropped with it (see the textMoved handler in the .cpp).
     void dropCorpusCaches() const;

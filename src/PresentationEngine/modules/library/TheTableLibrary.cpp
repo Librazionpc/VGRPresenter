@@ -33,6 +33,19 @@ namespace {
 namespace textmatch = bps::search::textmatch;
 
 constexpr const char* kModule = "TheTableLibrary";
+
+// TEMPORARY PERF TRACE (remove with the TheTable*Phases log lines): milliseconds
+// between two steady-clock readings.
+inline long long traceMs(std::chrono::steady_clock::time_point from,
+                         std::chrono::steady_clock::time_point to) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
+}
+// (per-sermon sub-phases are microseconds: a whole-millisecond reading truncated
+// each chapter's share to 0 and hid the work)
+inline long long traceUs(std::chrono::steady_clock::time_point from,
+                         std::chrono::steady_clock::time_point to) {
+    return std::chrono::duration_cast<std::chrono::microseconds>(to - from).count();
+}
 constexpr ErrorCode kTableErr = 2650;   // the Library band's Table slot
 constexpr const char* kConvertedVersion = "v1";   // bump when the conversion changes: text kept by an older one is then made again
 
@@ -1742,8 +1755,17 @@ TheTableChapter ChapterFromJson(J& cv) {
 void TheTableLibrary::SetMapThresholdBytes(size_t bytes) { gMapThresholdBytes.store(bytes); }
 
 Result<void> TheTableLibrary::Load() {
+    // TEMPORARY PERF TRACE (the 13 s library open): every phase of the open is
+    // timed and logged as one TheTableLoadPhases line at the end.
+    const auto traceStart = std::chrono::steady_clock::now();
+    long long mappedWriteMs = 0;
+    long long jsonParseMs = 0;
+    long long chapterBuildMs = 0;
     auto& platform = platform::PlatformAccessor::Get();
+    const auto readStart = std::chrono::steady_clock::now();
     auto body = platform.Filesystem().ReadText(filePath_);
+    const auto readEnd = std::chrono::steady_clock::now();
+    const size_t bodyBytes = body.ok() ? body.value().size() : 0;
 
     bool damaged = false;
     std::string damage;
@@ -1757,26 +1779,48 @@ Result<void> TheTableLibrary::Load() {
     std::string blobPath;
     uint64_t blobWritten = 0;
     bool blobFailed = false;
+    // ...and the lowercase copy the search scans, written in the same pass and addressed by the SAME spans (lowercase
+    // keeps every byte's length). The trace measured the old per-query lowercase of this text at 5.6 s of a 6.5 s
+    // search: it is made once here instead, in a fourth of the time it took per keystroke.
+    std::unique_ptr<platform::IFileWriteStream> lowerOut;
+    std::string lowerPath;
+    uint64_t lowerWritten = 0;
+    bool lowerFailed = false;
+    long long lowerCopyUs = 0;
     std::vector<std::pair<uint64_t, uint32_t>> spans;
+    const auto setupStart = std::chrono::steady_clock::now();
     if (bodyOk && body.value().size() >= gMapThresholdBytes.load()) {
         const size_t cut = filePath_.find_last_of("/\\");
         const std::string dir = cut == std::string::npos ? std::string(".") : filePath_.substr(0, cut);
-        const std::string stem = (cut == std::string::npos ? filePath_ : filePath_.substr(cut + 1)) + ".text.";
+        const std::string name_ = (cut == std::string::npos ? filePath_ : filePath_.substr(cut + 1));
+        const std::string stem = name_ + ".text.";
+        const std::string lowerStem = name_ + ".lower.";
         // A crash or a kill leaves its file behind: remove those (one still mapped by another process cannot be, and stays).
         if (auto entries = platform.Filesystem().Enumerate(dir); entries.ok()) {
             for (const std::string& entry : entries.value()) {
                 const size_t slash = entry.find_last_of("/\\");
                 const std::string name = slash == std::string::npos ? entry : entry.substr(slash + 1);
-                if (name.rfind(stem, 0) == 0) (void)platform.Filesystem().Remove(entry);
+                if (name.rfind(stem, 0) == 0 || name.rfind(lowerStem, 0) == 0)
+                    (void)platform.Filesystem().Remove(entry);
             }
         }
-        blobPath = filePath_ + ".text." + std::to_string(++gBlobSeq) + "-"
-                   + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        const std::string stamp = std::to_string(++gBlobSeq) + "-"
+                                  + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        blobPath = filePath_ + ".text." + stamp;
         if (auto opened = platform.Filesystem().OpenWriteStream(blobPath); opened.ok())
             blobOut = std::move(opened.value());
         else
             blobFailed = true;
+        // (only beside a text file: without one there is nothing to lowercase)
+        lowerPath = filePath_ + ".lower." + stamp;
+        if (blobOut) {
+            if (auto opened = platform.Filesystem().OpenWriteStream(lowerPath); opened.ok())
+                lowerOut = std::move(opened.value());
+            else
+                lowerFailed = true;
+        }
     }
+    const auto setupEnd = std::chrono::steady_clock::now();
 
     if (bodyOk) {
         const std::string_view text = body.value();
@@ -1812,12 +1856,16 @@ Result<void> TheTableLibrary::Load() {
                 if (book.id.empty()) return true;   // a book without an id is skipped, as before
                 if (!chaptersText.empty() && chaptersText.front() == '[') {
                     const bool chaptersOk = EachElement(chaptersText, [&](std::string_view chapterText) {
+                        const auto chapterParseStart = std::chrono::steady_clock::now();
                         auto parsed = json::Parse(chapterText);
+                        jsonParseMs += traceMs(chapterParseStart, std::chrono::steady_clock::now());
                         if (!parsed.ok()) {
                             damage = parsed.error().message;
                             return false;
                         }
+                        const auto chapterBuildStart = std::chrono::steady_clock::now();
                         TheTableChapter ch = ChapterFromJson(parsed.value());
+                        chapterBuildMs += traceMs(chapterBuildStart, std::chrono::steady_clock::now());
                         if (ch.verses.empty()) return true;
                         if (blobOut && !blobFailed) {
                             // This sermon's paragraphs go to the mapped file and their strings are let go right here,
@@ -1827,7 +1875,9 @@ Result<void> TheTableLibrary::Load() {
                             for (const TheTableVerse& v : ch.verses) need += v.text.size();
                             chunk.reserve(need);
                             for (const TheTableVerse& v : ch.verses) chunk.append(v.text.view());
+                            const auto writeStart = std::chrono::steady_clock::now();
                             const auto w = blobOut->Write(reinterpret_cast<const uint8_t*>(chunk.data()), chunk.size());
+                            mappedWriteMs += traceMs(writeStart, std::chrono::steady_clock::now());
                             if (w.ok() && w.value() == chunk.size()) {
                                 uint64_t at = blobWritten;
                                 for (TheTableVerse& v : ch.verses) {
@@ -1836,6 +1886,19 @@ Result<void> TheTableLibrary::Load() {
                                     v.text = VerseText();
                                 }
                                 blobWritten += chunk.size();
+                                // The lowercase copy, written here while the sermon's text is in hand (one pass,
+                                // no second read of the file). Same offsets as the text: uppercase keeps its length.
+                                if (lowerOut && !lowerFailed) {
+                                    const auto lowStart = std::chrono::steady_clock::now();
+                                    const std::string low = Lower(chunk);
+                                    const auto lw = lowerOut->Write(
+                                        reinterpret_cast<const uint8_t*>(low.data()), low.size());
+                                    lowerCopyUs += traceUs(lowStart, std::chrono::steady_clock::now());
+                                    if (lw.ok() && lw.value() == low.size() && low.size() == chunk.size())
+                                        lowerWritten += low.size();
+                                    else
+                                        lowerFailed = true;   // (the search lowercases for itself then)
+                                }
                             } else {
                                 blobFailed = true;   // (the sermons already moved are read back from the file below)
                             }
@@ -1883,6 +1946,7 @@ Result<void> TheTableLibrary::Load() {
             });
         }
     }
+    const auto parseEnd = std::chrono::steady_clock::now();
     if (damaged) {
         loaded.clear();
         loaded.shrink_to_fit();
@@ -1893,6 +1957,10 @@ Result<void> TheTableLibrary::Load() {
     if (blobOut) {
         (void)blobOut->Close();
         blobOut.reset();
+        if (lowerOut) {
+            (void)lowerOut->Close();
+            lowerOut.reset();
+        }
         const auto eachVerse = [&](const auto& fn) {
             size_t i = 0;
             for (TheTableBook& b : loaded)
@@ -1912,11 +1980,35 @@ Result<void> TheTableLibrary::Load() {
             blob->map = map;
             blob->path = blobPath;
             const std::shared_ptr<const void> keep = blob;
+            // THE LOWERCASE COPY THE SEARCH SCANS (see TheTableVerse::lower), mapped beside the text and addressed by
+            // the same spans. A copy that was not written whole is dropped and the file removed: the search then
+            // lowercases per query, exactly as it did before this existed.
+            std::shared_ptr<TextBlob> lowerBlob;
+            if (!lowerFailed && !spans.empty() && lowerWritten == blobWritten && !lowerPath.empty()) {
+                if (auto lm = platform.Filesystem().MapReadOnly(lowerPath);
+                    lm.ok() && lm.value()->Size() == lowerWritten) {
+                    lowerBlob = std::make_shared<TextBlob>();
+                    lowerBlob->map = lm.value();
+                    lowerBlob->path = lowerPath;
+                }
+            }
+            if (!lowerPath.empty() && !lowerBlob) {
+                std::error_code lec;
+                const std::u8string lp(reinterpret_cast<const char8_t*>(lowerPath.data()), lowerPath.size());
+                std::filesystem::remove(std::filesystem::path(lp), lec);
+            }
             eachVerse([&](TheTableVerse& v, const std::pair<uint64_t, uint32_t>& s) {
                 v.text = VerseText::Borrowed(std::string_view(map->Data() + s.first, s.second), keep);
+                if (lowerBlob)
+                    v.lower = VerseText::Borrowed(
+                        std::string_view(lowerBlob->map->Data() + s.first, s.second), lowerBlob);
             });
-            Logger::Instance().Info(std::format("The Table text kept in a mapped file ({} paragraphs, {} MB)",
-                                                spans.size(), blobWritten >> 20), kModule);
+            Logger::Instance().Info(std::format("The Table text kept in a mapped file ({} paragraphs, {} MB{})",
+                                                spans.size(), blobWritten >> 20,
+                                                lowerBlob ? std::format(", {} MB of it lowercased for search",
+                                                                        lowerWritten >> 20)
+                                                          : std::string()),
+                                    kModule);
         } else {
             if (!damaged && !spans.empty()) {
                 // Mapping (or a write) failed after some sermons had already moved out: give them their strings back.
@@ -1931,8 +2023,14 @@ Result<void> TheTableLibrary::Load() {
             std::error_code ec;
             const std::u8string p(reinterpret_cast<const char8_t*>(blobPath.data()), blobPath.size());
             std::filesystem::remove(std::filesystem::path(p), ec);
+            if (!lowerPath.empty()) {
+                std::error_code lec;
+                const std::u8string lp(reinterpret_cast<const char8_t*>(lowerPath.data()), lowerPath.size());
+                std::filesystem::remove(std::filesystem::path(lp), lec);
+            }
         }
     }
+    const auto mapEnd = std::chrono::steady_clock::now();
 
     // The raw ~100 MB text is one big block: freeing it hands it straight back to the system.
     { auto release = std::move(body); (void)release; }
@@ -1944,12 +2042,35 @@ Result<void> TheTableLibrary::Load() {
     exactWordBloomsReady_ = false;
     ++libraryRevision_;
 
-    if (!bodyOk || damaged) return Ok();   // first run, or a store just set aside
+    if (!bodyOk || damaged) {   // first run, or a store just set aside
+        // TEMPORARY PERF TRACE (nothing was loaded: the empty path only).
+        const auto traceEnd = std::chrono::steady_clock::now();
+        Logger::Instance().Info(std::format(
+            "TheTableLoadPhases empty read={} ms ({} MB) fileSetup={} ms parse={} ms (json {} ms, chapter build {} ms, mapped write {} ms, lowercase {} ms / {} MB) map={} ms total={} ms",
+            traceMs(readStart, readEnd), bodyBytes >> 20, traceMs(setupStart, setupEnd),
+            traceMs(setupEnd, parseEnd), jsonParseMs, chapterBuildMs, mappedWriteMs,
+            lowerCopyUs / 1000, lowerWritten >> 20, traceMs(parseEnd, mapEnd),
+            traceMs(traceStart, traceEnd)), kModule);
+        return Ok();
+    }
     books_ = std::move(loaded);
     std::sort(books_.begin(), books_.end(),
               [](const TheTableBook& a, const TheTableBook& b) { return a.order < b.order; });
     notes_ = std::move(loadedNotes);
     highlights_ = std::move(loadedHighlights);
+    // TEMPORARY PERF TRACE: where the open's milliseconds went.
+    {
+        const auto commitEnd = std::chrono::steady_clock::now();
+        size_t sermons = 0;
+        for (const TheTableBook& b : books_) sermons += b.chapters.size();
+        Logger::Instance().Info(std::format(
+            "TheTableLoadPhases ok read={} ms ({} MB) fileSetup={} ms parse={} ms (json {} ms, chapter build {} ms, mapped write {} ms, lowercase {} ms / {} MB) map={} ms commit={} ms total={} ms books={} sermons={} mappedParagraphs={}",
+            traceMs(readStart, readEnd), bodyBytes >> 20, traceMs(setupStart, setupEnd),
+            traceMs(setupEnd, parseEnd), jsonParseMs, chapterBuildMs, mappedWriteMs,
+            lowerCopyUs / 1000, lowerWritten >> 20, traceMs(parseEnd, mapEnd),
+            traceMs(mapEnd, commitEnd), traceMs(traceStart, commitEnd), books_.size(), sermons,
+            spans.size()), kModule);
+    }
     return Ok();
 }
 
@@ -2126,6 +2247,9 @@ Result<size_t> TheTableLibrary::IndexVocabularyWithSearchEngine(const std::atomi
         for (const TheTableBook& book : books_)
             total += book.chapters.size();
     }
+    // TEMPORARY PERF TRACE: the word-list pass runs while the pane is usable, so
+    // its length and phases are part of "the first search feels dead".
+    const auto wordListStart = std::chrono::steady_clock::now();
     Logger::Instance().Info(std::format("The Table word list started ({} sermons)", total), kModule);
 
     size_t indexed = 0;
@@ -2169,6 +2293,7 @@ Result<size_t> TheTableLibrary::IndexVocabularyWithSearchEngine(const std::atomi
                 Logger::Instance().Info(std::format("The Table word list progress: {}/{}", indexed, total), kModule);
         }
     }
+    const auto tokenizeEnd = std::chrono::steady_clock::now();
     // A library that changed mid-pass (an import landed) ends this pass; the reload that moved it schedules its own.
     {
         std::lock_guard<std::mutex> scanLock(scanMutex_);
@@ -2179,11 +2304,22 @@ Result<size_t> TheTableLibrary::IndexVocabularyWithSearchEngine(const std::atomi
             exactWordBlooms_.insert_or_assign(id, bloom);
         exactWordBloomsReady_ = true;
     }
+    const auto publishEnd = std::chrono::steady_clock::now();
     std::vector<std::pair<std::string, uint32_t>> list;
     list.reserve(df.size());
     for (auto& [word, n] : df) list.emplace_back(word, n);
     df = {};
+    const size_t wordCount = list.size();
     engine.SetVocabulary("table", std::move(list));
+    // TEMPORARY PERF TRACE: the word-list pass, phase by phase.
+    {
+        const auto wordListEnd = std::chrono::steady_clock::now();
+        Logger::Instance().Info(std::format(
+            "TheTableWordListPhases tokenize={} ms publish={} ms setVocabulary={} ms total={} ms sermons={} words={}",
+            traceMs(wordListStart, tokenizeEnd), traceMs(tokenizeEnd, publishEnd),
+            traceMs(publishEnd, wordListEnd), traceMs(wordListStart, wordListEnd), indexed,
+            wordCount), kModule);
+    }
     return indexed;
 }
 
@@ -2320,6 +2456,9 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
                                                           const std::function<bool()>& cancelled) const {
     if (cancelled && cancelled())
         return std::vector<TheTableSearchHit>{};
+    // TEMPORARY PERF TRACE (the first search "feels dead"): where one query's
+    // time goes. Logged as one TheTableSearchPhases line at the end.
+    const auto traceSearchStart = std::chrono::steady_clock::now();
     const int wantedParagraph = ParagraphDesignator(query);
     const bool numberedLookup = wantedParagraph > 0 && !scopeBookId.empty();
 
@@ -2353,6 +2492,7 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
 
     std::vector<std::string> bonusWords;
     auto resolved = search::SearchEngine::Instance().ResolveTermsWithSplits(terms, !exactWords);
+    const auto traceResolveEnd = std::chrono::steady_clock::now();
     if (cancelled && cancelled())
         return std::vector<TheTableSearchHit>{};
     std::vector<std::string> tailCandidates;
@@ -2387,10 +2527,12 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
     }();
     struct CodeCand { const TheTableBook* b; const TheTableChapter* ch; int score; };
     std::vector<CodeCand> codeHits;
+    const auto traceLockStart = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> scanLock(scanMutex_);
     // Shared: the scan below is long, and the library is read-only for its whole duration. A reader (the reference
     // label, the book index, a chapter) must not wait for it.
     std::shared_lock<std::shared_mutex> lock(mutex_);
+    const auto traceLockEnd = std::chrono::steady_clock::now();
     if (codeShaped) {
         std::vector<std::string> rawTokens;
         {
@@ -2528,17 +2670,37 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
 
     struct Acc { const TheTableVerse* v; const TheTableBook* b; const TheTableChapter* ch; int score; bool spanned; bool phrase; int run; int sermonRank; };
     std::vector<Acc> hits;
+    // TEMPORARY PERF TRACE: the three costs inside one sermon's scan (microseconds).
+    long long traceLowerUs = 0;
+    long long traceMaskUs = 0;
+    long long traceCollectUs = 0;
     auto scanChapter = [&](const TheTableBook& book, const TheTableChapter& ch, int sermonRank) {
         // The lowercase text of THIS sermon only, dropped when the scan of it ends. It used to be kept for every
         // sermon after the first search (a second copy of the whole library: ~100 MB resident for good); lowercasing
         // a sermon costs microseconds next to scanning it, so nothing is kept.
-        std::vector<std::string> hay;
+        // THE LOWERCASE TEXT IS READ, NOT REBUILT. Each paragraph carries its own lowercase copy (TheTableVerse::lower,
+        // borrowed from the mapped file), so a query scans views instead of allocating and lowercasing the whole library
+        // on every keystroke — the trace measured that copy at 5.6 s of a 6.5 s search. `owned` is the fallback for a
+        // paragraph with no copy (a library below the mapping threshold, or one imported since the load); it is reserved
+        // up front so no string ever moves while `hay` points into it.
+        const auto traceLowerStart = std::chrono::steady_clock::now();
+        std::vector<std::string> owned;
+        std::vector<std::string_view> hay;
         hay.reserve(ch.verses.size());
+        owned.reserve(ch.verses.size());
         for (size_t i = 0; i < ch.verses.size(); ++i) {
             if ((i & 0x3Fu) == 0 && cancelled && cancelled())
                 return;
-            hay.push_back(Lower(ch.verses[i].text));
+            const TheTableVerse& verse = ch.verses[i];
+            if (!verse.lower.empty()) {
+                hay.push_back(verse.lower.view());
+            } else {
+                owned.push_back(Lower(verse.text));
+                hay.push_back(owned.back());
+            }
         }
+        traceLowerUs += traceUs(traceLowerStart, std::chrono::steady_clock::now());
+        const auto traceMaskStart = std::chrono::steady_clock::now();
         const size_t n = ch.verses.size();
         std::vector<std::string_view> spans;
         std::string_view spanSegs[2]{};
@@ -2569,6 +2731,8 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
             bm[i] = m;
             wm[i] = w;
         }
+        traceMaskUs += traceUs(traceMaskStart, std::chrono::steady_clock::now());
+        const auto traceCollectStart = std::chrono::steady_clock::now();
         std::vector<unsigned> bx(n, 0u);
         for (size_t i = 0; i < n && !bonusWords.empty(); ++i) {
             unsigned b = 0;
@@ -2676,7 +2840,9 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
                     continue;
                 if (run == runOf[i] || run == runOf[i + 1])
                     continue;   // the same combination, already listed from one paragraph
-                const std::string joined = hay[i] + ' ' + hay[i + 1];
+                std::string joined(hay[i]);
+                joined += ' ';
+                joined += hay[i + 1];
                 const bool exactPhrase = ContainsPhrase(joined, terms, nullptr, true);
                 hits.push_back({&ch.verses[i], &book, &ch,
                                 quality(pair, wm[i] | wm[i + 1])
@@ -2706,7 +2872,9 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
                 // (a pair whose halves already qualify alone was pushed above — only
                 // genuinely spread-out matches land here)
                 if (pair == all && bm[i] != all && bm[i + 1] != all) {
-                    const std::string joined = hay[i] + ' ' + hay[i + 1];
+                    std::string joined(hay[i]);
+                    joined += ' ';
+                    joined += hay[i + 1];
                     const bool phrase = ContainsPhrase(joined, terms, nullptr, phraseWhole);
                     const bool near = ContainsNearPhrase(joined, terms, 2);
                     hits.push_back({&ch.verses[i], &book, &ch,
@@ -2718,6 +2886,7 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
                 }
             }
         }
+        traceCollectUs += traceUs(traceCollectStart, std::chrono::steady_clock::now());
     };
     int rank = 0;
     for (const TheTableBook& book : books_) {
@@ -2743,6 +2912,7 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
     }
     if (cancelled && cancelled())
         return std::vector<TheTableSearchHit>{};
+    const auto traceScanEnd = std::chrono::steady_clock::now();
     std::stable_sort(hits.begin(), hits.end(), [](const Acc& a, const Acc& b) {
         if (a.phrase != b.phrase) return a.phrase;
         if (a.run != b.run) return a.run > b.run;    // THE SENTENCE, then the next combination
@@ -2837,6 +3007,18 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
     }
     // The pointer-phase pair (declared above the code gather) releases here at
     // function exit — every Acc/CodeCand pointer is already materialized.
+    // TEMPORARY PERF TRACE: one line per full-library query.
+    {
+        const auto traceSearchEnd = std::chrono::steady_clock::now();
+        Logger::Instance().Info(std::format(
+            "TheTableSearchPhases \"{}\" total={} ms resolve={} ms lockWait={} ms scan={} ms (lowercase={} ms masks={} ms collect={} ms) tail={} ms hits={} terms={} exactBlooms={}",
+            std::string(query), traceMs(traceSearchStart, traceSearchEnd),
+            traceMs(traceSearchStart, traceResolveEnd),
+            traceMs(traceLockStart, traceLockEnd), traceMs(traceLockEnd, traceScanEnd),
+            traceLowerUs / 1000, traceMaskUs / 1000, traceCollectUs / 1000,
+            traceMs(traceScanEnd, traceSearchEnd), out.size(), terms.size(),
+            exactWordBloomsReady_ ? 1 : 0), kModule);
+    }
     return out;
 }
 

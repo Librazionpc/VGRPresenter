@@ -76,6 +76,15 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 BOOKS_DIR = DATA_DIR / "books"
 AUDIO_DIR = DATA_DIR / "audio"
 
+# The eleven undated sermons ("CAB 00 - Introduction" …) are the Church Age Book: they carry
+# no date code, so they get their own book. It is named for what it is, not for what it is not
+# — the app's Table has always shown this book as "Church Age Book", and the chapter rows
+# read "Church Age Book - Introduction" off that name.
+CHURCH_AGE_BOOK = "Church Age Book"
+# What that book was called before it was named properly; a data tree from an older scrape
+# still has its txt files under this folder.
+LEGACY_UNDATED = "Unfiled"
+
 REQUEST_TIMEOUT = 60
 DEFAULT_DELAY = 0.4          # seconds between API calls / downloads
 DEFAULT_WORKERS = 2
@@ -157,15 +166,20 @@ def clean_text(text: str) -> str:
 
 
 def year_of(code: str) -> str:
-    """'65-0116X' -> '1965'; anything unexpected -> 'Unfiled'."""
+    """'65-0116X' -> '1965'; anything undated ('CAB 03 - Ephesian') -> 'Church Age Book'."""
     head = code.split("-", 1)[0]
-    return f"19{head}" if head.isdigit() and len(head) == 2 else "Unfiled"
+    return f"19{head}" if head.isdigit() and len(head) == 2 else CHURCH_AGE_BOOK
+
+
+def book_name(folder: str) -> str:
+    """The book a txt folder belongs to — 'Unfiled' is the old name of the undated book."""
+    return CHURCH_AGE_BOOK if folder == LEGACY_UNDATED else folder
 
 
 def chapter_title(code: str, title: str) -> str:
     """'65-0117' + 'A Paradox' -> '0117 A Paradox' (the app's mmdd-style chapter title)."""
     part = code.split("-", 1)[1] if "-" in code else ""
-    digits = re.match(r"(\d{3,4})", part)
+    digits = re.match(r"(\d{3,4}[A-Za-z]?)", part)
     return f"{digits.group(1)} {title}".strip() if digits else title
 
 
@@ -376,6 +390,8 @@ def run_books(args: argparse.Namespace) -> None:
         if path.exists() and path.stat().st_size > 0 and not args.force:
             return {"entry": entry, "path": path, "paragraphs": None, "skipped": True}
         result = fetch_sermon(entry["identity"], args.language)
+        if not str(result.get("DateCode") or "").strip():
+            result["DateCode"] = entry["code"]
         paragraphs = paragraphs_of(result)
         if not paragraphs:
             raise RuntimeError("no paragraphs in the reply")
@@ -425,12 +441,17 @@ def run_books(args: argparse.Namespace) -> None:
             writer.writerow(row)
 
     # The schema-1 library is built from the .txt files on disk, so a resumed run still emits
-    # a complete table.json instead of only what this invocation fetched.
+    # a complete table.json instead of only what this invocation fetched.  Code and title are
+    # read from the file's first block ("{code}  {title}") rather than the file name, so the
+    # Church Age Book ("CAB 00 - Introduction" ...) and any other non-date sermon is included
+    # instead of being dropped as an "unrecognised file name".
     sermons = []
     for txt in sorted(txt_root.glob("*/*.txt")):
         try:
-            sermons.append({"code": _code_of_path(txt), "title": _title_of_path(txt),
-                            "year": txt.parent.name, "paragraphs": _paragraphs_of_txt(txt)})
+            code, title = _code_title_of_txt(txt)
+            sermons.append({"code": code, "title": title,
+                            "year": book_name(txt.parent.name),
+                            "paragraphs": _paragraphs_of_txt(txt)})
         except Exception as exc:  # noqa: BLE001
             logger.warning("table.json: skipping %s (%s)", txt.name, exc)
     if sermons:
@@ -448,17 +469,44 @@ def run_books(args: argparse.Namespace) -> None:
 
 TXT_NAME = re.compile(r"^(\d{2})_(\d{3,4}[A-Za-z]?)_(.*)$")
 
+_INDEX_CACHE: list[dict] | None = None
 
-def _code_of_path(path: Path) -> str:
+
+def _load_index_entries() -> list[dict]:
+    global _INDEX_CACHE
+    if _INDEX_CACHE is None:
+        try:
+            data = json.loads((BOOKS_DIR / "index.json").read_text(encoding="utf-8"))
+            _INDEX_CACHE = data.get("sermons") or []
+        except Exception:  # noqa: BLE001
+            _INDEX_CACHE = []
+    return _INDEX_CACHE
+
+
+def _code_title_of_txt(path: Path) -> tuple[str, str]:
+    """Read code + title from the first block the script itself wrote: '{code}  {title}'.
+
+    Falls back to the file name for anything that predates this convention (e.g. a hand-edited
+    file), so a stray .txt never aborts the whole rebuild.
+    """
+    text = path.read_text(encoding="utf-8")
+    blocks = [b.strip() for b in text.split("\n\n") if b.strip()]
+    first = blocks[0] if blocks else ""
+    if "  " in first:
+        code, _, title = first.partition("  ")
+        code, title = code.strip(), title.strip()
+        if code and title:
+            return code, title
     match = TXT_NAME.match(path.stem)
-    if not match:
-        raise ValueError("unrecognised file name")
-    return f"{match.group(1)}-{match.group(2)}"
-
-
-def _title_of_path(path: Path) -> str:
-    match = TXT_NAME.match(path.stem)
-    return match.group(3).replace("_", " ") if match else path.stem
+    if match:
+        return f"{match.group(1)}-{match.group(2)}", match.group(3).replace("_", " ")
+    # Church Age Book and any other non-date sermon: recover code/title from the index,
+    # since the txt's first block carries only the title (no DateCode from the API).
+    for entry in _load_index_entries():
+        expected = f"{entry['code'].replace('-', '_')}_{slug(entry['title'])}.txt"
+        if expected == path.name:
+            return entry["code"], entry["title"]
+    raise ValueError("unrecognised file name")
 
 
 def _paragraphs_of_txt(path: Path) -> list[tuple[int, str]]:

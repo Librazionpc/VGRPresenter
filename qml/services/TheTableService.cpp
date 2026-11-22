@@ -678,18 +678,31 @@ QVariantList TheTableService::searchCancellable(const QString &text, int limit, 
 void TheTableService::searchAsync(const QString &text, int limit, int token, bool exactWords,
                                   const QString &scopeBookId, int scopeChapter)
 {
-    auto *runner = QThread::create([this, text, limit, token, exactWords, scopeBookId, scopeChapter] {
+    // TEMPORARY PERF TRACE (remove with the TableSearch lines): one clock per
+    // request, started where the pane called in, read when the pane is answered.
+    QElapsedTimer traceClock;
+    traceClock.start();
+    auto *runner = QThread::create([this, text, limit, token, exactWords, scopeBookId, scopeChapter, traceClock] {
         // Typing creates newer requests faster than the full corpus scan can
         // finish. Skip queued stale work before it enters the serialized scan.
-        if (token != latestSearchToken_.load(std::memory_order_acquire))
+        if (token != latestSearchToken_.load(std::memory_order_acquire)) {
+            EngineBridge::write(QStringLiteral("info"), QStringLiteral("TableSearch"),
+                                QStringLiteral("\"%1\": skipped as stale after %2 ms")
+                                    .arg(text).arg(traceClock.elapsed()));
             return;
+        }
         const QVariantList rows = searchCancellable(text, limit, exactWords, false,
                                                     scopeBookId, scopeChapter, [this, token] {
             return token != latestSearchToken_.load(std::memory_order_acquire);
         });
-        QMetaObject::invokeMethod(this, [this, token, rows] {
-            if (token == latestSearchToken_)
+        QMetaObject::invokeMethod(this, [this, token, rows, text, traceClock] {
+            if (token == latestSearchToken_) {
+                EngineBridge::write(QStringLiteral("info"), QStringLiteral("TableSearch"),
+                                    QStringLiteral("\"%1\": %2 row(s), %3 ms from the pane's call to the answer")
+                                        .arg(text, QString::number(rows.size()))
+                                        .arg(traceClock.elapsed()));
                 emit searchResultsReady(token, rows);
+            }
         }, Qt::QueuedConnection);
     });
     connect(runner, &QThread::finished, runner, &QObject::deleteLater);

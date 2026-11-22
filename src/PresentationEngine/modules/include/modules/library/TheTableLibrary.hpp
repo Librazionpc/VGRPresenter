@@ -81,6 +81,11 @@ struct TheTableVerse {
     int number = 0;          // 1-based paragraph index within the chapter
     VerseText text;
     std::string heading;     // sermon title on verse 1 (display only)
+    // THE SAME PARAGRAPH LOWERCASED — what Search() scans. One-to-one with `text` (same letters, so the same byte
+    // length: one span list serves both files), and borrowed from a mapped file beside the text when the library is
+    // mapped. Empty means "no copy": a library below the mapping threshold, or a paragraph added since the load —
+    // the search lowercases those itself, exactly as it used to lower every one of them on every query.
+    VerseText lower;
 };
 
 struct TheTableChapter {

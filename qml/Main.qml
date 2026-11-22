@@ -6240,22 +6240,20 @@ ApplicationWindow {
             return { rows: p.citationMatches.length, built: n("matchRowBuilds") }
         if (which === "hit")
             return { rows: p.searchResults.length, built: n("hitRowBuilds") }
-        return { rows: p.peekVerses.length, built: n("peekRowBuilds") }
+        return { rows: -1, built: -1 }
     }
     // Scroll to the END of the list the mode shows — the same object the user's
     // wheel moves, so the measurement is about the list, not a lookalike.
     function paneRowsScroll(which) {
         const facts = window.paneRowsFacts[which]
         const list = SelfTest.findItem(which === "match" ? "selfTestPaneMatchList"
-                                     : which === "hit" ? "selfTestPaneHitList"
-                                                        : "selfTestPanePeekList")
+                                                        : "selfTestPaneHitList")
         if (list && facts && facts.rows > 0)
             list.positionViewAtIndex(facts.rows - 1, ListView.End)
     }
     function paneRowsLastRow(which, rows) {
         const name = which === "match" ? "selfTestMatchRow_" + (rows - 1)
-                   : which === "hit" ? "selfTestHitRow_" + (rows - 1)
-                                      : "selfTestPeekRow_" + (rows - 1)
+                                      : "selfTestHitRow_" + (rows - 1)
         return SelfTest.itemVisible(name)
     }
     function paneRowsLog(which, phase) {
@@ -6276,28 +6274,6 @@ ApplicationWindow {
     // field's own debounce runs the search).
     function paneRowsPillBox() {
         return SelfTest.findItem("selfTestSearchBox-table")
-    }
-    // The match whose sermon is LONGEST (the peek's own worst case — a 500-paragraph
-    // sermon is what the hover actually has to open). Falls back to the first row.
-    function paneRowsLongestMatch(p) {
-        let best = 0
-        let bestRows = -1
-        const count = Math.min(12, p.citationMatches.length)
-        for (let i = 0; i < count; ++i) {
-            const row = p.citationMatches[i]
-            const ref = row ? row.ref : null
-            if (!ref || !(ref.chapter > 0))
-                continue
-            const rows = p.adapter.chapter(p.sourceId, ref.bookId, ref.chapter)
-            const n = rows ? rows.length : 0
-            if (n > bestRows) {
-                bestRows = n
-                best = i
-            }
-        }
-        console.log("[SELFTEST-PANEROWS] peek target=" + best + " of " + p.citationMatches.length
-                    + " matches (that sermon's paragraphs=" + bestRows + ")")
-        return best
     }
     Timer {
         id: selfTestPaneRows
@@ -6335,29 +6311,9 @@ ApplicationWindow {
         interval: 2000   // the scroll has to land, and the rows it brought in build
         onTriggered: {
             window.paneRowsLog("match", "scrolled")
-            const p = SelfTest.findItem("selfTestTablePane")
-            // The HOVER the matches list exists for (no floating preview: the
-            // sermon opens in the pane's own right half).
-            p.peekSuggestion(window.paneRowsLongestMatch(p))
-            selfTestPaneRowsPeek.restart()
-        }
-    }
-    Timer {
-        id: selfTestPaneRowsPeek
-        interval: 3000   // the sermon's paragraphs land and lay out
-        onTriggered: {
-            window.paneRowsLog("peek", "kept")
-            window.paneRowsScroll("peek")
-            selfTestPaneRowsPeekEnd.restart()
-        }
-    }
-    Timer {
-        id: selfTestPaneRowsPeekEnd
-        interval: 2000
-        onTriggered: {
-            window.paneRowsLog("peek", "scrolled")
             // The pill's own search, the OTHER result list in this pane (the same
-            // two characters, so the two lists are answering one query).
+            // two characters, so the two lists are answering one query). The pane
+            // has no hover-preview list any more: one click opens a match.
             const p = SelfTest.findItem("selfTestTablePane")
             p.searching = true
             p.exact = false
@@ -6395,7 +6351,7 @@ ApplicationWindow {
                                              + f[which].scrolledBuilt + "/" + f[which].lastRow)
                                           : "-/-")
         console.log("[SELFTEST-PANEROWS] result query='" + window.paneRowsQuery
-                    + "' matches=" + line("match") + " peek=" + line("peek")
+                    + "' matches=" + line("match")
                     + " hits=" + line("hit"))
         selfTestPaneRowsDone.restart()
     }

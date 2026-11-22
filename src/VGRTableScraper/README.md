@@ -5,8 +5,9 @@ It is a **separate source** from `src/VGRScrapper/` (which scrapes end-time-mess
 different hosts, different artefacts, and its own `data/` tree, so the two can be compared
 before either is wired into the app.
 
-Nothing here reads or writes `%LOCALAPPDATA%/bps/the_table.json`. Everything lands under
-`data/` and is gitignored; review it first.
+`main.py` never reads or writes the app's libraries: everything lands under `data/` and is
+gitignored, so a scrape can be reviewed first. Putting it into the app is a deliberate second
+step — `install.py`, below.
 
 ## Where the data comes from
 
@@ -46,6 +47,36 @@ Useful flags:
 Every step **resumes**: a file that exists with content is skipped, so an interrupted run is
 continued by running the same command again. `Ctrl+C` stops after the files in flight.
 
+## Put it in the app
+
+The app does not read `data/books/table.json`. It opens `<profile>/local/the_table.json`, and
+there are three profiles on a development machine (see `selectProfile` in `src/main.cpp`):
+
+| Profile | Who reads it |
+| --- | --- |
+| `%LOCALAPPDATA%/bps/the_table.json` | an installed app |
+| `<checkout>/dev-profile/local/the_table.json` | the app run out of `build/` |
+| `<checkout>/dist/dev-profile/local/the_table.json` | the app run out of `dist/` |
+
+`install.py` is the one step that puts a single scrape into **all** of them, so they cannot
+drift apart (they did: the letters were fixed in one profile and missing from another):
+
+```bash
+.venv/Scripts/python.exe src/VGRTableScraper/install.py --dry-run   # report, write nothing
+.venv/Scripts/python.exe src/VGRTableScraper/install.py             # every profile
+.venv/Scripts/python.exe src/VGRTableScraper/install.py --target D:/portable/local/the_table.json
+```
+
+Per profile it copies the library already there to `the_table.json.bak` first (the app's own
+backup name) and keeps that profile's `notes` / `highlights` (a scrape knows nothing about
+them). It also renames the scrape's undated book to `Church Age Book` if it still arrives as
+`Unfiled` — a repair for a library scraped before `main.py` named it properly; the scrape
+itself now emits `Church Age Book` (the eleven `CAB nn` sermons carry no date code).
+`--from` installs a different library than `data/books/table.json`.
+
+Close the app before installing (a running instance keeps the library it opened at boot, and
+a profile write on its way out would land on top of the new one), and restart it afterwards.
+
 ## What you get
 
 ```
@@ -53,6 +84,8 @@ data/books/index.json           the index as served + a normalised list
 data/books/books.csv            code, year, title, minutes, paragraphs, file
 data/books/table.json           schema-1 library, the shape TheTableLibrary reads
 data/books/txt/<year>/<code>_<Title>.txt     one sermon, numbered paragraphs
+                                            (the undated Church Age Book chapters sit
+                                             under txt/Church Age Book/)
 data/books/raw/<code>.json      untouched API reply (--keep-raw only)
 data/books/failures.txt         only if something failed, one line per sermon
 data/audio/<year>/<code>_<Title>.m4a         one sermon

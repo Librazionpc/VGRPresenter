@@ -17,6 +17,11 @@ Item {
     readonly property string emptyHint: seedLine !== "" ? seedLine : placeholder
 
     property var suggestions: null
+    // The Scripture reference divider the auto-completed seed ends with (":" if unset).
+    readonly property string referenceDivider: {
+        const d = String(SettingsService.values["scripture.referenceDivider"] ?? ":")
+        return d === "" ? ":" : d
+    }
     // A tab whose matches live in the pane (The Table) sets this: Up/Down walk those matches.
     property bool matchesInPane: false
     // Set by the host: (text) => the text with its missing verse filled in, or "".
@@ -53,6 +58,10 @@ Item {
             return
         const res = root.suggestions(root.text)
         const completion = Array.isArray(res) ? "" : ((res && res.complete) || "")
+        // The divider marker is the auto-divider, inserted by its own timer (so typing
+        // "12" is not cut into "1: 2" after the first digit); never commit it here.
+        if (completion === root.referenceDivider + " ")
+            return
         // A CORRECTION: the provider names the proper spelling of what is typed ("1joh" ->
         // "1 John "), and the box takes it as its text.
         const correction = Array.isArray(res) ? "" : ((res && res.replace) || "")
@@ -97,6 +106,39 @@ Item {
         id: freezeTimer
         interval: 1500
         onTriggered: { root.frozenText = ""; root.frozenSelTail = 0 }
+    }
+    // The text the auto-divider was offered for ("" = nothing pending).
+    property string autoDividerText: ""
+    // Puts the separator in for the text it was offered for. A chapter that can no longer grow
+    // a digit is committed at once (the provider says so), so "Matthew 12" shows its colon on
+    // the keystroke; a chapter that a further digit could still extend ("Matthew 1" + "2")
+    // waits out the pause below so it is not cut into "1: 2".
+    // Puts the separator in for the text it was offered for. `onKeystroke` marks the immediate
+    // call (the keystroke that finished the chapter): Qt has not yet updated the TextInput's
+    // selection inside that handler — it still reports the caret from before the inserted
+    // character — so the caret-at-end test is only meaningful for the timer's call.
+    function commitAutoDivider(onKeystroke) {
+        const marker = root.referenceDivider + " "
+        if (root.autoDividerText === "" || root.text !== root.autoDividerText)
+            return
+        root.autoDividerText = ""
+        autoDivider.stop()
+        if (!onKeystroke &&
+                (input.selectionStart !== input.text.length || input.selectionEnd !== input.text.length))
+            return
+        suppressing = true
+        input.text = root.text + marker
+        input.cursorPosition = input.text.length
+        suppressing = false
+        root.text = input.text
+        root.frozenText = ""
+        root.frozenSelTail = 0
+        root.edited(input.text)
+    }
+    Timer {
+        id: autoDivider
+        interval: 350
+        onTriggered: root.commitAutoDivider()
     }
     property bool suppressing: false
     // The LAST textEdited was an erasure (Backspace/Delete): do not re-complete\r
@@ -209,10 +251,11 @@ Item {
             const grew = text.length > root.text.length
             root.lastEditShrank = !grew
             // Backspace on the trailing space of a seeded "Book chapter: " reference
-            // removes the colon and space together so the separator is easy to edit.
-            if (!grew && root.text.endsWith(": ") && text === root.text.slice(0, -1)) {
+            // removes the configured divider and space together so the separator is easy to edit.
+            const separator = root.referenceDivider + " "
+            if (!grew && root.text.endsWith(separator) && text === root.text.slice(0, -1)) {
                 suppressing = true
-                input.text = root.text.slice(0, -2)
+                input.text = root.text.slice(0, -separator.length)
                 input.cursorPosition = input.text.length
                 suppressing = false
                 text = input.text
@@ -253,6 +296,24 @@ Item {
             }
             root.text = text
             root.edited(text)
+            // AUTO-DIVIDER (FreeShow's ": "): once the typed book + chapter is valid, the
+            // configured divider is offered. It is committed only after a short pause, so a
+            // chapter like "12" is typed whole instead of becoming "1: 2" after the first digit.
+            if (grew && root.suggestions) {
+                const res = root.suggestions(text)
+                const marker = root.referenceDivider + " "
+                if (!Array.isArray(res) && res && res.complete === marker) {
+                    root.autoDividerText = text
+                    if (res.dividerNow === true)
+                        root.commitAutoDivider(true)
+                    else
+                        autoDivider.restart()
+                } else {
+                    autoDivider.stop()
+                }
+            } else {
+                autoDivider.stop()
+            }
             Qt.callLater(root.refreshSuggestions)
         }
         Keys.onUpPressed: (k) => {

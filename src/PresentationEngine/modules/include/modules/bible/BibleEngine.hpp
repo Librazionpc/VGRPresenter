@@ -66,15 +66,20 @@ public:
     Result<BibleChapter> GetChapter(std::string_view bibleId, std::string_view bookId, int chapter) const;
 
     // --- Reference resolution ---
+    // `divider` is the Scripture reference divider ("Genesis 1:1" vs the user's
+    // configured divider); defaults to ":" for the engine's canonical form.
     Result<PassageRef> ResolveReference(std::string_view text,
-                                        std::string_view bibleId = "") const;
+                                        std::string_view bibleId = "",
+                                        std::string_view divider = ":") const;
     Result<std::vector<PassageRef>> ResolveReferences(std::string_view text,
-                                                      std::string_view bibleId = "") const;
+                                                      std::string_view bibleId = "",
+                                                      std::string_view divider = ":") const;
 
     Result<std::vector<BibleSearchHit>> Search(std::string_view query,
                                                std::string_view bibleId = "",
                                                std::string_view bookId = "",
-                                               int chapter = 0) const;
+                                               int chapter = 0,
+                                               std::string_view divider = ":") const;
 
     // --- Parallel Bible (align the same reference across versions) ---
     Result<std::vector<ParallelVerse>> Compare(std::string_view refText,

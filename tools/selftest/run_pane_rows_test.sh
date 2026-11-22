@@ -10,9 +10,9 @@
 #
 # A row count cannot answer that. A long list is fine; BUILDING it in one go is
 # what freezes the pointer, so the scenario measures the two things only a
-# windowed list does, for each of the three lists the pane owns — the tab
-# search's citation matches, the hover peek's sermon paragraphs, and the pill
-# search's hits:
+# windowed list does, for each of the two lists the pane owns — the tab
+# search's citation matches and the pill search's hits (the hover peek's
+# paragraph list was removed: one click opens a match instead of previewing it):
 #
 #   * with the query's rows on screen, `built` stays a viewport's worth
 #     (built < rows), and
@@ -121,7 +121,7 @@ JUDGED=0
 MATCH_JUDGED=0
 SKIPPED=""
 SUMMARY=""
-for which in match peek hit; do
+for which in match hit; do
     LIST="$(grep -a "\[SELFTEST-PANEROWS\] $which kept" "$LOG" 2>/dev/null | tail -1)"
     # The tail half of the measurement is its own line (the scroll has to land
     # before the rows it brought in exist), so the two are read together: rows +

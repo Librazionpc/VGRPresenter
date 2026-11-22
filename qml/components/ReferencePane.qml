@@ -76,7 +76,6 @@ Item {
     property real booksColWidth: Number(SettingsService.values["session.referencePaneBooksWidth"] ?? 150)
     property real chaptersColWidth: Number(SettingsService.values["session.referencePaneChaptersWidth"] ?? 52)
     property real previewColWidth: Number(SettingsService.values["session.referencePanePreviewWidth"] ?? Math.max(320, Math.min(420, root.width * 0.3)))
-    readonly property bool compactReferenceSearch: !!(root.adapter && root.searching)
     // Whether a width was already remembered before this pane ever auto-widened the chapters column for titles (below) - if so, that
     // remembered width IS the user's choice, and the auto-widen must not override it.
     readonly property bool chaptersWidthRemembered: SettingsService.values["session.referencePaneChaptersWidth"] !== undefined
@@ -1367,6 +1366,9 @@ Item {
     function suggest(text, sourceId) {
         const rows = []
         let completion = null
+        // True when the typed chapter can no longer grow a digit (no chapter 120..129 exists
+        // for "12"): the box may put the divider in at once instead of after its pause.
+        let dividerNow = false
         if (!root.adapter || !text)
             return { rows: rows, complete: completion }
         const needle = String(text).trim().toLowerCase()
@@ -1437,11 +1439,15 @@ Item {
         const squashed = squash(needle)
         if (squashed !== "" && !/^d+$/.test(squashed)) {
             const named = root.books.filter((b) => squash(b.name).indexOf(squashed) === 0)
-            if (named.length === 1)
-                // The book is settled, so the box shows the whole reference it means — "1 John 1:1", the colon
-                // included (it used to stop at "1 John 1", which hid the verse separator and read as unfinished).
-                // "1:1" is selected: the next digit replaces it, so the operator edits the chapter/verse themself.
-                return { rows: [], complete: "", replace: named[0].name + " 1:1", replaceSelect: 3 }
+            if (named.length === 1) {
+                // The book is settled, so the box shows the whole reference it means — "1 John 1:1", the
+                // configured divider included (it used to stop at "1 John 1", which hid the verse separator
+                // and read as unfinished). "1:1" (or its divider form) is selected: the next digit replaces
+                // it, so the operator edits the chapter/verse themself.
+                const divider = root.referenceDivider()
+                return { rows: [], complete: "", replace: named[0].name + " 1" + divider + "1",
+                         replaceSelect: 2 + divider.length }
+            }
         }
         const starts = root.books.filter((b) => b.name.toLowerCase().indexOf(needle) === 0 ||
                                                 needle.indexOf(b.name.toLowerCase()) === 0)
@@ -1449,6 +1455,17 @@ Item {
             const bk = starts[0], bkLower = bk.name.toLowerCase()
             if (bkLower.indexOf(needle) === 0)
                 completion = bk.name.slice(needle.length) + " "
+            else {
+                // A book typed in full plus a chapter number: the box offers the configured divider
+                // and a space, so the next digits type the verse straight through (FreeShow's
+                // auto-divider — the user asked why the colon no longer appeared here).
+                const rest = needle.slice(bkLower.length).trim()
+                if (/^\d+$/.test(rest) && bk.chapters.indexOf(parseInt(rest, 10)) >= 0) {
+                    completion = root.referenceDivider() + " "
+                    dividerNow = !bk.chapters.some((c) => String(c).length > rest.length &&
+                                                        String(c).indexOf(rest) === 0)
+                }
+            }
         }
         if (starts.length === 1 && starts[0].chapterTitles && starts[0].chapterTitles.length > 0 &&
                 needle === starts[0].name.toLowerCase()) {
@@ -1460,15 +1477,17 @@ Item {
             }
             // No 8-row cap here (books keep theirs): a year holds a hundred+ sermons and
             // the popup list is a Flickable — it scrolls under its own maxHeight cap.
-            return { rows: rows, complete: completion }
+            return { rows: rows, complete: completion, dividerNow: dividerNow }
         }
         // Nothing to LIST: the tab box has no dropdown. Only the inline completion is offered.
-        return { rows: [], complete: completion }
+        return { rows: [], complete: completion, dividerNow: dividerNow }
     }
 
     property var resolvedWords: []
     property int searchToken: 0
     property int resolveToken: 0
+    // TEMPORARY PERF TRACE (remove with the [SEARCHTIME] lines below).
+    property var searchTraceStart: 0
     property int hitCursor: -1
     function stepHit(delta) {
         const rows = root.searchResults
@@ -1482,8 +1501,17 @@ Item {
             hitsList.positionViewAtIndex(next, ListView.Contain)
         return true
     }
+    // LEAVING THE PANE'S SEARCH (the × at the top right of its results, or Esc): the
+    // chapter's paragraph list comes back as it was and the query is dropped.
+    function cancelSearch() {
+        root.searching = false
+        searchInput.text = ""
+        root.runSearch("")
+    }
+
     function runSearch(text) {
         root.hitCursor = -1
+        root.searchTraceStart = Date.now()   // TEMPORARY PERF TRACE
         const t = text.trim()
         if (t === "") {
             root.resolvedWords = []
@@ -1538,6 +1566,14 @@ Item {
     function applySearchResults(token, rows) {
         if (token !== root.searchToken) return   // a stale keystroke's answer
         root.searchResults = rows
+        // TEMPORARY PERF TRACE: the wait for the answer, then a beat later the
+        // list's own rebuild (Qt.callLater runs after the rows are applied).
+        const traceWait = Date.now() - root.searchTraceStart
+        console.log("[SEARCHTIME] answer '" + searchInput.text + "' " + traceWait + " ms rows=" + rows.length)
+        Qt.callLater(function () {
+            console.log("[SEARCHTIME] built '" + searchInput.text + "' "
+                        + (Date.now() - root.searchTraceStart) + " ms")
+        })
         if (root.adapter && root.adapter.contentType === "table") {
             root.resolveToken++
             if (searchInput.text.trim() === "")
@@ -1647,7 +1683,13 @@ Item {
         }
         root.lastSuggestRows = []
         return { rows: [], complete: res.complete || "", replace: res.replace || "",
-                 replaceSelect: res.replaceSelect || 0 }
+                 replaceSelect: res.replaceSelect || 0, dividerNow: res.dividerNow === true }
+    }
+    // The Scripture reference divider (Settings · Scripture), with ":" as the default and the
+    // fallback for a blank value: every reference this pane writes uses this one character.
+    function referenceDivider() {
+        const d = String(SettingsService.values["scripture.referenceDivider"] ?? ":")
+        return d === "" ? ":" : d
     }
     // Enter on a reference that names a chapter but no verse ("1 John 1"): the verse it means is
     // the first, so the box is filled in as "1 John 1:1" (and the pane lands on it).
@@ -1661,7 +1703,7 @@ Item {
         if (ref.bookId === undefined || !(Number(ref.chapter) > 0) || Number(ref.verseStart) > 0)
             return ""
         const book = root.books.find((b) => b.id === ref.bookId)
-        return book ? String(book.name) + " " + Number(ref.chapter) + ":1" : ""
+        return book ? String(book.name) + " " + Number(ref.chapter) + root.referenceDivider() + "1" : ""
     }
     readonly property bool isTablePane: root.books.length > 0 && root.books[0].chapterTitles !== undefined
     function paneSearchSeed() {
@@ -1674,7 +1716,7 @@ Item {
             // Scripture (the only other tab that registers a suggestion provider and
             // opens one passage at a time): book + chapter, verse still to be typed.
             const name = String(root.book.name || "")
-            return name === "" ? "" : name + " " + chapter + ": "
+            return name === "" ? "" : name + " " + chapter + root.referenceDivider() + " "
         }
         const text = String(root.adapter.reference(root.book.name, chapter, []) || "")
         if (text === "")
@@ -2665,8 +2707,7 @@ Item {
     Rectangle {
         id: booksCol
         x: sidebar.width; y: 0
-        visible: !root.compactReferenceSearch
-        width: root.compactReferenceSearch ? 0 : root.booksColWidth; height: parent.height
+        width: root.booksColWidth; height: parent.height
         color: Theme.panelBg
 
         Flickable {
@@ -2754,10 +2795,9 @@ Item {
         // Widened once, the first time there turn out to be names to show (a bare Bible chapter number needs far less room than a
         // sermon's title) - after that the user's own drag is what decides, same as every other column here.
         property bool widenedForTitles: false
-        visible: !root.compactReferenceSearch
         onHasTitlesChanged: if (hasTitles && !widenedForTitles && !root.chaptersWidthRemembered) { widenedForTitles = true; root.chaptersColWidth = 190 }
         x: booksCol.x + booksCol.width; y: 0
-        width: root.compactReferenceSearch ? 0 : root.chaptersColWidth; height: parent.height
+        width: root.chaptersColWidth; height: parent.height
         color: Theme.windowBg
 
         Flickable {
@@ -3059,13 +3099,16 @@ Item {
                 boundsBehavior: Flickable.StopAtBounds
                 header: Item {
                     width: hitsList.width
+                    // The × that leaves search mode HOVERS over the rows in this corner
+                    // (see searchCancel) - it must not move the list down: the results
+                    // keep the position they always had (user call).
                     height: hitsHint.visible ? hitsHint.implicitHeight : 0
                     Text {
-                        id: hitsHint
+                    id: hitsHint
                     objectName: "selfTestPaneSearchHint-" + root.paneTag
                     visible: root.resolvedWords.some((w) => w.changed === true
                                                      || (w.candidates && w.candidates.length > 0))
-                    width: parent.width
+                    width: parent.width - 12
                     leftPadding: 10
                     color: Theme.highlightInk
                     font.family: Theme.fontFamily; font.pixelSize: 13
@@ -3083,7 +3126,11 @@ Item {
                     required property var modelData
                     required property int index
                     objectName: "selfTestHitRow_" + index   // (the pane-rows scenario scrolls to it by name)
-                    readonly property real labelWidth: Math.min(260, Math.max(160, width * 0.28))
+                    // The reference column gives the snippet room on a narrow pane: the
+                    // results no longer span the whole window, so a fixed 260 px label
+                    // would leave the match text a sliver (user call: long snippets must
+                    // not crowd or clip).
+                    readonly property real labelWidth: Math.min(220, Math.max(120, width * 0.30))
                     // The keyboard/hover cursor's row — same pattern as
                     // citationMatches' matchRow.active, just against hitCursor.
                     readonly property bool active: root.hitCursor === index
@@ -3123,8 +3170,8 @@ Item {
                     Text {
                         id: hitSnippet
                         objectName: "selfTestPaneHitSnippet"   // (the pane-highlight scenario reads the rendered row by name)
-                        x: hitRow.labelWidth + 20; anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width - hitRow.labelWidth - 28
+                        x: hitRow.labelWidth + 16; anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(60, parent.width - hitRow.labelWidth - 26)
                         color: root.textDim
                         elide: Text.ElideRight
                         textFormat: root.canHighlight ? Text.StyledText : Text.PlainText
@@ -3173,8 +3220,9 @@ Item {
                     Text {
                         id: hitsEmpty
                         visible: root.searchResults.length === 0
-                        x: 12; y: 12
-                        width: parent.width - 24
+                        x: 12; y: 10
+                        // Clear of the scrollbar's strip on the right.
+                        width: parent.width - 30
                         wrapMode: Text.WordWrap
                         text: root.exact && searchInput.text.trim() !== ""
                               ? qsTr("No exact match for “%1” — with the padlock on, the words must appear together, exactly as typed. Click the padlock to search loosely.").arg(searchInput.text.trim())
@@ -3189,7 +3237,7 @@ Item {
                 id: matchesList
                 objectName: "selfTestPaneMatchList"   // (the pane-rows scenario scrolls it by name)
                 visible: !root.searching && root.citationMatches.length > 0
-                x: 0; y: 4; width: parent.width * 0.52; height: parent.height - 8
+                x: 0; y: 4; width: parent.width - 8; height: parent.height - 8
                 clip: true
                 model: root.citationMatches
                 boundsBehavior: Flickable.StopAtBounds
@@ -3198,7 +3246,7 @@ Item {
                     required property var modelData
                     required property int index
                     objectName: "selfTestMatchRow_" + index   // (the self-test hovers these by name)
-                    readonly property bool active: root.peekIndex === index
+                    readonly property bool active: root.matchCursor === index
                     // LAYOUT PROBE (VGR_LAYOUT_TEST).
                     Component.onCompleted: root.matchRowBuilds++
                     Component.onDestruction: root.matchRowDrops++
@@ -3235,20 +3283,16 @@ Item {
                                 peekClear.stop()
                                 root.hoveredMatch = matchRow.index
                                 root.matchCursor = matchRow.index
-                                root.peekSuggestion(matchRow.index)
                             } else {
                                 if (root.hoveredMatch === matchRow.index)
                                     root.hoveredMatch = -2
                                 peekClear.stop()
                             }
                         }
+                        // ONE CLICK OPENS THE RESULT (user call: a result is opened by
+                        // a single click, not a double-click; the hover peek that the
+                        // second click used to commit is gone).
                         onClicked: {
-                            root.column = 2
-                            root.hoveredMatch = -2   // the click owns the preview now
-                            root.matchCursor = matchRow.index
-                            root.peekSuggestion(matchRow.index)
-                        }
-                        onDoubleClicked: {
                             root.column = 2
                             root.hoveredMatch = -2
                             root.matchCursor = matchRow.index
@@ -3258,107 +3302,38 @@ Item {
                 }
             }
 
+            // A way OUT of the pane's search that is always in the same place: the
+            // corner of the results, above the list (user call: cancel search mode and
+            // come back to the sermon list). The scrollbar keeps its own 12 px strip.
             Item {
-                id: peekPanel
-                visible: root.peekIndex >= 0 && root.peekVerses.length > 0
-                x: parent.width * 0.52 + 8; y: 4
-                width: parent.width * 0.48 - 16
-                height: parent.height - 8
-                clip: true
-                Rectangle { anchors.fill: parent; radius: 6; color: Theme.windowBg
-                            border.color: root.column === 3 ? Theme.accent : Theme.border
-                            border.width: root.column === 3 ? 2 : 1 }
-                // Moving from the result row into the preview (including its
-                // scrollbar or blank space) pins that result while the user scrolls.
+                id: searchCancel
+                objectName: "selfTestSearchCancel-" + root.paneTag
+                visible: root.searching
+                anchors.top: parent.top; anchors.right: parent.right
+                anchors.topMargin: 6; anchors.rightMargin: 16
+                width: 26; height: 26
+                Rectangle {
+                    anchors.fill: parent; radius: 13
+                    color: cancelHover.hovered ? Theme.hoverBg : Qt.alpha(Theme.windowBg, 0.9)
+                    border.color: Theme.border
+                }
+                IconGlyph {
+                    anchors.centerIn: parent
+                    name: "close"
+                    color: Theme.textPrimary
+                    width: 11; height: 11
+                    fit: true
+                }
                 PositionHoverArea {
+                    id: cancelHover
                     anchors.fill: parent
                     checkAncestors: false
-                    showCursor: false
-                    clickEnabled: false
-                    onEntered: {
-                        root.hoveredMatch = -2
-                        root.column = 3
-                        peekClear.stop()
-                    }
+                    onClicked: root.cancelSearch()
                 }
-                Text {
-                    id: peekHeader
-                    x: 12; y: 8
-                    width: parent.width - 24
-                    text: root.peekIndex >= 0 && root.citationMatches[root.peekIndex] ? (root.citationMatches[root.peekIndex].cite || root.citationMatches[root.peekIndex].label) : ""
-                    color: Theme.textSecondary
-                    elide: Text.ElideRight
-                    font.family: Theme.fontFamily; font.pixelSize: 12
-                }
-                ListView {
-                    id: peekFlick
-                    objectName: "selfTestPanePeekList"   // (the pane-rows scenario scrolls it by name)
+                HoverDetail {
                     anchors.fill: parent
-                    anchors.topMargin: 26
-                    anchors.rightMargin: 10
-                    clip: true
-                    model: root.peekVerses
-                    boundsBehavior: Flickable.StopAtBounds
-                    leftMargin: 4; rightMargin: 4
-                    delegate: Item {
-                        required property var modelData
-                        required property int index
-                        objectName: "selfTestPeekRow_" + index
-                        readonly property bool active: root.column === 3 && root.peekRow === index
-                        width: peekFlick.width - 8; height: peekText.implicitHeight + 10
-                        // LAYOUT PROBE (VGR_LAYOUT_TEST).
-                        Component.onCompleted: root.peekRowBuilds++
-                        Component.onDestruction: root.peekRowDrops++
-                        // The paragraph the arrows are reading (see stepPeek).
-                        Rectangle {
-                            anchors.fill: parent; radius: 4
-                            color: parent.active ? Theme.chip : "transparent"
-                        }
-                        Text {
-                            id: peekNum
-                            x: 6; y: 5
-                            width: 26; horizontalAlignment: Text.AlignRight
-                            text: modelData.number
-                            color: Theme.accent
-                            font.family: Theme.fontFamily; font.pixelSize: 14; font.bold: true
-                        }
-                        Text {
-                            id: peekText
-                            x: 40; y: 5; width: parent.width - 48
-                            text: modelData.text
-                            color: Theme.textPrimary
-                            wrapMode: Text.Wrap
-                            font.family: Theme.fontFamily; font.pixelSize: 14
-                        }
-                        PositionHoverArea {
-                            anchors.fill: parent
-                            checkAncestors: false
-                            showCursor: false
-                            onClicked: {
-                                root.column = 3
-                                root.peekRow = index
-                                root.hoveredMatch = -2
-                            }
-                            onDoubleClicked: {
-                                root.column = 3
-                                root.peekRow = index
-                                root.hoveredMatch = -2
-                                root.takeMatch()
-                            }
-                            onEntered: {
-                                root.column = 3
-                                root.peekRow = index
-                            }
-                        }
-                    }
-                    // The old Column's 20px of room under the last paragraph.
-                    footer: Item { width: peekFlick.width - 8; height: 20 }
-                    // A long sermon's peek overflowed with no way to drag it.
-                    AppScrollBar {
-                        flickable: peekFlick
-                        anchors.top: parent.top; anchors.bottom: parent.bottom
-                        anchors.right: parent.right; anchors.rightMargin: 2
-                    }
+                    title: qsTr("Cancel search")
+                    detail: qsTr("Back to the sermon list (Esc)")
                 }
             }
         }
@@ -3500,7 +3475,7 @@ Item {
                             pillDebounce.stop()
                             root.runSearch(fixed)
                         }
-                        Keys.onEscapePressed: { root.searching = false }
+                        Keys.onEscapePressed: root.cancelSearch()
                     }
                     Timer {
                         id: pillDebounce
@@ -3706,13 +3681,19 @@ Item {
                         id: searchHover
                         anchors.fill: parent
                         checkAncestors: false
+                        // ONE WAY IN, ONE WAY OUT: the magnifier opens the search and
+                        // keeps it open (a second press only puts the caret back in the
+                        // field); closing it is the × in the results corner or Esc, so a
+                        // press here can never throw away what was typed by accident.
                         onClicked: {
-                            root.searching = !root.searching
                             if (root.searching) {
-                                root.searchResults = []
-                                searchInput.text = ""
                                 searchInput.forceActiveFocus()
+                                return
                             }
+                            root.searching = true
+                            root.searchResults = []
+                            searchInput.text = ""
+                            searchInput.forceActiveFocus()
                         }
                     }
                     HoverDetail {
@@ -3824,8 +3805,7 @@ Item {
     Rectangle {
         id: previewCol
         anchors.right: parent.right
-        visible: !root.compactReferenceSearch
-        width: root.compactReferenceSearch ? 0 : root.previewColWidth; height: parent.height
+        width: root.previewColWidth; height: parent.height
         color: Theme.windowBg
 
         Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }

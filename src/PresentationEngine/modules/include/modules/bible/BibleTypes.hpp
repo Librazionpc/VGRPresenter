@@ -89,7 +89,8 @@ struct PassageRef {
     bool IsWholeBook() const { return chapter <= 0; }
     bool IsWholeChapter() const { return !IsWholeBook() && verseStart <= 0; }
     // Canonical reference label, e.g. "JHN 3:16" / "PSA 23" / "GEN 1:1-10".
-    std::string ToString() const;
+    // `divider` joins the chapter to its verse numbers (defaults to ":").
+    std::string ToString(const std::string& divider = ":") const;
 };
 
 // --- A resolved passage (what the query engine returns) ------------------------------

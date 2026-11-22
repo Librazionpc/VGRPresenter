@@ -59,10 +59,34 @@ void TestBibleResolver() {
     CHECK(all.ok() && all.value().size() == 2);
     auto all3 = bb::ReferenceResolver::ResolveAll("John 3:16; Romans 8; Gen 1:1", {});
     CHECK(all3.ok() && all3.value().size() == 3);
+    // The configured Scripture divider is the grammar too, not only the display:
+    // "Genesis 1.4" resolves with "." selected, spaces after it are fine, and a
+    // range divider that is not ":" works as well.
+    auto d1 = bb::ReferenceResolver::Resolve("Genesis 1.4", {}, ".");
+    CHECK(d1.ok() && d1.value().bookId == "GEN" && d1.value().verseStart == 4);
+    auto d2 = bb::ReferenceResolver::Resolve("Genesis 1. 4", {}, ".");
+    CHECK(d2.ok() && d2.value().chapter == 1 && d2.value().verseStart == 4);
+    auto d3 = bb::ReferenceResolver::Resolve("John 3-16", {}, "-");
+    CHECK(d3.ok() && d3.value().bookId == "JHN" && d3.value().verseStart == 16);
+    auto d4 = bb::ReferenceResolver::Resolve("Genesis 1.4", {}, ":");
+    CHECK(!d4.ok());   // under ":", a "." is not a chapter/verse separator
+    // ":" keeps working as the separator even with a custom divider configured:
+    // a pasted or older-style reference must resolve, not become a text search.
+    auto c1 = bb::ReferenceResolver::Resolve("John 3:16", {}, ".");
+    CHECK(c1.ok() && c1.value().bookId == "JHN" && c1.value().chapter == 3 &&
+          c1.value().verseStart == 16);
+    auto c2 = bb::ReferenceResolver::Resolve("John 3:16-18", {}, "-");
+    CHECK(c2.ok() && c2.value().verseStart == 16 && c2.value().verseEnd == 18);
+    auto c3 = bb::ReferenceResolver::Resolve("Genesis 1 : 4", {}, ".");
+    CHECK(c3.ok() && c3.value().chapter == 1 && c3.value().verseStart == 4);
+    auto c4 = bb::ReferenceResolver::Resolve("John 3 : 16", {}, " ");
+    CHECK(c4.ok() && c4.value().chapter == 3 && c4.value().verseStart == 16);
     CHECK(bb::PassageRef{}.ToString() == "JHN 3:16" || bb::PassageRef{}.Valid() == false);
     bb::PassageRef ref;
     ref.bookId = "JHN"; ref.chapter = 3; ref.verseStart = 16; ref.verseEnd = 18;
     CHECK(ref.ToString() == "JHN 3:16-18");
+    CHECK(ref.ToString(".") == "JHN 3.16-18");
+    CHECK(ref.ToString("") == "JHN 3:16-18");   // blank falls back to the canonical divider
 }
 void TestBibleProviders() {
     auto& eng = bb::BibleEngine::Instance();
