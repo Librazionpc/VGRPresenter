@@ -8762,6 +8762,8 @@ ApplicationWindow {
     // Where the outside click landed (window coords), so a run that says the
     // panel stayed open can be told apart from one whose click missed the box.
     property var metaOutsideAt: ({ x: 0, y: 0 })
+    // Where the dismiss click actually landed, in scene coordinates.
+    property var metaClickAt: ({ x: 0, y: 0 })
 
     function metaChipName(token) { return "selfTestMetaChip_" + String(token).replace(/[{}]/g, "") }
     function metaCanvasKeys() {
@@ -9009,16 +9011,23 @@ ApplicationWindow {
             const palette = SelfTest.findItem("selfTestMetadataPalette")
             const obj = editScreen.canvasObjectByKey(window.metaClickKey)
             if (canvas && palette && obj) {
-                const p = palette.mapToItem(canvas, 0, 0)
+                // The canvas is SCALED (stage units), the card is not. Compare in
+                // scene space — the space the click itself uses — or a spot the
+                // test calls "outside" lands inside a card wider than its stage
+                // width. And "outside" must clear the card by a margin: a spot
+                // that touches its edge tests the edge, not the dismiss.
+                const pc = palette.mapToItem(null, 0, 0)
                 const spots = [ { x: canvas.width * 0.10, y: canvas.height * 0.90 },
                                 { x: canvas.width * 0.74, y: canvas.height * 0.90 },
-                                { x: canvas.width * 0.10, y: canvas.height * 0.04 } ]
+                                { x: canvas.width * 0.10, y: canvas.height * 0.04 },
+                                { x: canvas.width * 0.74, y: canvas.height * 0.04 } ]
+                const margin = 24
                 let pick = spots[0]
                 for (let i = 0; i < spots.length; ++i) {
-                    const cx = spots[i].x + obj.width / 2
-                    const cy = spots[i].y + obj.height / 2
-                    const inPanel = cx >= p.x && cx <= p.x + palette.width
-                                    && cy >= p.y && cy <= p.y + palette.height
+                    const at = canvas.mapToItem(null, spots[i].x + obj.width / 2,
+                                                      spots[i].y + obj.height / 2)
+                    const inPanel = at.x >= pc.x - margin && at.x <= pc.x + palette.width + margin
+                                    && at.y >= pc.y - margin && at.y <= pc.y + palette.height + margin
                     if (!inPanel) { pick = spots[i]; break }
                 }
                 obj.x = Math.round(pick.x)
@@ -9033,14 +9042,37 @@ ApplicationWindow {
         id: selfTestMetaDismiss
         interval: 700               // the item's delegate at its new home
         onTriggered: {
-            // 4. And a click OUTSIDE the box closes it. The click lands on the
-            SelfTest.clickItem("canvasItem_" + window.metaClickKey)
+            // 4. And a click OUTSIDE the box closes it. The card covers most of
+            //    the (scaled) canvas now, so "outside" is read from the card's
+            //    own scene rect: a point just left of its edge. A click is an OS
+            //    event, so the verdict is read a beat later — inside this JS call
+            //    it raced the event and reported a box the click had not reached.
+            const pal = SelfTest.findItem("selfTestMetadataPalette")
+            const at = pal ? pal.mapToItem(null, 0, 0) : { x: 0, y: 0 }
+            const clickX = Math.max(8, Math.round(at.x - 40))
+            const clickY = Math.round(at.y + (pal ? pal.height : 0) / 2)
+            SelfTest.click(clickX, clickY)
+            window.metaClickAt = { x: clickX, y: clickY }
+            selfTestMetaDismissRead.restart()
+        }
+    }
+    Timer {
+        id: selfTestMetaDismissRead
+        interval: 600
+        onTriggered: {
+            const palette = SelfTest.findItem("selfTestMetadataPalette")
+            const at = palette ? palette.mapToItem(null, 0, 0) : null
             window.metaClosedAfterOutside = !editScreen.metadataPaletteOpen
             window.metaDismissOk = window.metaClosedAfterOutside
             console.log("[SELFTEST-METAPAL] popup chipCursor=" + window.metaChipCursor
                         + " padCursor=" + window.metaPanelCursor
                         + " blocked=" + window.metaBlocked
                         + " outsideAt=" + window.metaOutsideAt.x + "," + window.metaOutsideAt.y
+                        + " panelAt=" + (at ? Math.round(at.x) + "," + Math.round(at.y)
+                                             + " " + Math.round(palette.width) + "x" + Math.round(palette.height)
+                                           : "?")
+                        + " clickAt=" + (window.metaClickAt ? Math.round(window.metaClickAt.x) + ","
+                                                           + Math.round(window.metaClickAt.y) : "?")
                         + " closedAfterOutsideClick=" + window.metaClosedAfterOutside
                         + " panelOpen=" + editScreen.metadataPaletteOpen
                         + " cursorOk=" + window.metaPopupOk

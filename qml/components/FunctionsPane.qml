@@ -6,7 +6,7 @@ import VGRPresenterUI
 // accent bar and all), and the section's page beside it.
 //
 // VARIABLES is the page built so far: a row per variable with its name, the text it holds and an on/off switch,
-// plus a floating New variable pill like the Shows list's New show. The other sections are listed (so the rail
+// plus a floating New variable pill over the list. The other sections are listed (so the rail
 // reads like the reference and each can be filled in on its own) and say so instead of drawing an empty page.
 Item {
     id: root
@@ -95,7 +95,7 @@ Item {
                 anchors.leftMargin: 16
                 anchors.rightMargin: 16
                 anchors.topMargin: 16
-                anchors.bottomMargin: 68          // the floating pill's lane
+                bottomMargin: 70       // keep the last row clear of the floating button
                 clip: true
                 contentHeight: varsCol.height
                 boundsBehavior: Flickable.StopAtBounds
@@ -244,6 +244,7 @@ Item {
                             }
                         }
                     }
+
                 }
             }
 
@@ -259,7 +260,7 @@ Item {
         }
     }
 
-    // ---- New variable — the same floating pill as the Shows list's New show, over the page's foot ---------
+    // Floating add action, like New show and New overlay. The list scrolls underneath it.
     Rectangle {
         id: newBtn
         visible: root.section === "variables"
@@ -270,8 +271,11 @@ Item {
         height: 36
         width: newRow.width + 32
         radius: 18
-        color: newArea.containsMouse ? Qt.darker(Theme.accent, 1.1) : Theme.accent
+        color: newArea.containsMouse ? Qt.lighter(Theme.accent, 1.08) : Theme.accent
         Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
+
+        Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: 3; width: parent.width + 6; height: parent.height + 4; radius: 20; color: "#26000000" }
+        Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: 2; width: parent.width + 2; height: parent.height + 2; radius: 19; color: "#33000000" }
 
         Row {
             id: newRow

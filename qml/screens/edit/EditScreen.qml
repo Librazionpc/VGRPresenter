@@ -3108,19 +3108,49 @@ Rectangle {
     }
 
     // ---- The metadata palette (the + menu's Metadata chip) ----------------
+    // The actions catalog's card, and the same size, minus its scrim: this picker
+    // is DRAGGED OUT OF onto the canvas, so the slide underneath has to stay
+    // reachable while it is open (a modal scrim would swallow the drop).
     Rectangle {
         id: metadataPalette
         objectName: "selfTestMetadataPalette"
-        x: 344
-        y: root.height - 63 - height - 8
-        width: 560
-        height: paletteCol.height + 24
+        anchors.centerIn: parent
+        width: 660
+        height: paletteCol.height + Theme.space6 * 2
         z: 1200
         radius: Theme.radiusXl
-        color: Theme.card
-        border.color: Qt.alpha(Theme.accent, 0.22)
+        color: Theme.surface
+        border.color: Theme.border
         border.width: 1
         visible: root.metadataPaletteOpen
+
+        // What the search narrows the registry to: an empty query is the whole
+        // list, in the registry's own order (groups, then fields). A field
+        // matches on its label, its token and the hint saying what it draws.
+        function groupsMatching(query) {
+            const q = String(query === undefined || query === null ? "" : query).trim().toLowerCase()
+            if (q === "")
+                return MetadataFields.paletteGroups
+            const out = []
+            for (const group of MetadataFields.paletteGroups) {
+                const fields = []
+                for (const field of group.fields) {
+                    const hay = (field.label + " " + field.token + " " + field.hint).toLowerCase()
+                    if (hay.indexOf(q) >= 0)
+                        fields.push(field)
+                }
+                if (fields.length > 0)
+                    out.push({ name: group.name, family: group.family, fields: fields })
+            }
+            return out
+        }
+
+        function closePalette() {
+            root.metadataPaletteOpen = false
+        }
+        // The query is per opening: the next time the palette comes up it lists
+        // everything again.
+        onVisibleChanged: if (!visible) paletteSearch.clear()
 
         Rectangle {
             anchors.fill: parent
@@ -3150,53 +3180,87 @@ Rectangle {
 
         Column {
             id: paletteCol
-            x: 14
-            y: 12
-            width: metadataPalette.width - 28
-            spacing: 10
+            x: Theme.space6
+            y: Theme.space6
+            width: metadataPalette.width - Theme.space6 * 2
+            spacing: Theme.space3
 
+            // ---- the card's header: title, subtitle, close ----------------
             Item {
                 width: paletteCol.width
-                height: 15
+                height: paletteTitleCol.height
 
-                Row {
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: 7
+                Column {
+                    id: paletteTitleCol
+                    width: parent.width - 34
+                    spacing: Theme.space1
 
-                    Rectangle {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 7; height: 7
-                        radius: 3.5
-                        color: Theme.accent
+                    Text {
+                        text: qsTr("Metadata")
+                        color: Theme.textPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.textXl
+                        font.weight: Font.DemiBold
                     }
                     Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("METADATA")
+                        width: parent.width
+                        text: qsTr("click to add · drag onto the canvas")
                         color: Theme.textSecondary
                         font.family: Theme.fontFamily
-                        font.pixelSize: 10
-                        font.letterSpacing: 1.2
-                        font.bold: true
+                        font.pixelSize: Theme.textSm
                     }
                 }
-                Text {
+
+                IconGlyph {
                     anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("click to add · drag onto the canvas")
+                    anchors.top: parent.top
+                    name: "close"
                     color: Theme.textMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 10
+                    implicitWidth: 16
+                    implicitHeight: 16
+
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: -8
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: metadataPalette.closePalette()
+                    }
                 }
             }
-            Rectangle {
-                width: paletteCol.width
-                height: 1
-                color: Qt.alpha(Theme.border, 0.8)
-            }
 
-            Repeater {
-                model: MetadataFields.groups
+            // ---- the shared search field, underlined like the actions catalog ----
+            SearchField {
+                id: paletteSearch
+                width: paletteCol.width
+                height: 36
+                accentUnderline: true
+                placeholder: qsTr("Search fields")
+                escapeTakesEmptyBox: true
+                onEdited: root.metadataHint = ""
+                onDismissed: metadataPalette.closePalette()
+            }
+            // ---- the body: one scrolling viewport, capped like a modal's ----
+            Item {
+                id: paletteViewport
+                width: paletteCol.width
+                height: Math.min(paletteGroupsCol.height, Math.max(180, root.height * 0.5))
+
+                Flickable {
+                    id: paletteFlick
+                    width: parent.width
+                    height: parent.height
+                    contentWidth: width
+                    contentHeight: paletteGroupsCol.height
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    Column {
+                        id: paletteGroupsCol
+                        width: paletteFlick.width
+                        spacing: 6
+
+                Repeater {
+                model: metadataPalette.groupsMatching(paletteSearch.text)
                 delegate: Column {
                     id: metaGroup
                     required property var modelData
@@ -3307,6 +3371,28 @@ Rectangle {
                             }
                         }
                     }
+                }
+            }
+
+            Text {
+                visible: metadataPalette.groupsMatching(paletteSearch.text).length === 0
+                width: paletteCol.width
+                height: 64
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                text: qsTr("No field matches “%1”").arg(paletteSearch.text.trim())
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.textSm
+            }
+                    }
+                }
+
+                AppScrollBar {
+                    x: paletteFlick.width - width
+                    y: 0
+                    height: paletteFlick.height
+                    flickable: paletteFlick
                 }
             }
 

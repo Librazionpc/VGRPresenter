@@ -111,6 +111,54 @@ QtObject {
         { name: "The Table",  family: "table",     fields: root.tableFields }
     ]
 
+    // ---- the Functions pane's variables -----------------------------------------
+    // Everything made on Functions · Variables is offered here too, under its own
+    // group: that page is where a variable gets its name and text, and this is where
+    // it gets onto a slide. The list is read LIVE from the one owner
+    // (FunctionsVariables, persisted as `session.functionsVariables`), so adding,
+    // renaming, filling or switching one off is reflected the moment it happens —
+    // the palette is a projection of that list, not a copy of it.
+    //
+    // A field carries the variable's ID, not its name: the name is editable, and
+    // renaming a variable must not orphan the slides already carrying it. The chip
+    // still READS as the name (that is its label).
+    function variableToken(variable) {
+        return "{variable_" + String(variable.id) + "}"
+    }
+
+    function variableFields() {
+        const out = []
+        for (const v of FunctionsVariables.items) {
+            const name = String(v.name ?? "").trim()
+            if (name === "")
+                continue
+            const text = String(v.text ?? "").trim()
+            out.push({ token: root.variableToken(v),
+                       label: name,
+                       hint: v.enabled !== false
+                             ? (text === "" ? "this variable is empty — fill it on Functions · Variables"
+                                            : "the variable's text: " + text)
+                             : "switched off on Functions · Variables — it draws nothing",
+                       group: "Variables",
+                       bind: "" })
+        }
+        return out
+    }
+
+    // What the METADATA PALETTE lists: the engine's two families, plus the user's
+    // own variables when there are any. `groups` stays the engine mirror the boot
+    // check below asks about — a variable is user text, not a field the engine
+    // resolves, so it is not part of that cross-check.
+    readonly property var paletteGroups: {
+        const out = []
+        for (const g of root.groups)
+            out.push(g)
+        const vars = root.variableFields()
+        if (vars.length > 0)
+            out.push({ name: qsTr("Variables"), family: "variable", fields: vars })
+        return out
+    }
+
     // ---- the cross-check with the engine ----------------------------------------
     //
     // These two lists are a hand-written mirror of the engine's vocabulary
@@ -156,6 +204,11 @@ QtObject {
     function fieldForToken(token) {
         const want = String(token === undefined || token === null ? "" : token)
         for (const f of root.all)
+            if (f.token === want)
+                return f
+        // A variable chip inserts by the same path the engine's fields use, so its
+        // registry entry is found here too (it carries no engine slot to bind).
+        for (const f of root.variableFields())
             if (f.token === want)
                 return f
         return null

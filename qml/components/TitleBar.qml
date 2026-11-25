@@ -21,7 +21,7 @@ Rectangle {
     }
 
     function runSearch() {
-        const q = searchInput.text.trim().toLowerCase()
+        const q = searchBox.text.trim().toLowerCase()
         if (q === "") {
             root.results = []
             root.closeSearch()
@@ -39,7 +39,7 @@ Rectangle {
             return
         const key = root.results[root.selectedIndex].key
         root.sectionRequested(key)
-        searchInput.text = ""
+        searchBox.text = ""
         root.closeSearch()
     }
 
@@ -56,86 +56,29 @@ Rectangle {
         color: Theme.accent
     }
 
-    Rectangle {
+    // The shared search box — the same control the Metadata palette wears.
+    SearchField {
         id: searchBox
+        objectName: "selfTestSettingsSearchBox"
         anchors.right: closeButton.left
         anchors.rightMargin: Theme.space4
         anchors.verticalCenter: parent.verticalCenter
         width: 200
         height: 30
-        radius: Theme.radiusMd
-        color: Theme.inset
-        border.width: 1
-        border.color: searchInput.activeFocus ? Theme.accent : Theme.border
-        Behavior on border.color { ColorAnimation { duration: 100 } }
-
-        // Clicking the magnifier or the otherwise-empty part of the field
-        // should activate typing just like clicking directly on the text.
-        MouseArea {
-            anchors.fill: parent
-            onClicked: searchInput.forceActiveFocus()
-        }
-
-        IconGlyph {
-            x: 12
-            anchors.verticalCenter: parent.verticalCenter
-            name: "search"
-            color: Theme.textMuted
-            width: 12; height: 12
-        }
-
-        TextInput {
-            id: searchInput
-            anchors.left: parent.left
-            anchors.leftMargin: Theme.space6 + Theme.space2
-            anchors.right: parent.right
-            anchors.rightMargin: Theme.space3
-            anchors.verticalCenter: parent.verticalCenter
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.textSm
-            color: Theme.textPrimary
-            clip: true
-
-            Text {
-                visible: !searchInput.text.length && !searchInput.activeFocus
-                text: root.searchPlaceholder
-                font: searchInput.font
-                color: Theme.textMuted
-            }
-
-            onTextChanged: root.runSearch()
-
-            Keys.onUpPressed: {
-                if (!root.searchOpen)
-                    return
+        placeholder: root.searchPlaceholder
+        onEdited: root.runSearch()
+        onStepUp: {
+            if (root.searchOpen)
                 root.selectedIndex = Math.max(0, root.selectedIndex - 1)
-                event.accepted = true
-            }
-            Keys.onDownPressed: {
-                if (!root.searchOpen)
-                    return
+        }
+        onStepDown: {
+            if (root.searchOpen)
                 root.selectedIndex = Math.min(root.results.length - 1, root.selectedIndex + 1)
-                event.accepted = true
-            }
-            Keys.onReturnPressed: {
-                if (root.searchOpen) {
-                    root.acceptSelected()
-                    event.accepted = true
-                }
-            }
-            Keys.onEnterPressed: {
-                if (root.searchOpen) {
-                    root.acceptSelected()
-                    event.accepted = true
-                }
-            }
-            Keys.onEscapePressed: {
-                if (root.searchOpen) {
-                    searchInput.text = ""
-                    root.closeSearch()
-                    event.accepted = true
-                }
-            }
+        }
+        onAccepted: root.acceptSelected()
+        onDismissed: {
+            searchBox.text = ""
+            root.closeSearch()
         }
     }
 
