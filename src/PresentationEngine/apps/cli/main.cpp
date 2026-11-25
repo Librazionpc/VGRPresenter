@@ -18,6 +18,7 @@
 #include "modules/library/DesignCatalogs.hpp"
 #include "modules/media/MediaModule.hpp"
 #include "modules/presentation/PresentationModule.hpp"
+#include "modules/presentation/ShowLibrary.hpp"
 #include "modules/songs/SongEngine.hpp"
 #include "modules/songs/SongsModule.hpp"
 
@@ -59,6 +60,7 @@ int main(int argc, char** argv) {
     opts.logLevel = LogLevel::Info;
     int holdSeconds = 0;
     std::string catalogsDir;   // --dump-catalogs: package step, not a demo run
+    std::string dupesDir;      // --dupes <library>: what "Remove duplicate shows" WOULD move (a dry run)
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--trace") opts.logLevel = LogLevel::Trace;
@@ -74,6 +76,8 @@ int main(int argc, char** argv) {
             holdSeconds = std::atoi(argv[++i]);
         else if (a == "--dump-catalogs" && i + 1 < argc)
             catalogsDir = argv[++i];    // write the shipped design catalogs here (templates.json + overlays.json)
+        else if (a == "--dupes" && i + 1 < argc)
+            dupesDir = argv[++i];       // a shows library folder: list the duplicates, move nothing
     }
 
     auto boot = Kernel::Instance().Boot(opts);
@@ -100,6 +104,26 @@ int main(int argc, char** argv) {
         }
         // Booted just for the PAL: leave the way every other exit does (a return
         // with the kernel running kills its threads).
+        auto shutdown = Kernel::Instance().Shutdown();
+        return shutdown.ok() ? 0 : 2;
+    }
+
+    // ---- --dupes <library>: the DRY RUN of "Remove duplicate shows" --------------------------------
+    // One line per copy that would go: MOVE <the copy> KEEP <the one that stays>. Nothing is written to the
+    // library (the plan is read-only); the engine's own ShowLibrary decides, so this is the button's list.
+    if (!dupesDir.empty()) {
+        presentation::ShowLibrary dupes(dupesDir);
+        auto scanned = dupes.Refresh();
+        if (!scanned.ok()) {
+            std::println(stderr, "dupes: cannot scan {}: {}", dupesDir, scanned.error().message);
+            (void)Kernel::Instance().Shutdown();
+            return 1;
+        }
+        const auto plan = dupes.PlanDuplicates();
+        for (const auto& move : plan.moves)
+            std::println("MOVE\t{}\tKEEP\t{}", move.moving, move.kept);
+        std::println("dupes: {} copy(ies) in {} group(s) would move to .deleted; {} unreadable; {} show(s) in the library",
+                     plan.moves.size(), plan.groups, plan.unreadable, dupes.Shows().size());
         auto shutdown = Kernel::Instance().Shutdown();
         return shutdown.ok() ? 0 : 2;
     }

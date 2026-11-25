@@ -14,6 +14,8 @@ ReferencePane {
         readonly property string loadingText: qsTr("Reading the Bibles…")
         readonly property string emptyText: qsTr("No Bible is installed yet.")
         readonly property string searchHint: qsTr("Type words to find in this Bible, then press Enter.")
+        // What one picked piece is called here — the empty preview and the centre page word their hint with it.
+        readonly property string pickHint: qsTr("Pick a verse")
         readonly property string searchPlaceholder: qsTr("Search in this Bible")
         // Scripture's options live under the "scripture." settings prefix.
         readonly property string optionsPrefix: "scripture"
@@ -41,7 +43,7 @@ ReferencePane {
         readonly property var searchAsync: (text, srcId, token, exact, bookId, chapter) => ScriptureService.searchAsync(text, srcId, 60, token, exact, bookId, chapter)
         readonly property var preview: (src, bookId, ch, nums) => ScriptureService.preview(src, bookId, ch, nums)
         readonly property var slides: (src, bookId, ch, nums) => ScriptureService.slides(src, bookId, ch, nums)
-        readonly property var goLive: (name, slides) => LiveOutputService.stageSlides(name, slides)
+        readonly property var goLive: (name, slides) => LiveOutputService.stageSlides(name, slides, QStringLiteral("scripture"))
         readonly property var liveIsOurs: (refText) => LiveOutputService.live
                                              && refText !== "" && LiveOutputService.onAirTitle === refText
         readonly property var stagedIsOurs: (refText) => LiveOutputService.stagedIsOurs(refText)

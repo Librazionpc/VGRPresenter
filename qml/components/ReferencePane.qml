@@ -248,7 +248,32 @@ Item {
     function revealRow(index) {
         if (index < 0 || index >= root.mainRows.length)
             return
-        Qt.callLater(function () { versesFlick.positionViewAtIndex(index, ListView.Beginning) })
+        Qt.callLater(function () {
+            const maxY = Math.max(0, versesFlick.contentHeight - versesFlick.height)
+            const row = versesFlick.itemAtIndex(index)
+            const last = index === root.mainRows.length - 1
+            // A ROW THAT IS ALREADY ON SCREEN IS NOT WORTH A JUMP — while there are rows BELOW it to fill the
+            // rest of the view. The selector just moves down the list.
+            if (row && !last && root.rowFullyVisible(row))
+                return
+            // AT THE END OF THE LIST THE ROWS FILL THE VIEW. Pinning a late row to the TOP (what Beginning
+            // asks for) dragged the list past its last row and left the pane's bottom empty, and simply not
+            // moving left the same empty band under the last row — "there is still space that should have been
+            // occupied". The position is the row's own top, CLAMPED to the list's end, so the last rows come up
+            // to the bottom edge and every row of the view is a row.
+            if (row) {
+                versesFlick.contentY = (last ? Math.max(0, maxY)
+                                            : Math.min(Math.max(0, row.y), maxY))
+            } else {
+                versesFlick.positionViewAtIndex(index, ListView.Beginning)
+                Qt.callLater(function () {
+                    const endY = Math.max(0, versesFlick.contentHeight - versesFlick.height)
+                    if (versesFlick.contentY > endY)
+                        versesFlick.contentY = endY
+                })
+            }
+            root.followedRowIndex = index
+        })
     }
 
     function revealRowCentered(index) {
@@ -430,6 +455,61 @@ Item {
         ? root.previewSlides[Math.max(0, Math.min(root.previewSlideIndex, root.previewSlides.length - 1))]
         : null
 
+    // ---- THE CENTRE PAGE (hover Play/Pause on the preview tile) ---------------------------
+    // Play PUSHES this pane's preview frame to the middle column's CenterPreviewPage; Pause withdraws it (null).
+    // The frame is a live object — its properties are bindings — so the page keeps showing whatever this pane's
+    // preview shows, and a template or option change needs no new wiring. Any other tab that wants the same page
+    // pushes the same four fields (see CenterPreviewPage's header); the host owns which one is up.
+    property bool centerPreviewOpen: false
+    readonly property var centerPreviewFrame: QtObject {
+        readonly property var blocks: root.currentPreviewSlide ? root.currentPreviewSlide.blocks
+                                                              : (root.preview ? root.preview.blocks : [])
+        readonly property string background: (root.preview && root.preview.background !== undefined)
+                                             ? String(root.preview.background) : "transparent"
+        readonly property string readingStyleId: "reference-pane:"
+            + (root.adapter && root.adapter.optionsPrefix ? String(root.adapter.optionsPrefix) : "")
+        readonly property bool empty: root.selected.length === 0
+        // The tab's own word for one picked piece (verse / paragraph), carried with the frame so the page needs no
+        // per-tab knowledge; the pane's own tile hint reads the same property.
+        readonly property string emptyText: (root.adapter && root.adapter.pickHint)
+                                            ? String(root.adapter.pickHint) : qsTr("Pick a verse")
+    }
+    signal centerPreviewRequested(var frame)   // the frame to show, or null to withdraw it
+
+    // The page is a mode the operator leaves up, like the columns above: each tab keeps its own answer in the
+    // settings store, so coming back to the tab - or restarting - puts the page back without re-picking anything.
+    // Only the ANSWER is stored; the frame is rebuilt from what is open, through the same preview the tile draws.
+    readonly property string centerPreviewKey: (root.adapter && root.adapter.optionsPrefix)
+        ? "session." + String(root.adapter.optionsPrefix) + "CenterPreview" : ""
+
+    function toggleCenterPreview() {
+        const open = !root.centerPreviewOpen
+        EngineBridge.log("info", "CenterPreview",
+                         (open ? "open" : "close") + " pressed pane=" + root.centerPreviewKey
+                         + " picked=" + root.selected.length)
+        if (root.centerPreviewKey !== "" && SettingsService.ready)
+            SettingsService.setValue(root.centerPreviewKey, open)
+        root.centerPreviewRequested(open ? root.centerPreviewFrame : null)
+    }
+    // The page belongs to its tab: on the way back in, and at startup, it is raised again if it was left up.
+    // Off screen it is withdrawn (its Pause cannot be reached there) WITHOUT forgetting the answer.
+    function syncCenterPreview() {
+        if (root.centerPreviewKey === "" || !root.visible)
+            return
+        if (SettingsService.values[root.centerPreviewKey] !== true) {
+            if (root.centerPreviewOpen)
+                root.centerPreviewRequested(null)
+            return
+        }
+        // NEVER OVER AN EMPTY FRAME. A fresh start reads the remembered reading place back asynchronously, so the
+        // store can say "left up" before the tab has picked anything: the splash stays until there is a pick, and
+        // the page is raised the moment one lands (onSelectedChanged asks again).
+        if (root.selected.length === 0)
+            return
+        if (!root.centerPreviewOpen)
+            root.centerPreviewRequested(root.centerPreviewFrame)
+    }
+
     property var liveFlowSlide: null
     property string liveFlowSlideKey: ""
     function refreshLiveFlowSlide() {
@@ -557,6 +637,8 @@ Item {
             }
         }
         root.touchReading()
+        // A restored pick (the reading place read back at startup) raises a page that was left up.
+        root.syncCenterPreview()
     }
     onChapterNumberChanged: root.touchReading()
     onBookIndexChanged: root.touchReading()
@@ -621,9 +703,11 @@ Item {
         root.noteSources()
         root.loadReading()
         root.syncSources()
+        root.syncCenterPreview()
         SettingsService.whenReady(function () {
             root.loadReading()
             root.syncSources()
+            root.syncCenterPreview()
         })
     }
 
@@ -3882,9 +3966,81 @@ Item {
                         Text {
                             visible: root.selected.length === 0
                             anchors.centerIn: parent
-                            text: qsTr("Pick a verse")
+                            text: (root.adapter && root.adapter.pickHint) ? String(root.adapter.pickHint)
+                                                                          : qsTr("Pick a verse")
                             color: Theme.textMuted
                             font.family: Theme.fontFamily; font.pixelSize: 14
+                        }
+
+                        // ---- PLAY / CLOSE for the centre page, on HOVER only ----
+                        // Hover comes from the shared PositionHoverArea (the app's own pointer tracking, the same one
+                        // every row and toolbar button here uses — Qt's raw hover is not what this window follows).
+                        // The pair sits in the frame's bottom-right: PLAY raises this frame in the centre page, CLOSE
+                        // puts the splash back. It is on screen only while the pointer is on the frame.
+                        PositionHoverArea {
+                            id: previewHover
+                            anchors.fill: parent
+                            showCursor: false
+                            clickEnabled: false        // the presses belong to the two buttons
+                        }
+
+                        Row {
+                            anchors.right: parent.right; anchors.bottom: parent.bottom
+                            anchors.rightMargin: 8; anchors.bottomMargin: 8
+                            spacing: 8
+                            opacity: previewHover.hovered ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                            // PLAY — show this frame big in the middle column.
+                            Item {
+                                id: centerPreviewPlay
+                                objectName: "selfTestCenterPreview" + root.adapter.optionsPrefix
+                                width: 38; height: 38
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: width / 2
+                                    color: Qt.rgba(0, 0, 0, 0.62)
+                                    border.width: 2
+                                    border.color: root.centerPreviewOpen ? Theme.border : Theme.accent
+                                }
+                                IconGlyph {
+                                    anchors.centerIn: parent
+                                    name: "play"
+                                    color: root.centerPreviewOpen ? Theme.textSecondary : Theme.controlInk
+                                    width: 18; height: 18; fit: true
+                                }
+                                PositionHoverArea {
+                                    anchors.fill: parent
+                                    onClicked: if (!root.centerPreviewOpen) root.toggleCenterPreview()
+                                }
+                            }
+
+                            // CLOSE — put the splash back.
+                            Item {
+                                id: centerPreviewClose
+                                objectName: "selfTestCenterPreviewClose" + root.adapter.optionsPrefix
+                                width: 38; height: 38
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: width / 2
+                                    color: Qt.rgba(0, 0, 0, 0.62)
+                                    border.width: 2
+                                    border.color: root.centerPreviewOpen ? Theme.accent : Theme.border
+                                }
+                                IconGlyph {
+                                    anchors.centerIn: parent
+                                    name: "close"
+                                    color: root.centerPreviewOpen ? Theme.controlInk : Theme.textSecondary
+                                    width: 14; height: 14
+                                }
+                                PositionHoverArea {
+                                    anchors.fill: parent
+                                    onClicked: if (root.centerPreviewOpen) root.toggleCenterPreview()
+                                }
+                            }
                         }
                     }
                 }
@@ -4096,9 +4252,9 @@ Item {
                             OptionNumber { settingKey: root.adapter.optionsPrefix + ".wordsPerSlide"; step: 5 }
                         }
                         // ---- THE READING STEP (Alt+Down / Alt+Up) ----
-                        OptionNumber { settingKey: "reading.stepLines"; step: 1 }   // cursor frequency: lines per press
-                        OptionNumber { settingKey: "reading.stepMs"; step: 10 }
-                        OptionChoice { settingKey: "reading.stepEasing" }
+                        OptionNumber { settingKey: root.adapter.optionsPrefix + ".stepLines"; step: 1 }   // cursor frequency: lines per press
+                        OptionNumber { settingKey: root.adapter.optionsPrefix + ".stepMs"; step: 10 }
+                        OptionChoice { settingKey: root.adapter.optionsPrefix + ".stepEasing" }
                         }
                     }
             }
@@ -4303,6 +4459,10 @@ Item {
     onVisibleChanged: {
         if (!root.visible) {
             templatePicker.open = false
+            // The page is opened from THIS pane's preview, and off screen its Play is unreachable: a page
+            // left up could not be closed.
+            if (root.centerPreviewOpen)
+                root.centerPreviewRequested(null)
             // ...and the moment to remember this tab's own split choice (see the
             // re-apply on the way back in, below).
             const p = root.adapter ? String(root.adapter.optionsPrefix || "") : ""
@@ -4321,5 +4481,6 @@ Item {
         }
         root.refillTriedFor = ""
         root.refillIfStale()
+        root.syncCenterPreview()      // the tab's remembered page comes back with the tab
     }
 }

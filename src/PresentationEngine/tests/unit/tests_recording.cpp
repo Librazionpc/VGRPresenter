@@ -866,14 +866,19 @@ void TestRecordingRealEncode() {
             std::printf("[real-encode] %s OPEN FAILED: %s\n", ext.c_str(), opened.error().message.c_str());
             continue;
         }
-        const size_t toneFrames = kRate / 100;
+        // THE WAV WRITER IS THE MIX'S, NOT THE TEST'S. Its Open takes the rate from the running output mix and it
+        // refuses a block at any other rate ("the mix changed rate during the recording"), so on a 44.1 kHz mix
+        // 48 kHz blocks failed every WAV check while the Qt-encoded files (which accept the test's rate) passed.
+        // Feed it the rate it opened with.
+        const uint32_t rate = audioKind == rk::ContainerKind::WAV ? mixRate : kRate;
+        const size_t toneFrames = rate / 100;
         std::vector<float> tone(toneFrames * 2);
         double phase = 0.0;
         bool writeOk = true;
         for (int block = 0; block < 300; ++block) {
             for (size_t i = 0; i < toneFrames; ++i) {
                 const float s = 0.25f * static_cast<float>(std::sin(phase));
-                phase += 2.0 * 3.14159265358979 * 440.0 / kRate;
+                phase += 2.0 * 3.14159265358979 * 440.0 / rate;
                 tone[i * 2] = s;
                 tone[i * 2 + 1] = s;
             }
@@ -881,7 +886,7 @@ void TestRecordingRealEncode() {
             a.samples = tone.data();
             a.frames = toneFrames;
             a.channels = 2;
-            a.rateHz = kRate;
+            a.rateHz = rate;
             a.timestampMs = block * 10.0;
             if (!container->WriteAudio(a).ok()) writeOk = false;
         }

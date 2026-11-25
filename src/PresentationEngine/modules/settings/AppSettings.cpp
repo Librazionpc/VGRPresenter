@@ -166,6 +166,27 @@ std::vector<SettingDef> BuildDefinitions() {
         C("settle", "Settle", "Moves at once, then slows into the new line."),
         C("even", "Even", "One constant speed, no acceleration."),
     }, "How the words accelerate and settle during a line step."));
+    // The reference pane shows these rows in both tabs, but each tab now keeps its own: a walk over Scripture and a
+    // walk over The Table can move at different speeds. The shared "reading.*" keys are declared only to carry an older
+    // reader's value into both tabs on the first load.
+    d.push_back(IntRange("scripture.stepLines", "scripture", "Cursor frequency", 1, 1, 20,
+                         "How many lines one press of the arrow moves. 1 walks a line at a time; raise it to read faster with fewer presses."));
+    d.push_back(IntRange("scripture.stepMs", "scripture", "Reading step speed", 190, 60, 600,
+                         "How long one line takes to travel, in milliseconds. Slower is calmer to read along with."));
+    d.push_back(Choice("scripture.stepEasing", "scripture", "Reading step motion", "smooth", {
+        C("smooth", "Smooth", "Eases out of the key press and lands - the default."),
+        C("settle", "Settle", "Moves at once, then slows into the new line."),
+        C("even", "Even", "One constant speed, no acceleration."),
+    }, "How the words accelerate and settle during a line step."));
+    d.push_back(IntRange("table.stepLines", "table", "Cursor frequency", 1, 1, 20,
+                         "How many lines one press of the arrow moves. 1 walks a line at a time; raise it to read faster with fewer presses."));
+    d.push_back(IntRange("table.stepMs", "table", "Reading step speed", 190, 60, 600,
+                         "How long one line takes to travel, in milliseconds. Slower is calmer to read along with."));
+    d.push_back(Choice("table.stepEasing", "table", "Reading step motion", "smooth", {
+        C("smooth", "Smooth", "Eases out of the key press and lands - the default."),
+        C("settle", "Settle", "Moves at once, then slows into the new line."),
+        C("even", "Even", "One constant speed, no acceleration."),
+    }, "How the words accelerate and settle during a line step."));
 
     // ---- Resource profile ----
     d.push_back(Choice("resources.profile", "resources", "Resource profile", "performance", {
@@ -248,6 +269,11 @@ std::vector<SettingDef> BuildDefinitions() {
     d.push_back(IntRange("session.tableReferencePaneBooksWidth", "session", "The Table books column width", 150, 50, 340));
     d.push_back(IntRange("session.tableReferencePaneChaptersWidth", "session", "The Table chapters column width", 52, 40, 420));
     d.push_back(IntRange("session.tableReferencePanePreviewWidth", "session", "The Table preview column width", 360, 260, 560));
+    // Whether the middle column's big frame was left up in that tab: a mode the operator keeps on, like the column
+    // widths above, so it is remembered per tab (and comes back after a restart). The frame itself is never stored -
+    // the pane rebuilds it from what is open, exactly as its own preview does.
+    d.push_back(Bool("session.scriptureCenterPreview", "session", "Scripture centre preview", false));
+    d.push_back(Bool("session.tableCenterPreview", "session", "The Table centre preview", false));
     d.push_back(IntRange("session.projectsColumnWidth", "session", "Projects column width", -1, -1, 560));
     d.push_back(IntRange("session.outputsColumnWidth", "session", "Output monitors column width", -1, -1, 560));
     d.push_back(IntRange("session.templateColumnWidth", "session", "Template column width", -1, -1, 560));
@@ -369,6 +395,22 @@ Result<void> AppSettings::Load() {
         if (shared == values_.end()) continue;
         for (const std::string_view tab : {"scripture", "table"}) {
             const std::string own = std::format("session.{}ReferencePane{}", tab, carry.suffix);
+            if (!values_.contains(own)) values_[own] = shared->second;
+        }
+        values_.erase(shared);
+    }
+
+    // The reading step (cursor frequency, speed, motion) used to be one shared setting. Each tab keeps its own now:
+    // a walk over Scripture and a walk over The Table can move at different speeds. The shared "reading.*" keys are
+    // declared only to carry an older reader's value into both tabs on the first load.
+    struct StepCarry { std::string_view suffix; std::string_view shared; };
+    for (const StepCarry carry : {StepCarry{"stepLines", "reading.stepLines"},
+                                  StepCarry{"stepMs", "reading.stepMs"},
+                                  StepCarry{"stepEasing", "reading.stepEasing"}}) {
+        const auto shared = values_.find(carry.shared);
+        if (shared == values_.end()) continue;
+        for (const std::string_view tab : {"scripture", "table"}) {
+            const std::string own = std::format("{}.{}", tab, carry.suffix);
             if (!values_.contains(own)) values_[own] = shared->second;
         }
         values_.erase(shared);

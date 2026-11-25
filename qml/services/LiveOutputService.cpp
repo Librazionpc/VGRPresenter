@@ -389,9 +389,9 @@ void LiveOutputService::BumpStaged(std::source_location site)
     emit stagedChanged();
 }
 
-void LiveOutputService::stageSlides(const QString &name, const QVariantList &slides)
+void LiveOutputService::stageSlides(const QString &name, const QVariantList &slides, const QString &source)
 {
-    stageSlidesWithPreview(name, slides, {});
+    stageSlidesWithPreview(name, slides, {}, source);
 }
 
 // ---- QUIET TIME PICK, THEN EVERY OUTPUT'S PICTURE (VGR_QUIETTIME_TEST=1) ----

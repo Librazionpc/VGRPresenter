@@ -59,6 +59,67 @@ bool IsShowFile(const std::string& path) {
     return Lower(std::string_view(path)).ends_with(".vgr");
 }
 
+// THE NUMBER A SHOW'S NAME OPENS WITH ("424-WE LIVE…" = 424), 0 when it opens with a word.
+long long LeadingNumber(std::string_view name) {
+    long long value = 0;
+    size_t i = 0;
+    while (i < name.size() && name[i] == ' ') ++i;
+    const size_t first = i;
+    while (i < name.size() && std::isdigit(static_cast<unsigned char>(name[i]))) {
+        value = value * 10 + (name[i] - '0');
+        if (value > 1000000000LL) return 0;   // a year, a phone number: not a sermon number
+        ++i;
+    }
+    return i == first ? 0 : value;
+}
+
+// Natural text order: a run of digits compares as a NUMBER ("2" before "10"), everything else
+// case-insensitively — so 9-… comes before 10-…, and 10 before 10A.
+int NaturalCompare(std::string_view a, std::string_view b) {
+    size_t i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        const bool digitA = std::isdigit(static_cast<unsigned char>(a[i])) != 0;
+        const bool digitB = std::isdigit(static_cast<unsigned char>(b[j])) != 0;
+        if (digitA && digitB) {
+            size_t endA = i, endB = j;
+            while (endA < a.size() && std::isdigit(static_cast<unsigned char>(a[endA]))) ++endA;
+            while (endB < b.size() && std::isdigit(static_cast<unsigned char>(b[endB]))) ++endB;
+            std::string_view numA = a.substr(i, endA - i), numB = b.substr(j, endB - j);
+            while (numA.size() > 1 && numA.front() == '0') numA.remove_prefix(1);
+            while (numB.size() > 1 && numB.front() == '0') numB.remove_prefix(1);
+            if (numA.size() != numB.size()) return numA.size() < numB.size() ? -1 : 1;
+            if (const int c = numA.compare(numB); c != 0) return c < 0 ? -1 : 1;
+            i = endA;
+            j = endB;
+            continue;
+        }
+        const unsigned char ca = static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(a[i])));
+        const unsigned char cb = static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(b[j])));
+        if (ca != cb) return ca < cb ? -1 : 1;
+        ++i;
+        ++j;
+    }
+    if (i < a.size()) return 1;
+    if (j < b.size()) return -1;
+    return 0;
+}
+
+// A SHOW'S OWN PLACE IN THE LIST: smallest number first, then the name in natural order. The name decides,
+// never the file's date — re-saving, syncing or copying a show must not move it, and an import that starts
+// at the top must not come out with its first show at the bottom ("first bottom and last top").
+bool ShowComesFirst(const ShowEntry& a, const ShowEntry& b) {
+    const long long numA = LeadingNumber(a.name), numB = LeadingNumber(b.name);
+    if ((numA != 0) != (numB != 0)) return numA != 0;        // numbered shows above the unnumbered ones
+    if (numA != numB) return numA < numB;                    // smallest number first
+    if (const int byName = NaturalCompare(a.name, b.name); byName != 0) return byName < 0;
+    if (const int byCategory = NaturalCompare(a.category, b.category); byCategory != 0) return byCategory < 0;
+    return a.path < b.path;                                  // two files, one show: a total order anyway
+}
+
+void SortByShowOrder(std::vector<ShowEntry>& entries) {
+    std::sort(entries.begin(), entries.end(), ShowComesFirst);
+}
+
 bool ValidFolderName(std::string_view name) {
     if (name.empty() || name == "." || name == "..") return false;
     if (name.front() == ' ' || name.back() == ' ' || name.back() == '.') return false;
@@ -190,8 +251,7 @@ size_t ShowLibrary::LoadCachedIndex() {
         }
     }
     if (!rootMatches || entries.empty()) return 0;
-    std::sort(entries.begin(), entries.end(),
-              [](const ShowEntry& a, const ShowEntry& b) { return a.modifiedMs > b.modifiedMs; });
+    SortByShowOrder(entries);   // the shows' own order, never the order the files were saved in
     const size_t count = entries.size();
     std::lock_guard<std::mutex> lock(mutex_);
     if (!entries_.empty()) return 0;   // a real scan already landed: the cache is older than what is held
@@ -285,8 +345,7 @@ Result<void> ShowLibrary::ScanUnlocked(Scanned& out, const IndexMap& previous) c
 
     auto ci = [](const std::string& a, const std::string& b) { return Lower(a) < Lower(b); };
     std::sort(out.categories.begin(), out.categories.end(), ci);
-    std::sort(out.entries.begin(), out.entries.end(),
-              [](const ShowEntry& a, const ShowEntry& b) { return a.modifiedMs > b.modifiedMs; });
+    SortByShowOrder(out.entries);
     return Ok();
 }
 
@@ -347,6 +406,24 @@ std::vector<ShowEntry> ShowLibrary::Search(std::string_view text) const {
         if (!r.word.empty() && r.weight < 1.0) alts.push_back(r.word);
         lookFor.push_back(std::move(alts));
     }
+    // ---- A NUMBER IS SEARCHED AS A NUMBER -------------------------------------------------------
+    // The matches keep the library's own order (smallest show number first), so a digits query that IS a
+    // show's number must still lead: "2" returned "424-WE LIVE BECAUSE OF YOU" first, because 424 contains
+    // a 2. A query that is only digits is a NUMBER search: the shows whose own number BEGINS with it come
+    // first, SMALLEST NUMBER FIRST ("2", then 21, 208, 225 …), and a plain substring hit like 424 follows.
+    const auto trimmedDigits = [&text]() {
+        std::string digits;
+        for (const char c : text) {
+            if (c == ' ' || c == '\t') continue;
+            if (!std::isdigit(static_cast<unsigned char>(c))) return std::string();
+            digits.push_back(c);
+        }
+        return digits;
+    };
+    const std::string queryNumber = trimmedDigits();
+    const auto leadingNumber = [](const std::string& name) { return LeadingNumber(name); };
+    struct Hit { ShowEntry entry; int rank; long long number; };
+    std::vector<Hit> hits;
     for (const auto& e : entries_) {
         const std::string name = Lower(e.name);
         const std::string cat = Lower(e.category);
@@ -357,8 +434,22 @@ std::vector<ShowEntry> ShowLibrary::Search(std::string_view text) const {
                 if (name.find(w) != std::string::npos || cat.find(w) != std::string::npos) { any = true; break; }
             if (!any) { all = false; break; }
         }
-        if (all) out.push_back(e);
+        if (!all) continue;
+        int rank = 1;
+        if (!queryNumber.empty()) {
+            const std::string own = std::to_string(leadingNumber(e.name));
+            if (own != "0" && own.rfind(queryNumber, 0) == 0)
+                rank = 0;                              // this show's number IS the query's number, or begins with it
+        }
+        hits.push_back(Hit{e, rank, leadingNumber(e.name)});
     }
+    std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
+        if (a.rank != b.rank) return a.rank < b.rank;
+        if (a.rank == 0) return a.number < b.number;   // the smallest number first
+        return false;                                  // (the library's own order otherwise)
+    });
+    out.reserve(hits.size());
+    for (Hit& h : hits) out.push_back(std::move(h.entry));
     return out;
 }
 
@@ -639,9 +730,8 @@ int CopyNumber(const std::string& path) {
 }
 } // namespace
 
-Result<ShowLibrary::DuplicateReport> ShowLibrary::RemoveDuplicates() {
-    auto& fs = platform::PlatformAccessor::Get().Filesystem();
-    DuplicateReport report;
+ShowLibrary::DuplicatePlan ShowLibrary::PlanDuplicates() const {
+    DuplicatePlan plan;
     const std::vector<ShowEntry> all = Shows();
 
     // Only shows that share a name AND a slide count can be the same show: both are in the cached index, so
@@ -650,7 +740,14 @@ Result<ShowLibrary::DuplicateReport> ShowLibrary::RemoveDuplicates() {
     for (const ShowEntry& e : all)
         candidates[{e.name, e.slideCount}].push_back(&e);
 
-    std::vector<std::string> doomed;
+    // The one to keep, per folder: the original, else the lowest copy number, else the oldest.
+    const auto better = [](const ShowEntry* a, const ShowEntry* b) {
+        const int na = CopyNumber(a->path), nb = CopyNumber(b->path);
+        if (na != nb) return na < nb;
+        if (a->modifiedMs != b->modifiedMs) return a->modifiedMs < b->modifiedMs;
+        return a->path < b->path;
+    };
+
     for (auto& [key, group] : candidates) {
         if (group.size() < 2)
             continue;
@@ -658,7 +755,7 @@ Result<ShowLibrary::DuplicateReport> ShowLibrary::RemoveDuplicates() {
         for (const ShowEntry* e : group) {
             auto loaded = LoadShow(e->path);
             if (!loaded.ok()) {
-                ++report.unreadable;
+                ++plan.unreadable;
                 continue;
             }
             std::string words;
@@ -669,41 +766,57 @@ Result<ShowLibrary::DuplicateReport> ShowLibrary::RemoveDuplicates() {
         for (auto& [words, files] : sameWords) {
             if (files.size() < 2)
                 continue;
-            ++report.groups;
-            // The one to keep, per folder: the original, else the lowest copy number, else the oldest.
-            const auto better = [](const ShowEntry* a, const ShowEntry* b) {
-                const int na = CopyNumber(a->path), nb = CopyNumber(b->path);
-                if (na != nb) return na < nb;
-                if (a->modifiedMs != b->modifiedMs) return a->modifiedMs < b->modifiedMs;
-                return a->path < b->path;
-            };
+            ++plan.groups;
             std::map<std::string, std::vector<const ShowEntry*>> byFolder;
             bool anyNamedFolder = false;
             for (const ShowEntry* e : files) {
                 byFolder[e->category].push_back(e);
                 if (!e->category.empty()) anyNamedFolder = true;
             }
-            for (auto& [folder, inFolder] : byFolder) {
+            for (auto& [folder, inFolder] : byFolder)
                 std::sort(inFolder.begin(), inFolder.end(), better);
+            // Where the show stays when a whole folder's copies go: the best copy in a named folder.
+            const ShowEntry* keptElsewhere = nullptr;
+            if (anyNamedFolder) {
+                for (auto& [folder, inFolder] : byFolder) {
+                    if (folder.empty() || inFolder.empty())
+                        continue;
+                    if (keptElsewhere == nullptr || better(inFolder.front(), keptElsewhere))
+                        keptElsewhere = inFolder.front();
+                }
+            }
+            for (auto& [folder, inFolder] : byFolder) {
                 // An uncategorised copy of a show that also lives in a named folder is the stray one.
                 const size_t firstToRemove = (folder.empty() && anyNamedFolder) ? 0 : 1;
+                const ShowEntry* keep = firstToRemove == 0 ? keptElsewhere : inFolder.front();
                 for (size_t i = firstToRemove; i < inFolder.size(); ++i)
-                    doomed.push_back(inFolder[i]->path);
+                    plan.moves.push_back(DuplicateMove{inFolder[i]->path,
+                                                       keep != nullptr ? keep->path : std::string()});
             }
         }
     }
-    if (doomed.empty())
+    return plan;
+}
+
+Result<ShowLibrary::DuplicateReport> ShowLibrary::RemoveDuplicates() {
+    auto& fs = platform::PlatformAccessor::Get().Filesystem();
+    // THE SAME PLAN THE DRY RUN PRINTS: what is moved is exactly what PlanDuplicates listed.
+    const DuplicatePlan plan = PlanDuplicates();
+    DuplicateReport report;
+    report.groups = plan.groups;
+    report.unreadable = plan.unreadable;
+    if (plan.moves.empty())
         return report;
 
     const std::string bin = fs.Join(root_, kDeletedFolder);
     if (!fs.Exists(bin)) {
         if (auto c = fs.CreateDirectories(bin); !c.ok()) return c.error();
     }
-    for (const std::string& from : doomed) {
-        std::string target = fs.Join(bin, LeafName(from));
+    for (const DuplicateMove& move : plan.moves) {
+        std::string target = fs.Join(bin, LeafName(move.moving));
         if (fs.Exists(target))
-            target = fs.Join(bin, std::format("{}-{}", NowMs(), LeafName(from)));
-        if (fs.Move(from, target).ok())
+            target = fs.Join(bin, std::format("{}-{}", NowMs(), LeafName(move.moving)));
+        if (fs.Move(move.moving, target).ok())
             ++report.removed;
     }
     if (auto s = Scan(); !s.ok()) return s.error();

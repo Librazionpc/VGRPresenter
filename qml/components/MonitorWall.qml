@@ -53,8 +53,26 @@ Item {
         return "table"
     }
     readonly property string modeKey: root.modeTab + ".scrollWalk"
+    // THE OPERATOR'S OWN CHOICE BEATS THE STORED ONE. The toggle below writes the live choice to the tab's key,
+    // so a re-adoption of the SAME tab can only ever answer what the operator just picked — and it did not:
+    // switching to Slide and then picking a verse (or pressing ‹ ›) flipped the app back to Scroll, because the
+    // wall re-adopted a stored value for the tab it thought it was on. When the key is the one the operator's
+    // choice was written to, the live mode is already that answer; adopting is skipped (and logged, so a real
+    // tab change and a stray one are told apart in engine.log).
+    property string modeChosenKey: ""
     function adoptMode() {
         const stored = String(SettingsService.values[root.modeKey] ?? "")
+        const live = LiveOutputService.scrollMode ? "scroll" : "slide"
+        if (root.modeChosenKey === root.modeKey && (stored === "scroll" || stored === "slide")) {
+            EngineBridge.log("info", "ReadScrollMode",
+                             "adopt kept tab=" + root.modeTab + " stored=" + stored + " live=" + live)
+            return
+        }
+        EngineBridge.log("info", "ReadScrollMode",
+                         "adopt tab=" + root.modeTab + " key=" + root.modeKey
+                         + " stored=" + stored + " live=" + live + " pane=" + root.activePane)
+        // (the choice belonged to the tab it was made in: this tab has no choice of its own until it is adopted)
+        root.modeChosenKey = ""
         if (stored === "scroll" || stored === "slide") {
             LiveOutputService.scrollMode = stored === "scroll"
         } else {
@@ -68,6 +86,8 @@ Item {
     Connections {
         target: LiveOutputService
         function onScrollModeChanged() {
+            // (this key is the tab the choice was made in: a later adoption of the same tab answers it back)
+            root.modeChosenKey = root.modeKey
             SettingsService.setValue(root.modeKey, LiveOutputService.scrollMode ? "scroll" : "slide")
         }
     }

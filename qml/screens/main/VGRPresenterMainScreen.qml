@@ -91,6 +91,47 @@ Rectangle {
     // The two reference panes load asynchronously (see their Loaders): null until loaded, then the pane itself.
     readonly property var scripturePane: scriptureLoader.item
     readonly property var tablePane: tableLoader.item
+
+    // ---- the middle column's big frame (see CenterPreviewPage) ------------------------------------
+    // A tab PUSHES its output frame here (its Play button) and withdraws it (its Close) — Scripture and The Table
+    // do it through ReferencePane.centerPreviewRequested; another tab can push any object with the same fields.
+    // One page, one owner: a new push closes whatever was up, and the page only draws what it is handed.
+    property var centerPreviewFrame: null
+    // Who pushed the frame: its own Close records the tab's answer, so the page's X and the pane's Close are one press.
+    property var centerPreviewSource: null
+    function setCenterPreview(source, frame) {
+        EngineBridge.log("info", "CenterPreview", frame !== null ? "page raised" : "page withdrawn")
+        if (scripturePane)
+            scripturePane.centerPreviewOpen = frame !== null && scripturePane === source
+        if (tablePane)
+            tablePane.centerPreviewOpen = frame !== null && tablePane === source
+        vGRPresenter_Main_Screen.centerPreviewSource = frame !== null ? source : null
+        vGRPresenter_Main_Screen.centerPreviewFrame = frame
+    }
+    function closeCenterPreview() {
+        const source = vGRPresenter_Main_Screen.centerPreviewSource
+        if (source && typeof source.toggleCenterPreview === "function" && source.centerPreviewOpen)
+            source.toggleCenterPreview()          // withdraws the frame AND remembers the tab's answer
+        else
+            vGRPresenter_Main_Screen.setCenterPreview(null, null)
+    }
+
+    // ---- a show on the centre page: ONE path for every gesture --------------------------------
+    // A single click on a Shows row used to do HALF of what a double-click did: it set centerItem and stopped,
+    // while the page is only filled in once one of the show's slides is staged (the double-click's own extra
+    // step, showCenter.stageFirstSlide()) — so the click left the page showing what it had until a double-click
+    // came along. Click, Enter and double-click now take the same centre-page step; the double-click keeps its
+    // own extra (dropping the show into the open project).
+    function showShowOnCenterPage(path, name, category) {
+        const was = vGRPresenter_Main_Screen.centerItem
+        const changed = !was || String(was.ref ?? "") !== String(path)
+        vGRPresenter_Main_Screen.centerItem = {
+            type: "show", ref: path, name: name,
+            category: category === undefined || category === null ? "" : String(category), layout: ""
+        }
+        if (changed)
+            Qt.callLater(() => showCenter.stageFirstSlide())   // re-clicking the show already up keeps its slide
+    }
     // ---- the Shows table's arrow keys (from the Hotkeys map) ---------------
     readonly property bool typingInField: {
         const w = Window.window
@@ -634,6 +675,28 @@ Rectangle {
                         }
                     }
                 }
+                // ---- the centre page: a reference pane's own output frame, drawn big ----
+                // Raised by the pane's preview tile (Play), dismissed by its Pause; a clicked show still comes
+                // over it (ShowCenter is declared below).
+                Rectangle {
+                    id: center_preview_page
+                    objectName: "selfTestCenterPreviewPage"
+
+                    height: workspace_body.topHeight
+                    width: parent.width
+                    visible: vGRPresenter_Main_Screen.centerPreviewFrame !== null
+                             && vGRPresenter_Main_Screen.centerItem === null
+
+                    border.color: Theme.border
+                    border.width: 1
+                    color: Theme.windowBg
+
+                    CenterPreviewPage {
+                        anchors.fill: parent
+                        frame: vGRPresenter_Main_Screen.centerPreviewFrame
+                        onCloseRequested: vGRPresenter_Main_Screen.closeCenterPreview()
+                    }
+                }
                 // What the clicked show / item looks like (FreeShow's centre page); the splash above stays until something is clicked.
                 ShowCenter {
                     id: showCenter
@@ -715,6 +778,8 @@ Rectangle {
                         // Live reference autocomplete: the pane builds the rows (its suggest()),
                         // the tab bar feeds them to the search box and routes picks back here.
                         onSuggestionChosen: (ref) => scripturePane.applySuggestion(ref)
+                        // The preview tile's hover Play/Pause pushes/withdraws the big centre page.
+                        onCenterPreviewRequested: (frame) => vGRPresenter_Main_Screen.setCenterPreview(scripturePane, frame)
                         Connections {
                             target: LiveOutputService
                             function onPassageStepRequested(direction) {
@@ -746,6 +811,8 @@ Rectangle {
                         filter: media_tab_bar.searches.table !== undefined ? media_tab_bar.searches.table : ""
                         // The Table autocompletes the same way (its suggest() offers sermons).
                         onSuggestionChosen: (ref) => tablePane.applySuggestion(ref)
+                        // The preview tile's hover Play/Pause pushes/withdraws the big centre page.
+                        onCenterPreviewRequested: (frame) => vGRPresenter_Main_Screen.setCenterPreview(tablePane, frame)
                         // Same passage-step relay as Scripture (see there).
                         Connections {
                             target: LiveOutputService
@@ -1429,10 +1496,7 @@ Rectangle {
                             if (!rows || at < 0 || at >= rows.length)
                                 return
                             const show = rows[at]
-                            vGRPresenter_Main_Screen.centerItem = {
-                                type: "show", ref: show.path, name: show.name,
-                                category: show.category ?? "", layout: ""
-                            }
+                            vGRPresenter_Main_Screen.showShowOnCenterPage(show.path, show.name, show.category)
                         }
 
                         // ---- Shows rows — ENGINE-FED -------------------
@@ -1538,16 +1602,12 @@ Rectangle {
                                     anchors.fill: parent
                                     payload: ({ kind: "show_drawer", items: [{ ref: modelData.path, name: modelData.name }] })
                                     label: modelData.name
-                                    onActivated: vGRPresenter_Main_Screen.centerItem = { type: "show", ref: modelData.path, name: modelData.name, category: modelData.category ?? "", layout: "" }
+                                    onActivated: vGRPresenter_Main_Screen.showShowOnCenterPage(modelData.path, modelData.name, modelData.category)
                                     onOpened: {
                                         const showRef = String(modelData.path)
                                         const showName = String(modelData.name)
                                         ProjectService.dropOnProject("show_drawer", [{ ref: showRef, name: showName }])
-                                        vGRPresenter_Main_Screen.centerItem = {
-                                            type: "show", ref: showRef,
-                                            name: showName, category: modelData.category ?? "", layout: ""
-                                        }
-                                        Qt.callLater(() => showCenter.stageFirstSlide())
+                                        vGRPresenter_Main_Screen.showShowOnCenterPage(showRef, showName, modelData.category)
                                     }
                                     onContextRequested: (x, y) => {
                                         const p = rowMouse.mapToItem(media_table, x, y)
@@ -1561,7 +1621,11 @@ Rectangle {
                         flickable: table_scroll
                         visible: table_body.visible
                         y: table_body.y + 2
-                        height: table_body.height - 60   // 2 top + 58 to clear new_show_dock_btn
+                        // THE BAR RUNS THE WHOLE LIST (2px in at each end). It used to stop 60px short "to clear
+                        // new_show_dock_btn", but the pill's right edge is 14px LEFT of this gutter — nothing was
+                        // being cleared except the list's own end, so the thumb rested in mid-air at full scroll.
+                        // The shared component maps contentY onto this length, so the trim also squashed the thumb.
+                        height: table_body.height - 4
                         x: table_body.x + table_body.width + 4   // into the gutter, beside the sidebar
                     }
                     Rectangle {

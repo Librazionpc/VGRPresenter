@@ -311,7 +311,24 @@ Item {
 
     readonly property real stageW: StageGrid.w
     readonly property real stageH: StageGrid.h
-    readonly property real unit: width / StageGrid.w
+    // ---- THE STAGE FITS THE BOX ON BOTH AXES ----------------------------------
+    // The stage used to be scaled by the box's WIDTH alone (`width / StageGrid.w`), hung from the top left: a
+    // box narrower or taller than the stage's own shape (a resized reference pane, a window at another app
+    // scale, a dragged dock) made the stage taller than the box and its bottom was cut off, and a box taller
+    // than the stage left the stage hanging off the TOP with every spare pixel below it. `unit` is now the
+    // app's own fit rule (StageGrid.fitScale): the SHORTER side decides, on width and height alike, and the
+    // stage is centred in whatever is left over — so the stage is whole in any box, at any app scale.
+    // Only the stage→box mapping changes. The blocks, the fitted text sizes and the reading column are laid
+    // out in stage units inside the stage item below, so the text fitting is untouched: a host that sets its
+    // height from this item's implicitHeight (the stage's own shape) gets exactly the numbers it had before.
+    readonly property real unit: {
+        const byWidth = root.width / StageGrid.w
+        if (!(root.height > 0))
+            return byWidth                       // (not laid out yet — the stage's own shape decides, as before)
+        return Math.min(byWidth, root.height / StageGrid.h)
+    }
+    readonly property real stageX: Math.max(0, (root.width - root.stageW * root.unit) / 2)
+    readonly property real stageY: Math.max(0, (root.height - root.stageH * root.unit) / 2)
 
     implicitHeight: StageGrid.heightForWidth(width)
     clip: true
@@ -331,6 +348,8 @@ Item {
 
     Item {
         width: root.stageW; height: root.stageH
+        // (centred in the box: a box with room to spare shows the stage in the middle, not hanging off the top)
+        x: root.stageX; y: root.stageY
         scale: root.unit
         transformOrigin: Item.TopLeft
 

@@ -752,6 +752,17 @@ void TestShowLibrary() {
     CHECK(reported);
     CHECK(lib.Shows().size() == 4);                       // the damaged one is not listed as a show
 
+    // The shows land in their own place, whatever order they were saved in: smallest number first, then
+    // the name naturally ("2" before "10"). No file date decides it.
+    (void)saveShow("", "10-TEN");
+    (void)saveShow("", "2-TWO");
+    (void)saveShow("", "9-NINE");
+    CHECK(lib.Refresh().ok());
+    const auto ordered = lib.Shows();
+    CHECK(ordered.size() == 7);
+    CHECK(ordered[0].name == "2-TWO" && ordered[1].name == "9-NINE" && ordered[2].name == "10-TEN");
+    CHECK(!lib.Search("2").empty() && lib.Search("2")[0].name == "2-TWO");   // the number search still leads
+
     // Safe names.
     CHECK(p::ShowLibrary::SafeName("a/b:c*d") == "a-b-c-d");
     CHECK(p::ShowLibrary::SafeName("  ...  ") == "Untitled");

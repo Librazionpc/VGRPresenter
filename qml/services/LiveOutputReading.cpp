@@ -82,6 +82,11 @@
 namespace pl = bps::presentation;
 namespace pr = bps::rendering;
 
+// The owed-step retry (see retryOwedReadingSteps): how soon a queued press is tried again, and how long
+// it keeps trying before deciding that nothing is going to measure the run.
+static constexpr int kOwedStepRetryMs = 60;
+static constexpr int kOwedStepRetryLimit = 40;
+
 using services::preview::setSlideReadingFlow;
 
 static int contentTextBlock(const QVariantMap &slide)
@@ -428,8 +433,10 @@ void LiveOutputService::prewarmReadingLines()
 }
 
 void LiveOutputService::stageSlidesWithPreview(const QString &name, const QVariantList &slides,
-                                                const QVariantMap &styledPreview)
+                                                const QVariantMap &styledPreview,
+                                                const QString &source)
 {
+    if (!source.isEmpty()) onAirSource_ = source;
     pendingReadingSteps_ = 0;
     ++readingStageSerial_;
     emit readingStageChanged();
@@ -2253,10 +2260,16 @@ void LiveOutputService::animateReadingScroll(qreal from, qreal to)
                     drainPendingReadingSteps();
                 });
     }
-    const QVariant speed = SettingsService::instance().value(QStringLiteral("reading.stepMs"));
+    // Per-tab reading step: Scripture and The Table each keep their own speed/motion, falling back to the shared
+    // "reading.*" keys for anything staged before a tab was known.
+    const QString stepGroup = [] {
+        const QString src = LiveOutputService::instance().onAirSource();
+        return (src == QStringLiteral("scripture") || src == QStringLiteral("table")) ? src : QStringLiteral("reading");
+    }();
+    const QVariant speed = SettingsService::instance().value(stepGroup + QStringLiteral(".stepMs"));
     const int ms = qBound(60, speed.isValid() ? speed.toInt() : 190, 600);
     const QString curve = SettingsService::instance()
-                              .value(QStringLiteral("reading.stepEasing"))
+                              .value(stepGroup + QStringLiteral(".stepEasing"))
                               .toString();
     readingScrollAnim_->stop();
     readingScrollPreparing_ = true;
@@ -2283,8 +2296,48 @@ void LiveOutputService::drainPendingReadingSteps()
 
     const int direction = pendingReadingSteps_ > 0 ? 1 : -1;
     pendingReadingSteps_ -= direction;
-    if (!lineStep(direction))
+    if (!lineStep(direction)) {
         pendingReadingSteps_ = 0;
+        return;
+    }
+    if (pendingReadingSteps_ != 0)
+        EngineBridge::write(QStringLiteral("info"), QStringLiteral("LineStep"),
+                            QStringLiteral("played an owed step dir=%1 pending=%2 (the presses were queued "
+                                           "while the line table was being measured)")
+                                .arg(direction).arg(pendingReadingSteps_));
+}
+
+// ONE PRESS IS ONE LINE, EVEN WHEN THE TABLE IS NOT THERE YET. A press that cannot move yet (the page's
+// line table is still being measured — a cold pick, or the text window re-cut near a passage edge) is
+// queued in `pendingReadingSteps_`. That queue used to be played back only by a FINISHED GLIDE, and a
+// press that does not move never starts one — so the next few presses went into a queue nothing drained:
+// "the arrows do not move the text until pressed several times". The measure landing drains it once; this
+// retry keeps trying (it stops on the first refusal) so a queued press plays the moment the table exists.
+void LiveOutputService::retryOwedReadingSteps()
+{
+    owedStepRetryArmed_ = false;
+    if (pendingReadingSteps_ == 0 || !lineSourceTextOnly_ || !scrollMode_) {
+        owedStepRetries_ = 0;
+        return;
+    }
+    drainPendingReadingSteps();
+    if (pendingReadingSteps_ == 0) {
+        owedStepRetries_ = 0;
+        return;
+    }
+    if (++owedStepRetries_ > kOwedStepRetryLimit) {
+        // Nothing is going to measure this run: drop the queue rather than pretend it moved. The next
+        // press re-queues from a fresh state (and re-asks the repair on the way in).
+        owedStepRetries_ = 0;
+        pendingReadingSteps_ = 0;
+        return;
+    }
+    // The drain above may already have armed the next try (a press that is still owed arms one), so only
+    // arm here when nothing did — one chain, never two.
+    if (!owedStepRetryArmed_) {
+        owedStepRetryArmed_ = true;
+        QTimer::singleShot(kOwedStepRetryMs, this, &LiveOutputService::retryOwedReadingSteps);
+    }
 }
 
 void LiveOutputService::applyReadingRestage(bool commitPage, bool forceRebuild,
@@ -2516,8 +2569,13 @@ bool LiveOutputService::lineStep(int direction)
     const int setSize = static_cast<int>(lineSetRaw_.size());
     const int ownLines = LineStepOwnLines();
     const int owed = OwedLineStepAnswer(direction, ownLines);
-    if (owed >= 0)
+    if (owed >= 0) {
+        if (owed == 1)
+            EngineBridge::write(QStringLiteral("info"), QStringLiteral("LineStep"),
+                                QStringLiteral("dir=%1 OWED: no line table yet (lines=%2), queued pending=%3")
+                                    .arg(direction).arg(ownLines).arg(pendingReadingSteps_));
         return owed == 1;
+    }
 
     const qreal absoluteFrom = readingAbsoluteLine();
     pl::LineWalk walk;
@@ -2525,12 +2583,22 @@ bool LiveOutputService::lineStep(int direction)
     const int previousLines = (direction < 0 && lineSlideIndex_ > 0)
         ? readingPageLineCount(lineSlideIndex_ - 1) : 0;
     pl::LineWalk::Step step = walk.step(direction, ownLines, setSize, previousLines);
-    if (!step.moved)
+    if (!step.moved) {
+        EngineBridge::write(QStringLiteral("info"), QStringLiteral("LineStep"),
+                            QStringLiteral("dir=%1 refused: end of the text (page=%2 offset=%3 lines=%4 "
+                                           "pages=%5)")
+                                .arg(direction).arg(lineSlideIndex_).arg(lineOffset_)
+                                .arg(ownLines).arg(setSize));
         return false;
+    }
     // CURSOR FREQUENCY (Reading options): one press may move several lines. The extra lines are only taken while the
     // walk stays on this page — a page turn has its own handling (the next page's window, the rebase) and is always
     // taken on its own, so a press that reaches the end of a page stops there and the next press turns it.
-    const int perPress = qBound(1, SettingsService::instance().value(QStringLiteral("reading.stepLines")).toInt(), 20);
+    const QString stepGroup2 = [] {
+        const QString src = LiveOutputService::instance().onAirSource();
+        return (src == QStringLiteral("scripture") || src == QStringLiteral("table")) ? src : QStringLiteral("reading");
+    }();
+    const int perPress = qBound(1, SettingsService::instance().value(stepGroup2 + QStringLiteral(".stepLines")).toInt(), 20);
     for (int extra = 1; extra < perPress && !step.crossedPage; ++extra) {
         pl::LineWalk probe = walk;
         const pl::LineWalk::Step next = probe.step(direction, ownLines, setSize, previousLines);
@@ -2602,6 +2670,11 @@ int LiveOutputService::OwedLineStepAnswer(int direction, int ownLines)
     if (pendingReadingSteps_ != 0 && ((pendingReadingSteps_ > 0) != (direction > 0)))
         pendingReadingSteps_ = 0;
     pendingReadingSteps_ = qBound(-24, pendingReadingSteps_ + direction, 24);
+    owedStepRetries_ = 0;
+    if (!owedStepRetryArmed_) {
+        owedStepRetryArmed_ = true;
+        QTimer::singleShot(kOwedStepRetryMs, this, &LiveOutputService::retryOwedReadingSteps);
+    }
     return 1;
 }
 

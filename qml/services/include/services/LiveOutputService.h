@@ -297,9 +297,12 @@ public:
 
     Q_INVOKABLE void goLive();
     Q_INVOKABLE void goLiveWithSlides(const QString &name, const QVariantList &slides);
-    Q_INVOKABLE void stageSlides(const QString &name, const QVariantList &slides);
+    Q_INVOKABLE void stageSlides(const QString &name, const QVariantList &slides, const QString &source = QString());
     Q_INVOKABLE void stageSlidesWithPreview(const QString &name, const QVariantList &slides,
-                                            const QVariantMap &styledPreview);
+                                            const QVariantMap &styledPreview,
+                                            const QString &source = QString());
+    // Which tab ("scripture" / "table") is currently on air, so per-tab reading-step settings can be chosen.
+    QString onAirSource() const { return onAirSource_; }
 
     // ---- LINE STEP (the "telecaster" reading step: Alt+Down / Alt+Up) -------
     Q_INVOKABLE void stageSlideSet(const QString &name, const QVariantList &slides, int index);    // Queues a raw-text source; lineStep activates it, while slide picks stay slides.
@@ -601,6 +604,7 @@ private:
     qulonglong framesSent_ = 0;
     qulonglong previewFrames_ = 0;
     QString onAirTitle_;
+    QString onAirSource_;
     int onAirIndex_ = -1;
     int onAirTotal_ = 0;
     QVariantMap onAirSlide_;
@@ -713,6 +717,13 @@ private:
     // Coalesced: column seats and table measures land in bursts, one hand-off covers them all.
     void scheduleReadingRepublish();
     void drainPendingReadingSteps();
+    // A press that cannot move yet (the page's line table is still being measured) is queued; this is what
+    // plays that queue without waiting for the operator to press again — see its body.
+    void retryOwedReadingSteps();
+    int owedStepRetries_ = 0;
+    // One retry chain at a time: an owed press inside the chain would otherwise arm a second one, and the
+    // chains would double while each pass also queued another step.
+    bool owedStepRetryArmed_ = false;
     void animateReadingScroll(qreal from, qreal to);
     void commitPendingRebase();
     void applyReadingRestage(bool commitPage = true, bool forceRebuild = false,

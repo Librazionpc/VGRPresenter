@@ -83,6 +83,23 @@ QVariantMap failure(const QString &why)
              { QStringLiteral("files"), 0 }, { QStringLiteral("warnings"), QStringList() }, { QStringLiteral("firstShow"), QString() } };
 }
 
+// ---- NEVER THE LIBRARY ROOT ------------------------------------------------------------------------
+// An import files its shows into a CATEGORY: the folder the batch was picked from, else the folder the show
+// itself came from, else a category named after the format. It used to fall through to "" — the library root —
+// and a show written there is indistinguishable from one the user made without a category: that is what filled
+// "Unlabeled" with hundreds of songs that already lived in a category (a root problem, not a duplicate one).
+QString importCategory(const QString &batchFolder, const QString &showFolder, const QString &formatName)
+{
+    const QString candidates[] = { batchFolder, showFolder, safeFolderName(formatName),
+                                   QStringLiteral("Imported") };
+    for (const QString &candidate : candidates) {
+        const QString name = candidate.trimmed();
+        if (!name.isEmpty() && name != QLatin1String(".") && name != QLatin1String(".."))
+            return name;
+    }
+    return QStringLiteral("Imported");
+}
+
 QString saveImportedShow(const bi::ImportedShow &imported, bool applyTemplate, const QString &libraryFolder, QString *why, bool *skippedSame = nullptr)
 {
     bi::ShowBuildOptions options;
@@ -95,7 +112,8 @@ QString saveImportedShow(const bi::ImportedShow &imported, bool applyTemplate, c
     }
 
     bps::presentation::Presentation show = bi::ShowFromImported(imported, options);
-    const QString folder = !libraryFolder.isEmpty() ? libraryFolder : qstr(imported.category);
+    // A category, never the root — the callers resolve it, this is the last guard (see importCategory).
+    const QString folder = !libraryFolder.isEmpty() ? libraryFolder : QStringLiteral("Imported");
     // THE SAME SONG AGAIN IS NOT A NEW SHOW. Importing a file twice (or a folder that overlaps an earlier import)
     // used to write "Name (2).vgr", "Name (3).vgr"... — 1,400+ songs listed several times in a real library. A show
     // already in this folder with the same name and the same words is the one to keep; the copy is not written.
@@ -133,7 +151,9 @@ QVariantMap finish(const bi::ImportResult &result, const QString &formatName, bo
     for (const bi::ImportedShow &show : result.shows) {
         QString why;
         bool same = false;
-        const QString path = saveImportedShow(show, applyTemplate, libraryFolder, &why, &same);
+        const QString path = saveImportedShow(show, applyTemplate,
+                                              importCategory(libraryFolder, qstr(show.category), formatName),
+                                              &why, &same);
         if (path.isEmpty()) {
             warnings.append(QObject::tr("%1: %2").arg(qstr(show.name), why));
             continue;
@@ -342,7 +362,7 @@ QVariantMap ImportService::importFiles(const QString &formatId, const QStringLis
         }
         for (const bi::ImportedShow &show : result.value().shows) {
             QString why;
-            const QString folder = !libraryFolder.isEmpty() ? libraryFolder : qstr(show.sourceFolder);
+            const QString folder = importCategory(libraryFolder, qstr(show.sourceFolder), formatName);
             bool same = false;
             const QString path = saveImportedShow(show, /*applyTemplate=*/false, folder, &why, &same);
             ++saved;   // progress counts attempts, so the bar always reaches the end
@@ -427,7 +447,7 @@ QVariantMap ImportService::importText(const QString &text, const QString &name, 
     result.shows.push_back(std::move(show));
     // Fresh-typed/pasted content (Quick Lyrics, "Paste from clipboard") — the
     // configured song template gives it a real layout, nothing to preserve.
-    QVariantMap answer = finish(result, tr("the clipboard"), /*applyTemplate=*/true);
+    QVariantMap answer = finish(result, tr("the clipboard"), /*applyTemplate=*/true, QStringLiteral("Imported"));
     emit imported(answer.value(QStringLiteral("shows")).toInt(), 0);
     return answer;
 }

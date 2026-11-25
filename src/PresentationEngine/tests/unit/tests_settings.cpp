@@ -582,19 +582,34 @@ void TestReferencePaneSettingsArePerTab() {
         CHECK(s.Set("scripture.splitLongVerses", J::Bool(true)).ok());
         CHECK(s.Set("scripture.verseNumbers", J::Bool(false)).ok());
         CHECK(s.Set("scripture.template", J::String("tpl-a")).ok());
+        CHECK(s.Set("scripture.stepLines", J::Number(7)).ok());
+        CHECK(s.Set("scripture.stepMs", J::Number(220)).ok());
+        CHECK(s.Set("scripture.stepEasing", J::String("even")).ok());
         CHECK(s.Set("session.scriptureReferencePaneBooksWidth", J::Number(200)).ok());
+        // The centre page is a per-tab mode too: leaving it up in Scripture is not The Table's answer.
+        CHECK(s.Set("session.scriptureCenterPreview", J::Bool(true)).ok());
+        CHECK(!s.GetBool("session.tableCenterPreview"));
         CHECK(s.GetInt("table.wordsPerSlide") == table.wordsPerSlide);
         CHECK(s.GetBool("table.splitLongVerses") == table.splitLongItems);
         CHECK(s.GetBool("table.verseNumbers") == table.numbers);
         CHECK(s.GetString("table.template") != "tpl-a");
+        CHECK(s.GetInt("table.stepLines") == 1);
+        CHECK(s.GetInt("table.stepMs") == 190);
+        CHECK(s.GetString("table.stepEasing") == "smooth");
         CHECK(s.GetInt("session.tableReferencePaneBooksWidth") == 150);
         CHECK(s.Scripture().wordsPerSlide == 28 && s.Scripture().splitLongItems);
 
         // And back: The Table chooses, Scripture's choices stand.
         CHECK(s.Set("table.wordsPerSlide", J::Number(44)).ok());
         CHECK(s.Set("table.splitLongVerses", J::Bool(false)).ok());
+        CHECK(s.Set("table.stepLines", J::Number(3)).ok());
+        CHECK(s.Set("table.stepMs", J::Number(120)).ok());
+        CHECK(s.Set("table.stepEasing", J::String("settle")).ok());
         CHECK(s.GetInt("scripture.wordsPerSlide") == 28);
         CHECK(s.GetBool("scripture.splitLongVerses"));
+        CHECK(s.GetInt("scripture.stepLines") == 7);
+        CHECK(s.GetInt("scripture.stepMs") == 220);
+        CHECK(s.GetString("scripture.stepEasing") == "even");
         CHECK(s.GetInt("session.scriptureReferencePaneBooksWidth") == 200);
         CHECK(s.TheTable().wordsPerSlide == 44 && !s.TheTable().splitLongItems);
     }
@@ -605,6 +620,11 @@ void TestReferencePaneSettingsArePerTab() {
     CHECK(again.GetInt("table.wordsPerSlide") == 44);
     CHECK(again.GetInt("session.scriptureReferencePaneBooksWidth") == 200);
     CHECK(again.GetInt("session.tableReferencePaneBooksWidth") == 150);
+    CHECK(again.GetInt("scripture.stepLines") == 7);
+    CHECK(again.GetInt("table.stepMs") == 120);
+    CHECK(again.GetString("scripture.stepEasing") == "even");
+    CHECK(again.GetBool("session.scriptureCenterPreview"));      // the centre page comes back on its own tab
+    CHECK(!again.GetBool("session.tableCenterPreview"));
 
     // An older file's shared widths carry over to both tabs when it loads, once: a tab that already chose keeps its own
     // choice, and the retired shared key stops answering.
@@ -612,7 +632,8 @@ void TestReferencePaneSettingsArePerTab() {
     const std::string older = kRoot + "/settings.json";
     CHECK(Fs().WriteAtomic(older, "{\"version\":1,\"settings\":{\"session.referencePaneBooksWidth\":200,"
                                    "\"session.referencePaneChaptersWidth\":90,"
-                                   "\"session.tableReferencePaneChaptersWidth\":70}}")
+                                   "\"session.tableReferencePaneChaptersWidth\":70,"
+                                   "\"reading.stepMs\":120}}")
               .ok());
     st::AppSettings carried(older);
     CHECK(carried.Load().ok());
@@ -620,6 +641,8 @@ void TestReferencePaneSettingsArePerTab() {
     CHECK(carried.GetInt("session.tableReferencePaneBooksWidth") == 200);
     CHECK(carried.GetInt("session.scriptureReferencePaneChaptersWidth") == 90);
     CHECK(carried.GetInt("session.tableReferencePaneChaptersWidth") == 70);     // already its own
-    CHECK(carried.GetInt("session.referencePaneBooksWidth") == 150);            // retired: its default again
+    CHECK(carried.GetInt("scripture.stepMs") == 120);                           // carried over
+    CHECK(carried.GetInt("table.stepMs") == 120);
+    CHECK(carried.GetInt("reading.stepMs") == 190);                             // retired: its default again
     (void)Fs().RemoveAll(kRoot);
 }

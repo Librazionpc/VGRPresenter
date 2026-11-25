@@ -37,7 +37,7 @@ public:
     size_t LoadCachedIndex();
 
     std::vector<std::string> Categories() const;                 // sorted, case-insensitive
-    std::vector<ShowEntry> Shows() const;                        // every show, newest first
+    std::vector<ShowEntry> Shows() const;                        // every show: smallest number first, then name
     std::vector<ShowEntry> ShowsIn(std::string_view category) const;   // "" = uncategorised
     // Case-insensitive match on show name or category name.
     std::vector<ShowEntry> Search(std::string_view text) const;
@@ -86,6 +86,21 @@ public:
         int unreadable = 0;   // files that could not be read (left where they are)
     };
     Result<DuplicateReport> RemoveDuplicates();
+
+    // ---- WHAT RemoveDuplicates() WOULD MOVE, as a DRY RUN -------------------------------------------
+    // The same candidates, the same word-for-word comparison and the same pick per folder — RemoveDuplicates
+    // plans through this and then moves exactly what it listed, so a reviewed list IS the decision. Nothing
+    // here touches a file (it only reads the same show files the removal would read).
+    struct DuplicateMove {
+        std::string moving;   // the copy that would go to <root>/.deleted/
+        std::string kept;     // the copy that stays (which one, and in which folder, is the whole point of the review)
+    };
+    struct DuplicatePlan {
+        std::vector<DuplicateMove> moves;
+        int groups = 0;       // songs that exist more than once
+        int unreadable = 0;   // files that could not be read (they stay)
+    };
+    DuplicatePlan PlanDuplicates() const;
 
     // Turns arbitrary text into a safe file/folder name (used by NewShowPath).
     static std::string SafeName(std::string_view text);

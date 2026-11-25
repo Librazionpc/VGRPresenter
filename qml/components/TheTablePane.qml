@@ -20,6 +20,8 @@ ReferencePane {
         readonly property string loadingText: qsTr("Opening the library…")
         readonly property string emptyText: qsTr("No sermons in this collection.")
         readonly property string searchHint: qsTr("Type words to find in the sermons, then press Enter.")
+        // What one picked piece is called here — the empty preview and the centre page word their hint with it.
+        readonly property string pickHint: qsTr("Pick a paragraph")
         readonly property string searchPlaceholder: qsTr("Search in the sermons")
         // The Table's options live under the "table." settings prefix (its own
         // sliders — paragraph numbers, splitting, per-slide counts).
@@ -52,7 +54,7 @@ ReferencePane {
         readonly property var preview: (src, bookId, ch, nums) => TheTableService.preview(bookId, ch, nums)
         // The picked paragraphs as show slides, template-split by the tab's options.
         readonly property var slides: (src, bookId, ch, nums) => TheTableService.slides(bookId, ch, nums)
-        readonly property var goLive: (name, slides) => LiveOutputService.stageSlides(name, slides)
+        readonly property var goLive: (name, slides) => LiveOutputService.stageSlides(name, slides, QStringLiteral("table"))
         readonly property var liveIsOurs: (refText) => LiveOutputService.live
                                              && refText !== "" && LiveOutputService.onAirTitle === refText
         readonly property var stagedIsOurs: (refText) => LiveOutputService.stagedIsOurs(refText)

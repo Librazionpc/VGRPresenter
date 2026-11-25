@@ -2682,13 +2682,13 @@ void LowerTerms(std::string_view text, std::string& lowered, std::vector<std::st
     lowered.clear();
     lowered.reserve(text.size());
     for (unsigned char c : text)
-        lowered.push_back((std::isalnum(c) || c >= 0x80) ? static_cast<char>(std::tolower(c)) : ' ');
+        lowered.push_back((std::isalnum(c) || c >= 0x80) ? static_cast<char>(std::tolower(c)) : static_cast<char>(0));
     terms.clear();
     size_t i = 0;
     while (i < lowered.size()) {
-        while (i < lowered.size() && lowered[i] == ' ') ++i;
+        while (i < lowered.size() && lowered[i] == static_cast<char>(0)) ++i;
         const size_t start = i;
-        while (i < lowered.size() && lowered[i] != ' ') ++i;
+        while (i < lowered.size() && lowered[i] != static_cast<char>(0)) ++i;
         if (i > start) terms.emplace_back(lowered.data() + start, i - start);
     }
 }
