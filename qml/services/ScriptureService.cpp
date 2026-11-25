@@ -7,13 +7,19 @@
 #include "platform/PlatformAccessor.hpp"
 #include "services/DesignLibraryService.h"
 #include "services/EngineBridge.h"
+#include "services/EngineWorker.h"
 #include "services/SearchService.h"
 #include "services/SettingsService.h"
 #include "services/SlideBuilder.h"
 #include "services/ShowConverter.h"
 
+#include <QDateTime>
 #include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaObject>
+#include <QPointer>
 #include <QThread>
 
 #include <QJSEngine>
@@ -177,6 +183,11 @@ ScriptureService *ScriptureService::create(QQmlEngine *engine, QJSEngine *jsEngi
 
 ScriptureService::ScriptureService(QObject *parent) : QObject(parent)
 {
+    // The reader's record (History / Favourite / Frequently used) is the shared helper, told
+    // this tab's own file: The Table's record is a different store and neither may overwrite
+    // the other. The rows it cites are the open Bible's chapters (see buildChapterRows).
+    record_.attach(this, QStringLiteral("scripture_reader.json"),
+                   [this]() { emit readerChanged(); });
     // THE WORDS OR THE BLOCKS MOVED: the cut was made from something that is no longer
     // there, and its KEY cannot see that — a Bible is reinstalled under the same id, a
     // template is edited in place. So the cut goes here, by SOURCE (this is not a rule on
@@ -279,6 +290,8 @@ void ScriptureService::dropCorpusCaches() const
 {
     biblesCache_.clear();
     booksCache_.clear();
+    // The reader's rows are cited from those books, and an import can replace them.
+    record_.invalidateRows();
     chapterCache_.clear();
     referenceCache_.clear();
     searchCache_.clear();
@@ -1353,4 +1366,130 @@ QVariantList ScriptureService::highlights(const QString &bibleId) const
     for (const CachedMark &m : marksFor(bibleId))
         out.append(m.reference);
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// The tab's reader record: what was starred, opened or put on air
+// ---------------------------------------------------------------------------
+// ITS OWN FILE (`scripture_reader.json`), separate from The Table's: the two tabs remember
+// different things and neither may overwrite the other. The logic is the shared ReaderRecord
+// (see it); what this tab adds is its ROWS — the chapters the record's keys can cite, read
+// from the OPEN Bible, so a key naming a book or chapter that Bible does not have can neither
+// badge nor list. Keys name the PASSAGE ("JHN:3") rather than the Bible, so the same chapter
+// read in two versions is one entry here.
+namespace {
+
+QString chapterKey(const QString &bookId, int chapter)
+{
+    return bookId + QLatin1Char(':') + QString::number(chapter);
+}
+
+} // namespace
+
+// THE ROWS THE RECORD CAN CITE, built once per Bible. Only the record's own keys are looked
+// up (never the whole Bible), so this is a handful of book lookups — and a key the open Bible
+// cannot show is dropped HERE, which is what keeps every count equal to the list drawn from
+// these rows.
+QVariantList ScriptureService::buildChapterRows(const QString &bibleId) const
+{
+    QVariantList out;
+    QHash<QString, QVariantMap> outline;   // bookId -> the engine's outline entry
+    for (const QVariant &v : readBooks(bibleId)) {
+        const QVariantMap book = v.toMap();
+        outline.insert(book.value(QStringLiteral("id")).toString(), book);
+    }
+    for (const QString &key : record_.keys()) {
+        const int sep = key.indexOf(QLatin1Char(':'));
+        if (sep <= 0)
+            continue;
+        const QString bookId = key.left(sep);
+        const int chapter = key.mid(sep + 1).toInt();
+        if (bookId.isEmpty() || chapter <= 0)
+            continue;
+        const auto book = outline.constFind(bookId);
+        if (book == outline.constEnd())
+            continue;   // this Bible has no such book
+        if (!book.value().value(QStringLiteral("chapters")).toList().contains(chapter))
+            continue;   // ...or no such chapter
+        const QString name = book.value().value(QStringLiteral("name")).toString();
+        QVariantMap row;
+        row.insert(QStringLiteral("key"), key);
+        row.insert(QStringLiteral("bookId"), bookId);
+        row.insert(QStringLiteral("book"), name);
+        row.insert(QStringLiteral("chapter"), chapter);
+        row.insert(QStringLiteral("citation"), QStringLiteral("%1 %2").arg(name).arg(chapter));
+        out.append(row);
+    }
+    return out;
+}
+
+const QVariantList &ScriptureService::chapterRows(const QString &bibleId) const
+{
+    static const QVariantList none;
+    if (bibleId.isEmpty() || !EngineBridge::instance().booted())
+        return none;   // nothing to cite yet, and left uncached: the next ask tries again
+    return record_.rows(bibleId, [this, bibleId]() { return buildChapterRows(bibleId); });
+}
+
+// The three lists are cut from those rows (see ReaderRecord), which is what keeps every count
+// equal to the list drawn beside it. Built once per Bible (or per record change), not per ask.
+void ScriptureService::prepareChapterRecord(const QString &bibleId) const
+{
+    record_.load();
+    (void)chapterRows(bibleId);
+}
+
+QVariantList ScriptureService::recentChapters(const QString &bibleId) const
+{
+    prepareChapterRecord(bibleId);
+    return record_.recent();
+}
+
+QVariantList ScriptureService::favouriteChapters(const QString &bibleId) const
+{
+    prepareChapterRecord(bibleId);
+    return record_.favourite();
+}
+
+QVariantList ScriptureService::frequentChapters(const QString &bibleId) const
+{
+    prepareChapterRecord(bibleId);
+    return record_.frequent();
+}
+
+// The counts are the lists' own lengths, never a count of the record's keys.
+int ScriptureService::recentChapterCount(const QString &bibleId) const
+{
+    return recentChapters(bibleId).size();
+}
+
+int ScriptureService::favouriteChapterCount(const QString &bibleId) const
+{
+    return favouriteChapters(bibleId).size();
+}
+
+int ScriptureService::frequentChapterCount(const QString &bibleId) const
+{
+    return frequentChapters(bibleId).size();
+}
+
+bool ScriptureService::isChapterFavourite(const QString &bookId, int chapter) const
+{
+    if (bookId.isEmpty() || chapter <= 0)
+        return false;
+    return record_.isFavourite(::chapterKey(bookId, chapter));
+}
+
+bool ScriptureService::setChapterFavourite(const QString &bookId, int chapter, bool on)
+{
+    if (bookId.isEmpty() || chapter <= 0)
+        return false;
+    return record_.setFavourite(::chapterKey(bookId, chapter), on);
+}
+
+void ScriptureService::noteChapterUsed(const QString &bookId, int chapter)
+{
+    if (bookId.isEmpty() || chapter <= 0)
+        return;
+    record_.noteUsed(::chapterKey(bookId, chapter), QDateTime::currentMSecsSinceEpoch());
 }

@@ -1430,6 +1430,29 @@ void LiveOutputService::connectToNdiOutputRoster()
     }, Qt::DirectConnection);
     qInfo("LiveOutputService: connected output roster signal model=%p ok=%d rows=%d",
           static_cast<void *>(model), bool(rosterConnection), model->rowCount());
+    connect(model, &OutputListModel::ndiOutputToggled, this,
+            [this](const QString &name, bool) { restartNdiOutput(name); });
+}
+
+void LiveOutputService::restartNdiOutput(const QString &name)
+{
+    // A switched-off NDI output must disappear from the network and a switched-on one must appear
+    // as a NEW sender: an output that was created earlier (before the network was ready, or on a
+    // sender that stopped being discovered) can sit there without ever showing on another machine,
+    // while one created afresh does. So the provider is thrown away — not just paused — and the
+    // old sender is stopped on the NDI worker; the recheck below builds a new provider, and the
+    // first frame it sends creates the new sender.
+    const auto old = ndiProviders_.take(name);
+    ndiOutputStates_.remove(name);
+    if (old) {
+        ensureNdiWorker();
+        if (ndiWorker_)
+            QMetaObject::invokeMethod(ndiWorker_, [old] { old->ResetSender(); }, Qt::QueuedConnection);
+    }
+    qInfo("LiveOutputService: NDI output '%s' restarted (old sender %s)", qUtf8Printable(name),
+          old ? "stopped" : "was not running");
+    if (live_)
+        recheckNdiPlanOffThread();
 }
 
 // ---- Output frame-rate watch -----------------------------------------------

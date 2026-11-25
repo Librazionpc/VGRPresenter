@@ -82,9 +82,13 @@ Item {
         return root.item && root.type === "show"
             ? OutputListModel.activeStyleShowCategoryTemplateId(String(root.item.category ?? "")) : ""
     }
-    readonly property string showTemplateId: root.outputCategoryTemplateId !== ""
-        ? root.outputCategoryTemplateId
-        : (root.categoryTemplateOverrideId !== "" ? root.categoryTemplateOverrideId : root.outputStyleTemplateId)
+    // A DYNAMIC SHOW (Functions · Dynamic shows, library category "Dynamic shows") is drawn on the Edit
+    // canvas and goes on air exactly as drawn: no category, default or output-style template lays it out.
+    readonly property bool isDynamic: root.type === "show" && String(root.item?.category ?? "") === "Dynamic shows"
+    readonly property string showTemplateId: root.isDynamic ? ""
+        : (root.outputCategoryTemplateId !== ""
+           ? root.outputCategoryTemplateId
+           : (root.categoryTemplateOverrideId !== "" ? root.categoryTemplateOverrideId : root.outputStyleTemplateId))
     property int selectedSlide: -1
 
 

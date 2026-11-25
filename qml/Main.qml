@@ -1998,6 +1998,8 @@ ApplicationWindow {
             const ok = SelfTest.grab("selfTestMonitorTile" + i, "tw_" + phase + "_" + i + ".png")
             console.log("[SELFTEST-TABLEWALK] grab phase=" + phase + " tile=" + i + " ok=" + ok)
         }
+        // ...and the whole wall (name strips, frames, meters) — how the tiles LOOK as a set.
+        SelfTest.grab("selfTestMonitorWall", "tw_" + phase + "_wall.png")
     }
     Timer {
         id: selfTestTableWalkJump

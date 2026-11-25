@@ -105,6 +105,208 @@ Item {
     // ask the engine again notice.
     property int engineRevision: 0
 
+    // ---- The tab's own rail (Sermons / History / Favourite / Frequently used) ----------------
+    // A tab that BROWSES ITS SOURCES (Scripture's Bibles) supplies no `sidebarRows` and keeps
+    // the source list. A tab with a FIXED set of sections (The Table) supplies them, and the
+    // SHARED sidebar rows draw them. The list is re-asked whenever the engine's side or the
+    // reader's record changes, which is what keeps the badges current.
+    readonly property var sidebarRows: {
+        root.engineRevision
+        root.userRevision
+        root.sourceId          // (a section's counts are cited from the open source)
+        return (root.adapter && root.adapter.sidebarRows) ? root.adapter.sidebarRows() : []
+    }
+    readonly property bool hasSidebarRows: root.sidebarRows.length > 0
+    property string section: ""
+    readonly property string activeSection: {
+        const rows = root.sidebarRows
+        if (rows.length === 0)
+            return ""
+        for (const row of rows)
+            if (String(row.key) === root.section)
+                return root.section
+        return String(rows[0].key)
+    }
+    // The tab's BROWSE section keeps the pair of columns it always had — the years +
+    // sermons pair in The Table, the books + chapters pair in Scripture. Every other
+    // section stands one plain list in their room (see sectionRows).
+    readonly property var browseSections: {
+        if (root.adapter && root.adapter.browseSections)
+            return root.adapter.browseSections
+        return ["sermons"]
+    }
+    readonly property bool showingSermons: !root.hasSidebarRows
+                                            || root.browseSections.indexOf(root.activeSection) >= 0
+    readonly property real sectionColWidth: root.booksColWidth + root.chaptersColWidth
+    // ONE list per section, from the adapter — [{ key, bookId, chapter, citation }]. Both
+    // tabs read their own record service, so the list a section draws and the badge on its
+    // row come from the same rows.
+    readonly property var sectionRows: {
+        root.engineRevision
+        root.userRevision
+        root.sourceId          // (the rows are cited from the open source)
+        if (!root.adapter || !root.hasSidebarRows || !root.adapter.sectionRows)
+            return []
+        return root.adapter.sectionRows(root.activeSection) || []
+    }
+    function sectionEmptyText() {
+        if (root.adapter && root.adapter.sectionEmptyText)
+            return root.adapter.sectionEmptyText(root.activeSection)
+        if (root.activeSection === "history")
+            return qsTr("No sermons opened yet — a sermon you open or put on air lands here.")
+        if (root.activeSection === "favourite")
+            return qsTr("Nothing starred yet — star a paragraph with the ☆ beside its pencil, or a sermon with the ☆ beside its name.")
+        if (root.activeSection === "frequent")
+            return qsTr("Nothing used yet — the sermons you use most gather here.")
+        return ""
+    }
+    // The star behind Favourite. A tab whose adapter offers no record writes none.
+    readonly property bool canFavourite: !!(root.adapter && root.adapter.setFavourite && root.adapter.isFavourite)
+    function sermonIsFavourite(bookId, chapter) {
+        return root.canFavourite
+                ? root.adapter.isFavourite(String(bookId), Number(chapter)) === true : false
+    }
+    function toggleSermonFavourite(bookId, chapter) {
+        if (!root.canFavourite)
+            return
+        root.adapter.setFavourite(String(bookId), Number(chapter),
+                                  !root.sermonIsFavourite(bookId, chapter))
+    }
+    // FAVOURITE PARAGRAPHS (the star beside the pencil): one picked piece, with the words-per-slide
+    // it is cut at and the start of its own text, so the Favourite section reopens exactly it.
+    readonly property bool canFavouriteParts: !!(root.adapter && root.adapter.setPartFavourite
+                                                  && root.adapter.isPartFavourite)
+    function partIsFavourite(number, partIndex) {
+        root.userRevision
+        return root.canFavouriteParts && !!root.book
+                && root.adapter.isPartFavourite(String(root.book.id), Number(root.chapterNumber),
+                                                Number(number), Number(partIndex)) === true
+    }
+    function currentWordsPerSlide() {
+        const prefix = root.adapter ? String(root.adapter.optionsPrefix || "") : ""
+        const v = Number(root.options[prefix + ".wordsPerSlide"])
+        return v > 0 ? v : 40
+    }
+    function togglePartFavourite(number, partIndex, text) {
+        if (!root.canFavouriteParts || !root.book)
+            return
+        root.adapter.setPartFavourite(String(root.book.id), Number(root.chapterNumber), Number(number),
+                                      Number(partIndex), root.currentWordsPerSlide(), String(text || ""),
+                                      !root.partIsFavourite(number, partIndex))
+    }
+    // Open a starred paragraph: put its words-per-slide back first (the pieces a long paragraph is
+    // cut into depend on it), then go to the sermon and select the piece whose text matches.
+    // WORDS-PER-SLIDE, PUT BACK. Opening a favourite borrows the setting it was starred at; the
+    // value the reader had is kept here and restored the moment they go back to Sermons (the
+    // browse section) — unless they changed the setting themselves in the meantime, in which
+    // case their choice stands.
+    property int wordsBeforeFavourite: -1
+    property int wordsAppliedByFavourite: -1
+    function restoreWordsPerSlide() {
+        if (root.wordsBeforeFavourite <= 0)
+            return
+        const prefix = root.adapter ? String(root.adapter.optionsPrefix || "") : ""
+        if (prefix !== "" && root.currentWordsPerSlide() === root.wordsAppliedByFavourite)
+            SettingsService.setValue(prefix + ".wordsPerSlide", root.wordsBeforeFavourite)
+        root.wordsBeforeFavourite = -1
+        root.wordsAppliedByFavourite = -1
+    }
+    onActiveSectionChanged: {
+        if (root.showingSermons)
+            root.restoreWordsPerSlide()
+    }
+    function openFavouritePart(row) {
+        if (!row || !root.canFavouriteParts)
+            return
+        const prefix = String(root.adapter.optionsPrefix || "")
+        const words = Number(row.words)
+        if (words > 0 && words !== root.currentWordsPerSlide() && prefix !== "") {
+            // Remember what the reader had — once, however many favourites are opened in a row.
+            if (root.wordsBeforeFavourite <= 0)
+                root.wordsBeforeFavourite = root.currentWordsPerSlide()
+            root.wordsAppliedByFavourite = words
+            SettingsService.setValue(prefix + ".wordsPerSlide", words)
+        }
+        root.column = 2
+        root.goTo({ bookId: String(row.bookId), chapter: Number(row.chapter),
+                    verseStart: Number(row.number), verseEnd: Number(row.number),
+                    matchText: String(row.text || "").split(/\s+/).slice(0, 12).join(" ") })
+        root.noteSermonUsed(row.bookId, row.chapter)
+        Qt.callLater(root.revealSectionSermon)
+    }
+    // One use of a sermon — what History and Frequently used read. Deferred: the write
+    // re-reads the tab's settings, and that must not land inside the click (or the go-live)
+    // that recorded it, or the lists would rebuild under its feet.
+    function noteSermonUsed(bookId, chapter) {
+        const id = String(bookId)
+        const n = Number(chapter)
+        if (!(root.adapter && root.adapter.noteUsed) || id === "" || !(n > 0))
+            return
+        Qt.callLater(function () {
+            if (root.adapter && root.adapter.noteUsed)
+                root.adapter.noteUsed(id, n)
+        })
+    }
+    // The sermon on screen, used (opened by a click, or put on air).
+    function noteChapterUsed() {
+        if (root.book)
+            root.noteSermonUsed(root.book.id, root.chapterNumber)
+    }
+    // THE PARAGRAPHS READ: what has been picked on the open sermon is what the reader has
+    // been through there — a single paragraph, a jumpy "1, 15, 16", or a stretch 23–30 (the
+    // tab keeps them as runs, so a stretch is one entry; see readparts). Deferred like
+    // noteSermonUsed: the write re-publishes the rail, which must not land inside the pick.
+    function notePartsRead() {
+        const ad = root.adapter
+        if (!(ad && ad.notePartsRead) || !root.book || root.selected.length === 0)
+            return
+        const id = String(root.book.id)
+        const n = Number(root.chapterNumber)
+        if (id === "" || !(n > 0))
+            return
+        const numbers = root.selected.slice()
+        Qt.callLater(function () {
+            if (root.adapter && root.adapter.notePartsRead)
+                root.adapter.notePartsRead(id, n, numbers)
+        })
+    }
+    // Where the passage on screen sits in the open section's list (-1 when it is not there).
+    function sectionSermonIndex() {
+        const rows = root.sectionRows
+        for (let i = 0; i < rows.length; ++i)
+            if (root.book && String(rows[i].bookId) === String(root.book.id)
+                    && Number(rows[i].chapter) === Number(root.chapterNumber))
+                return i
+        return -1
+    }
+    // A row of a section's own list: the sermon opens in the columns as if it had
+    // been picked from the years + sermons pair.
+    function openSermonRow(row) {
+        if (!row)
+            return
+        const bi = root.books.findIndex((b) => String(b.id) === String(row.bookId))
+        if (bi < 0)
+            return
+        root.column = 1
+        root.openBook(bi, Number(row.chapter))
+        root.noteSermonUsed(row.bookId, row.chapter)
+        Qt.callLater(root.revealSectionSermon)
+    }
+    // Keep the open sermon in view in the section's list (the rows are a plain Column,
+    // so it is the flickable that is moved).
+    function revealSectionSermon() {
+        const i = root.sectionSermonIndex()
+        if (i < 0 || i >= root.sectionRows.length || !sectionList || sectionList.children.length <= i)
+            return
+        const item = sectionList.children[i]
+        if (!item || !sectionFlick)
+            return
+        const top = item.y
+        if (top < sectionFlick.contentY || top + item.height > sectionFlick.contentY + sectionFlick.height - 8)
+            sectionFlick.contentY = Math.max(0, Math.min(top - sectionFlick.height / 2 + item.height / 2,
+                                                         sectionFlick.contentHeight - sectionFlick.height))
+    }
+
     // ---- User data (notes & highlights, docs/specs/24 §User Data) -----------
     property int userRevision: 0
     readonly property var userApi: (root.adapter && root.adapter.userData) ? root.adapter.userData : null
@@ -637,6 +839,7 @@ Item {
             }
         }
         root.touchReading()
+        root.notePartsRead()
         // A restored pick (the reading place read back at startup) raises a page that was left up.
         root.syncCenterPreview()
     }
@@ -1842,8 +2045,14 @@ Item {
     // A picked row jumps to its passage: book only = open the book; chapter = open that
     // chapter (vessels through goTo, so selection/scroll behave exactly like a resolve).
     function applySuggestion(ref) {
-        if (ref && ref.bookId !== undefined)
+        if (ref && ref.bookId !== undefined) {
             root.goTo(ref)
+            // A search pick IS an open, so it lands in the tab's record (History). The
+            // app-wide search goes through the same function (see the screen's
+            // openSermonAt / openVerseAt), so one line covers both.
+            if (Number(ref.chapter) > 0)
+                root.noteSermonUsed(ref.bookId, ref.chapter)
+        }
     }
 
     // ---- search matches (The Table, IN THE PANE) + hover peek --------------------
@@ -2187,6 +2396,8 @@ Item {
     function playPicked() {
         if (!root.book || root.selected.length === 0)
             return
+        // A sermon that goes on air is used, whether or not it was clicked to get here.
+        root.noteChapterUsed()
         LiveOutputService.noteOperatorJump()
         const kind = root.adapter.contentType
         if (kind !== "" && !OutputListModel.activeStyleAllows(kind)) {
@@ -2607,17 +2818,58 @@ Item {
     LibrarySidebar {
         id: sidebar
         height: parent.height
-        defaultWidth: 150
+        // A row rail needs more room than a list of Bible names.
+        defaultWidth: root.hasSidebarRows ? 200 : 150
         minWidth: 120
         maxWidth: 320
 
+        // A tab with fixed sections draws them with the SHARED row component — the same
+        // LibrarySidebar + SidebarRow the Shows categories, Media folders and Functions rail use.
+        Column {
+            id: sectionRail
+            visible: root.hasSidebarRows
+            x: 8; y: 8
+            width: parent.width - 16
+            spacing: 2
+
+            Repeater {
+                model: root.sidebarRows
+
+                delegate: SidebarRow {
+                    required property var modelData
+
+                    width: parent.width
+                    height: 38
+                    icon: modelData.icon !== undefined ? String(modelData.icon) : "folder"
+                    label: String(modelData.label)
+                    count: modelData.count !== undefined ? String(modelData.count) : ""
+                    selected: root.activeSection === String(modelData.key)
+                    onClicked: {
+                        root.section = String(modelData.key)
+                        // The browse section is the pair of columns it always was (the
+                        // first of them); the others are one list, which stands where
+                        // that pair did.
+                        root.column = root.browseSections.indexOf(String(modelData.key)) >= 0 ? 0 : 1
+                    }
+                }
+            }
+        }
+
+        // A tab may keep its source list UNDER the rail (Scripture's Bibles: the versions
+        // are how its browse section is read, not a section of their own).
+        readonly property bool sourceListShown: !root.hasSidebarRows
+                                                || !!(root.adapter && root.adapter.sourceListWithRail)
         Rectangle {
             id: sourcesHeader
-            x: 8; y: 8; width: parent.width - 16; height: 27
+            visible: sidebar.sourceListShown
+            x: 8
+            y: root.hasSidebarRows ? sectionRail.y + sectionRail.height + 10 : 8
+            width: parent.width - 16; height: 27
             color: Theme.panelBg; radius: 6
             Text {
                 x: 10; y: 7
-                text: (root.adapter ? root.adapter.sidebarLabel : qsTr("Sources"))
+                text: (root.adapter && root.adapter.sidebarLabel) ? root.adapter.sidebarLabel
+                                                                  : qsTr("Sources")
                 color: Theme.textSecondary
                 font.family: Theme.fontFamily; font.pixelSize: 13; font.bold: true
             }
@@ -2626,10 +2878,10 @@ Item {
         Flickable {
             id: sourcesFlick
             objectName: "selfTestSourcesList-" + root.paneTag   // (the scroll probe scrolls it by name)
-            x: 8; y: 42; width: parent.width - 16
-            // A pane that offers no add action (The Table: the app supplies its collections)
-            // reclaims the strip those buttons used to sit in.
-            height: parent.height - 42 - (addActions.visible ? 48 : 0)
+            visible: sidebar.sourceListShown
+            x: 8; y: sourcesHeader.y + 34; width: parent.width - 16
+            // A pane that offers no add action reclaims the strip those buttons used to sit in.
+            height: Math.max(0, parent.height - y - (addActions.visible ? 48 : 0))
             clip: true
             contentHeight: sourceList.height
             boundsBehavior: Flickable.StopAtBounds
@@ -2704,6 +2956,7 @@ Item {
         // click-to-jump) scrollbar, not wheel-only.
         AppScrollBar {
             flickable: sourcesFlick
+            visible: sidebar.sourceListShown
             anchors.top: sourcesFlick.top
             anchors.bottom: sourcesFlick.bottom
             anchors.right: parent.right
@@ -2713,12 +2966,12 @@ Item {
         Column {
             id: addActions
             // The pane's add actions are the ADAPTER's to offer (Scripture keeps its folder + add
-            // buttons; The Table's collections are supplied with the app, so it offers none and
-            // the column disappears instead of showing two dead buttons).
+            // buttons; a tab that supplies its own library offers none, so the column disappears
+            // instead of showing two dead buttons).
             readonly property bool hasFolder: !!(root.adapter && root.adapter.addFolderLabel
                                                  && root.adapter.importFolder)
             readonly property bool hasNew: !!(root.adapter && root.adapter.importNew)
-            visible: hasFolder || hasNew
+            visible: (hasFolder || hasNew) && sidebar.sourceListShown
             x: 8
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 8
@@ -2797,6 +3050,7 @@ Item {
     // ---- Books ---------------------------------------------------------------------------------------------------------
     Rectangle {
         id: booksCol
+        visible: root.showingSermons
         x: sidebar.width; y: 0
         width: root.booksColWidth; height: parent.height
         color: Theme.panelBg
@@ -2887,6 +3141,7 @@ Item {
         // sermon's title) - after that the user's own drag is what decides, same as every other column here.
         property bool widenedForTitles: false
         onHasTitlesChanged: if (hasTitles && !widenedForTitles && !root.chaptersWidthRemembered) { widenedForTitles = true; root.chaptersColWidth = 190 }
+        visible: root.showingSermons
         x: booksCol.x + booksCol.width; y: 0
         width: root.chaptersColWidth; height: parent.height
         color: Theme.windowBg
@@ -2930,12 +3185,47 @@ Item {
                             anchors.left: chaptersCol.hasTitles ? parent.left : undefined
                             anchors.leftMargin: chaptersCol.hasTitles ? 10 : 0
                             anchors.horizontalCenter: chaptersCol.hasTitles ? undefined : parent.horizontalCenter
-                            width: chaptersCol.hasTitles ? parent.width - 18 : undefined
+                            width: chaptersCol.hasTitles ? parent.width - 18 - (chapterStar.visible ? 26 : 0) : undefined
                             text: { root.probeEvals.chapter++; return chapterRow.title !== "" ? chapterRow.title : chapterRow.modelData }   // (scroll-cost probe: the row's label binding)
                             elide: Text.ElideRight
                             color: chapterRow.active ? Theme.textPrimary : root.textDim
                             font.family: Theme.fontFamily; font.pixelSize: 16
                         }
+                        // The star (The Table only): the Favourite section IS this list of stars.
+                        Item {
+                            id: chapterStar
+                            z: 2
+                            readonly property bool fav: {
+                                root.userRevision
+                                return chaptersCol.hasTitles && root.canFavourite
+                                       && root.sermonIsFavourite(root.book ? root.book.id : "", chapterRow.modelData)
+                            }
+                            visible: chaptersCol.hasTitles && root.canFavourite
+                                     && (fav || chapterHoverPA.hovered)
+                            anchors.right: parent.right
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 24; height: 24
+
+                            Rectangle {
+                                anchors.fill: parent; radius: 5
+                                color: starHover.hovered ? Theme.hoverBg : "transparent"
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                text: chapterStar.fav ? "\u2605" : "\u2606"
+                                color: chapterStar.fav ? Theme.warning : Theme.textSecondary
+                                font.pixelSize: 15
+                            }
+                            HoverHandler { id: starHover; cursorShape: Qt.PointingHandCursor }
+                            TapHandler {
+                                onTapped: {
+                                    if (root.book)
+                                        root.toggleSermonFavourite(root.book.id, chapterRow.modelData)
+                                }
+                            }
+                        }
+
                         PositionHoverArea {
                             id: chapterHoverPA
                             anchors.fill: parent
@@ -2948,11 +3238,13 @@ Item {
                                     root.bookCursor = root.bookCursor >= 0 ? root.bookCursor : root.bookIndex
                                     root.chapterCursor = chapterRow.modelData
                                     root.openChapter(chapterRow.modelData, true)
+                                    root.noteSermonUsed(root.book ? root.book.id : "", chapterRow.modelData)
                                     root.narrowMatches()
                                     return
                                 }
                                 root.column = 1
                                 root.openChapter(chapterRow.modelData, true)
+                                root.noteSermonUsed(root.book ? root.book.id : "", chapterRow.modelData)
                             }
                         }
                     }
@@ -2973,10 +3265,147 @@ Item {
         }
     }
 
+    // ---- A FIXED-SECTION TAB'S OWN LIST (The Table: History / Favourite / Frequently used) -----------------------------------
+    // The years + sermons columns are one browsing pair, so a section that lists sermons ACROSS
+    // years replaces both with this one list in their room; the paragraph column and the preview
+    // keep the place they had.
+    Rectangle {
+        id: sectionCol
+        visible: root.hasSidebarRows && !root.showingSermons
+        x: sidebar.width; y: 0
+        width: root.sectionColWidth; height: parent.height
+        color: Theme.windowBg
+
+        Flickable {
+            id: sectionFlick
+            objectName: "selfTestSectionList-" + root.paneTag
+            anchors.fill: parent
+            clip: true
+            contentHeight: sectionList.height + 8
+            boundsBehavior: Flickable.StopAtBounds
+
+            Column {
+                id: sectionList
+                x: 4; y: 4; width: parent.width - 10
+                spacing: 2
+
+                Repeater {
+                    model: root.sectionRows
+
+                    delegate: Item {
+                        id: sermonRow
+                        required property var modelData
+                        readonly property bool current: root.book !== null && modelData.bookId !== undefined
+                                                        && String(root.book.id) === String(modelData.bookId)
+                                                        && Number(root.chapterNumber) === Number(modelData.chapter)
+                        // A STARRED PARAGRAPH (carries `number`) vs a sermon row.
+                        readonly property bool isPart: modelData.number !== undefined
+                        readonly property bool fav: {
+                            root.userRevision
+                            if (isPart)
+                                return true     // it is in the list because it is starred
+                            return root.canFavourite
+                                   && root.sermonIsFavourite(modelData.bookId, modelData.chapter)
+                        }
+                        width: sectionList.width; height: isPart ? 46 : 32
+
+                        Rectangle {
+                            anchors.fill: parent; anchors.margins: 2; radius: 4
+                            color: sermonRow.current ? Theme.activeBg
+                                   : (sermonHover.hovered ? Theme.hoverBg : "transparent")
+                        }
+                        Text {
+                            x: 10
+                            y: sermonRow.isPart ? 6 : (parent.height - height) / 2
+                            width: parent.width - 10 - (starButton.visible ? 32 : 12)
+                            text: String(sermonRow.modelData.citation)
+                            color: sermonRow.current ? Theme.textPrimary : root.textDim
+                            elide: Text.ElideRight
+                            font.family: Theme.fontFamily; font.pixelSize: 15
+                        }
+                        // A starred paragraph shows the start of its own words under the citation.
+                        Text {
+                            visible: sermonRow.isPart
+                            x: 10; y: 26
+                            width: parent.width - 10 - 32
+                            text: sermonRow.isPart ? String(sermonRow.modelData.text || "") : ""
+                            color: Theme.textMuted
+                            elide: Text.ElideRight
+                            font.family: Theme.fontFamily; font.pixelSize: 12
+                        }
+                        PositionHoverArea {
+                            id: sermonHover
+                            anchors.fill: parent
+                            checkAncestors: false
+                            onClicked: sermonRow.isPart ? root.openFavouritePart(sermonRow.modelData)
+                                                        : root.openSermonRow(sermonRow.modelData)
+                        }
+                        Item {
+                            id: starButton
+                            z: 2
+                            visible: sermonRow.isPart || root.canFavourite
+                            anchors.right: parent.right
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 24; height: 24
+
+                            Rectangle {
+                                anchors.fill: parent; radius: 5
+                                color: starHover.hovered ? Theme.hoverBg : "transparent"
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                text: sermonRow.fav ? "\u2605" : "\u2606"
+                                color: sermonRow.fav ? Theme.warning : Theme.textSecondary
+                                font.pixelSize: 15
+                            }
+                            HoverHandler { id: starHover; cursorShape: Qt.PointingHandCursor }
+                            TapHandler {
+                                onTapped: {
+                                    if (sermonRow.isPart)   // un-star this paragraph
+                                        root.adapter.setPartFavourite(String(sermonRow.modelData.bookId),
+                                                                      Number(sermonRow.modelData.chapter),
+                                                                      Number(sermonRow.modelData.number),
+                                                                      Number(sermonRow.modelData.partIndex),
+                                                                      Number(sermonRow.modelData.words),
+                                                                      String(sermonRow.modelData.text || ""), false)
+                                    else
+                                        root.toggleSermonFavourite(sermonRow.modelData.bookId,
+                                                                   sermonRow.modelData.chapter)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    visible: root.sectionRows.length === 0
+                    height: visible ? implicitHeight : 0
+                    y: 8
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: root.sectionEmptyText()
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.textSm
+                }
+            }
+        }
+        AppScrollBar {
+            flickable: sectionFlick
+            anchors.top: parent.top; anchors.bottom: parent.bottom
+            anchors.topMargin: 2; anchors.bottomMargin: 2
+            anchors.right: parent.right; anchors.rightMargin: 3
+        }
+        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.border }
+    }
+
     // ---- Verses (or the search results) ---------------------------------------------------------------------------------------
     Rectangle {
         id: versesCol
-        x: chaptersCol.x + chaptersCol.width; y: 0
+        x: root.showingSermons ? (chaptersCol.x + chaptersCol.width)
+                               : (sectionCol.x + sectionCol.width)
+        y: 0
         width: parent.width - x - previewCol.width; height: parent.height
         color: Theme.referenceContentBg
 
@@ -3116,6 +3545,39 @@ Item {
                                 + " partIndex=" + verseRow.partIndex
                                 + " split=" + verseRow.isSplit)
                         pane.pickRow(verseRow.verseNumber, verseRow.partIndex, verseRow.isSplit)
+                    }
+                }
+                // THE FAVOURITE STAR, beside the pencil (The Table only). It stars THIS piece — the
+                // paragraph, or the sub-paragraph a long one is cut into — and nothing else: empty until
+                // clicked, gold and filled once starred. A click saves the piece with the words-per-slide
+                // it is cut at and the start of its text (TheTableService.setPartFavourite), so the
+                // Favourite section reopens exactly it.
+                Item {
+                    id: favBtn
+                    readonly property bool fav: root.partIsFavourite(verseRow.verseNumber, verseRow.partIndex)
+                    visible: root.canFavouriteParts && !!root.book && (verseHover.hovered || fav)
+                    x: parent.width - 60; y: 7
+                    width: 24; height: 24
+                    Rectangle {
+                        anchors.fill: parent; radius: 5
+                        color: "transparent"
+                        HoverGlow {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            hovered: favHover.hovered
+                            glowColor: Theme.hoverBg
+                        }
+                    }
+                    Text {
+                        anchors.centerIn: parent
+                        text: favBtn.fav ? "★" : "☆"
+                        color: favBtn.fav ? Theme.warning : Theme.textSecondary
+                        font.pixelSize: 15
+                    }
+                    HoverHandler { id: favHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler {
+                        onTapped: root.togglePartFavourite(verseRow.verseNumber, verseRow.partIndex,
+                                                           verseRow.modelData.text)
                     }
                 }
                 Item {
@@ -3482,6 +3944,7 @@ Item {
                 spacing: 6
                 Text {
                     id: referenceSourceLabel
+                    anchors.verticalCenter: parent.verticalCenter   // a Row only places its children across, never down
                     visible: versesCol.width > 560   // a narrow pane keeps just the reference
                     text: (root.currentSource ? root.currentSource.name : "") + ":"
                     color: Theme.textSecondary
@@ -3489,6 +3952,7 @@ Item {
                 }
                 Text {
                     id: referenceText
+                    anchors.verticalCenter: parent.verticalCenter
                     width: Math.max(0, refRow.width
                                     - (referenceSourceLabel.visible
                                        ? referenceSourceLabel.implicitWidth + refRow.spacing : 0))
@@ -3723,39 +4187,6 @@ Item {
                     }
                 }
 
-                Item {
-                    id: starToggle
-                    visible: !root.searching && root.hasUserData
-                    width: 28; height: 26
-                    readonly property bool marked: root.hasUserData && root.selected.length > 0
-                                                   && root.markFor(root.selected[0]).highlight === true
-                    Rectangle { anchors.fill: parent; radius: 13; color: starHover.hovered || parent.marked ? Theme.hoverBg : "transparent" }
-                    IconGlyph {
-                        anchors.centerIn: parent
-                        name: "star"
-                        color: parent.marked ? Theme.markedInk : Theme.textPrimary
-                        width: 13; height: 13
-                        fit: true
-                    }
-                    PositionHoverArea {
-                        id: starHover
-                        anchors.fill: parent
-                        checkAncestors: false
-                        onClicked: {
-                            if (!root.book || root.selected.length === 0)
-                                return
-                            root.toggleHighlight(root.selected[0])
-                        }
-                    }
-                    HoverDetail {
-                        anchors.fill: parent
-                        title: qsTr("Highlight")
-                        detail: starToggle.marked
-                                ? qsTr("Marked — click to remove the highlight")
-                                : qsTr("Mark the picked passage")
-                    }
-                }
-
                 Rectangle { visible: !root.searching; width: 1; height: 16; color: Theme.border; anchors.verticalCenter: parent.verticalCenter }
 
                 Item {
@@ -3877,7 +4308,7 @@ Item {
                     Text {
                         visible: root.notesRows.length === 0
                         width: parent.width
-                        text: qsTr("No notes yet.\n\nHover a verse and press the pencil to write one; the star in the pill marks a passage.")
+                        text: qsTr("No notes yet.\n\nHover a verse and press the pencil to write one.")
                         color: Theme.textMuted
                         wrapMode: Text.Wrap
                         font.family: Theme.fontFamily; font.pixelSize: 12
@@ -4401,7 +4832,10 @@ Item {
             }
             return false
         }
-        const next = Math.max(0, Math.min(2, root.column + delta))
+        // A section of The Table replaces the years + sermons pair with ONE list, so
+        // there is no first column to step into there.
+        const first = root.showingSermons ? 0 : 1
+        const next = Math.max(first, Math.min(2, root.column + delta))
         if (next === root.column)
             return false
         root.column = next
@@ -4424,6 +4858,19 @@ Item {
                 return root.stepPeek(direction)
             root.column = 2
             return root.stepMatch(direction)
+        }
+        if (!root.showingSermons && root.hasSidebarRows) {
+            // The section's list is the one list on screen: stepping walks it and opens
+            // each sermon as it goes, the way the years + sermons pair does.
+            const rows = root.sectionRows
+            if (rows.length === 0)
+                return false
+            const at = root.sectionSermonIndex()
+            const next = Math.max(0, Math.min(rows.length - 1, at + direction))
+            if (next === at)
+                return false
+            root.openSermonRow(rows[next])
+            return true
         }
         if (root.column === 0) {
             const bi = root.bookIndex + direction

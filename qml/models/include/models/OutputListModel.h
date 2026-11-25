@@ -213,6 +213,11 @@ signals:
     // Emitted after the roster is persisted and the engine's output styles
     // are pushed, so live output feeds can safely resolve newly added rows.
     void outputRosterChanged();
+    // An NDI output was switched on or off. The NDI sender for that name is rebuilt on EVERY
+    // such change (LiveOutputService::restartNdiOutput), so a sender that has stopped being
+    // discovered or has stopped carrying frames is replaced by a fresh one when the output is
+    // switched back on — the same as deleting the output and creating it again.
+    void ndiOutputToggled(const QString &name, bool enabled);
     void screensChanged();
 
 private:

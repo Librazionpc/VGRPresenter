@@ -1,8 +1,11 @@
 #include "services/CallTrace.h"
 #include "services/TheTableService.h"
+#include "services/FavouriteParts.h"
 
 #include "services/DesignLibraryService.h"
 #include "services/EngineBridge.h"
+#include "services/EngineWorker.h"
+#include "services/ReaderRecord.h"
 #include "services/EventBus.h"
 #include "services/SettingsService.h"
 #include "services/SlideBuilder.h"
@@ -14,16 +17,22 @@
 #include "modules/presentation/BookFill.hpp"
 #include "platform/PlatformAccessor.hpp"
 
+#include <QByteArray>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QPointer>
 #include <QFileInfo>
 #include <QJSEngine>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QStringList>
 #include <QThread>
 
+#include <algorithm>
 #include <optional>
 #include <thread>
 
@@ -83,6 +92,39 @@ QString displayYear(const QString &name)
 bool matchesYear(const QString &name, const QString &typed)
 {
     return name == typed || (typed.size() == 2 && name == QStringLiteral("19") + typed);
+}
+
+// The reader's own record names a sermon the way both sides can: the year book's id
+// and the sermon's number in it ("Y1953:12").
+QString sermonKey(const QString &bookId, int chapter)
+{
+    return bookId + QLatin1Char(':') + QString::number(chapter);
+}
+
+// The reader's record (what they opened, what they starred) lives in its OWN file
+// beside the library rather than in a setting: a Text setting is capped at 4,096
+// characters and the library holds well over a thousand sermons. Written through the
+// platform's atomic write, so a crash mid-save cannot leave half a record behind.
+std::string sermonRecordPath()
+{
+    auto &platform = bps::platform::PlatformAccessor::Get();
+    return platform.Filesystem().Join(platform.Paths().UserDataDir(), "the_table_reader.json");
+}
+
+// One sermon as the rail lists it: the citation line it is shown by, the pieces the
+// pane needs to open it, and the key the record knows it by.
+QVariantMap sermonRow(const bl::TheTableLibrary &lib, const QString &bookId,
+                      const QString &year, int chapter, const QString &storedTitle)
+{
+    const std::string cite = lib.Citation(bookId.toStdString(), chapter, 0);
+    const QString citation = !cite.empty() ? qstr(cite) : displayTitle(storedTitle);
+    QVariantMap row;
+    row.insert(QStringLiteral("key"), sermonKey(bookId, chapter));
+    row.insert(QStringLiteral("bookId"), bookId);
+    row.insert(QStringLiteral("year"), year);
+    row.insert(QStringLiteral("chapter"), chapter);
+    row.insert(QStringLiteral("citation"), citation);
+    return row;
 }
 
 // Citation search's engage threshold: FIVE chars, for every needle (user call:
@@ -153,6 +195,15 @@ bool sourceFor(bl::TheTableLibrary *lib, const QString &bookId, int chapter,
 TheTableService::TheTableService(QObject *parent)
     : QObject(parent)
 {
+    // The reader's record (History / Favourite / Frequently used) is the shared helper, told
+    // this tab's own file so neither tab can overwrite the other's, and given the things only
+    // this tab knows, carried in that file under their own keys: the pieces it starred
+    // ("parts") and the paragraphs the reader has been through ("read").
+    record_.attach(this, QStringLiteral("the_table_reader.json"),
+                   [this]() { emit userDataChanged(); },
+                   [this]() { adoptSermonParts();
+                              adoptSermonReads();
+                              adoptSermonReadOff(); });
     // A sermon whose SPLIT is no longer the right one is cut again, in the background: the
     // paragraph continuations the list shows ARE that cut's rows. Two things make it wrong
     // — a key that moved (a template, an option), or the words under it (an import landed,
@@ -198,6 +249,7 @@ void TheTableService::libraryMoved()
 {
     cutStale_ = true;
     SlideBuilder::dropWarm();
+    record_.invalidateRows();   // the rail's walk is a picture of the OLD book index
     emit changed();
 }
 
@@ -745,6 +797,333 @@ QVariantList TheTableService::books(const QString &sourceId) const
                                 { QStringLiteral("chapterTitles"), titles } });
     }
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// The tab's own left rail: Sermons / History / Favourite / Frequently used
+// ---------------------------------------------------------------------------
+// THE WALK, BUILT ONCE per library version, and held by the shared record (ReaderRecord):
+// every row costs an engine citation lookup, and the rail re-asks on every settings write,
+// so rebuilding per refresh was ~1,200 lookups each time. The record is told to forget it
+// by libraryMoved() — the one place the library's books or their order can change.
+QVariantList TheTableService::buildSermonRows() const
+{
+    QVariantList out;
+    const bl::TheTableLibrary *lib = tableLibrary(library_);
+    for (const auto &b : lib->BookIndex())
+        for (const auto &ch : b.chapters)
+            out.append(sermonRow(*lib, qstr(b.id), qstr(b.name), ch.number, qstr(ch.title)));
+    return out;
+}
+
+const QVariantList &TheTableService::sermonRows() const
+{
+    static const QVariantList none;
+    if (!library_ || !EngineBridge::instance().booted())
+        return none;   // nothing to walk yet, and left uncached: the next ask tries again
+    return record_.rows(QStringLiteral("library"), [this]() { return buildSermonRows(); });
+}
+
+// The three lists are cut from the SAME walk the panes draw (see ReaderRecord), so a record
+// naming a sermon the library no longer has can neither badge nor list it.
+void TheTableService::prepareSermonRecord() const
+{
+    record_.load();
+    (void)sermonRows();   // the lists are cut from the walk, so it is built first
+}
+
+int TheTableService::sermonCount() const
+{
+    return static_cast<int>(sermonRows().size());
+}
+
+QVariantList TheTableService::sermons() const
+{
+    return sermonRows();
+}
+
+QVariantList TheTableService::recentSermons() const
+{
+    prepareSermonRecord();
+    return record_.recent();
+}
+
+QVariantList TheTableService::favouriteSermons() const
+{
+    prepareSermonRecord();
+    return record_.favourite();
+}
+
+QVariantList TheTableService::frequentSermons() const
+{
+    prepareSermonRecord();
+    return record_.frequent();
+}
+
+// The counts are the lists' own lengths, never a count of the record's keys: a sermon the
+// library no longer has would otherwise badge a section that cannot show it.
+int TheTableService::recentSermonCount() const
+{
+    return recentSermons().size();
+}
+
+int TheTableService::favouriteSermonCount() const
+{
+    return favouriteSermons().size();
+}
+
+int TheTableService::frequentSermonCount() const
+{
+    return frequentSermons().size();
+}
+
+bool TheTableService::isSermonFavourite(const QString &bookId, int chapter) const
+{
+    return record_.isFavourite(sermonKey(bookId, chapter));
+}
+
+bool TheTableService::setSermonFavourite(const QString &bookId, int chapter, bool on)
+{
+    if (bookId.isEmpty() || chapter <= 0)
+        return false;
+    return record_.setFavourite(sermonKey(bookId, chapter), on);
+}
+
+// ---- favourite paragraphs ------------------------------------------------------------
+// One starred piece = the sermon, the paragraph, which piece of it (a long paragraph is cut into
+// sub-paragraphs at the words-per-slide setting), that words setting itself, and the start of
+// the piece's text. Opening it sets the words back and selects the piece whose text matches —
+// the same pick, without searching for it again.
+//
+// THIS TAB's own state, so it stays here (the list helpers are FavouriteParts.h, shared with
+// Scripture); the reader record only carries it in the file, verbatim, under "parts".
+
+// The file's pieces, folded in on the first read (the record hands the array back as it was).
+void TheTableService::adoptSermonParts()
+{
+    favparts::adopt(favouriteParts_, record_.extra(QStringLiteral("parts")).toArray());
+}
+
+// The starred pieces, each cited from its own sermon's row (a sermon the library no longer
+// has cannot be cited, so its pieces are not listed).
+QVariantList TheTableService::partRows() const
+{
+    QVariantList out;
+    const auto &byKey = record_.rowsByKey();
+    for (const QVariant &stored : std::as_const(favouriteParts_)) {
+        const QVariantMap part = stored.toMap();
+        const QString sermon = sermonKey(part.value(QStringLiteral("bookId")).toString(),
+                                         part.value(QStringLiteral("chapter")).toInt());
+        const auto it = byKey.constFind(sermon);
+        if (it == byKey.constEnd())
+            continue;
+        out.append(favparts::row(part, it.value().value(QStringLiteral("citation")).toString()));
+    }
+    return out;
+}
+
+// The record's file: the pieces go in under their own key, then the record writes it.
+void TheTableService::saveSermonParts() const
+{
+    record_.setExtra(QStringLiteral("parts"), favparts::toJson(favouriteParts_));
+    record_.save();
+}
+
+QVariantList TheTableService::favouriteParts() const
+{
+    prepareSermonRecord();
+    return partRows();
+}
+
+int TheTableService::favouritePartCount() const
+{
+    return favouriteParts().size();
+}
+
+bool TheTableService::isPartFavourite(const QString &bookId, int chapter, int number, int partIndex) const
+{
+    record_.load();
+    return favparts::indexOf(favouriteParts_,
+                             favparts::key(sermonKey(bookId, chapter), number, partIndex)) >= 0;
+}
+
+bool TheTableService::setPartFavourite(const QString &bookId, int chapter, int number, int partIndex,
+                                       int words, const QString &text, bool on)
+{
+    if (bookId.isEmpty() || chapter <= 0 || number <= 0)
+        return false;
+    record_.load();
+    // Nothing to write when the star is already the way it was asked for.
+    if (!favparts::set(favouriteParts_, sermonKey(bookId, chapter), bookId, chapter, number,
+                       partIndex, words, text, on))
+        return true;
+    saveSermonParts();
+    emit userDataChanged();
+    return true;
+}
+
+// ---- read paragraphs ------------------------------------------------------------------
+// What the reader has been through in a sermon, paragraph by paragraph, kept as RUNS (see
+// readparts in FavouriteParts.h): straight through 23–30 is ONE entry, a jumpy read is
+// "1, 15, 16", and picking up where they left off merges into the run already there.
+// THIS TAB's own state, carried in the record file under "read" next to the starred pieces.
+
+// The file's runs, folded in on the first read: reads only ever add, so a sermon in both
+// places keeps the union — a pick that landed during the read is not lost.
+void TheTableService::adoptSermonReads()
+{
+    readparts::adopt(readRuns_, record_.extra(QStringLiteral("read")).toObject());
+}
+
+// The record's file: the runs go in under their own key, then the record writes it.
+void TheTableService::saveSermonReads() const
+{
+    record_.setExtra(QStringLiteral("read"), readparts::toJson(readRuns_));
+    record_.save();
+}
+
+// A pick, a walk step, a whole stretch — the same call. Nothing is written (and nothing is
+// re-published) when these paragraphs are already in the record: walking back over 23–30 does
+// not rewrite the file on every step.
+void TheTableService::notePartsRead(const QString &bookId, int chapter, const QVariantList &numbers)
+{
+    if (bookId.isEmpty() || chapter <= 0 || numbers.isEmpty())
+        return;
+    record_.load();
+    const QString unit = sermonKey(bookId, chapter);
+    const QVariantList before = readRuns_.value(unit);
+    const QVariantList after = readparts::added(before, numbers);
+    if (after == before)
+        return;
+    readRuns_.insert(unit, after);
+    saveSermonReads();
+    emit userDataChanged();
+}
+
+QVariantList TheTableService::readParts(const QString &bookId, int chapter) const
+{
+    prepareSermonRecord();
+    const QString unit = sermonKey(bookId, chapter);
+    const QSet<int> excluded = readOff_.value(unit);
+    QVariantList rows = readparts::rows(readRuns_.value(unit));
+    for (QVariant &v : rows) {
+        QVariantMap row = v.toMap();
+        const int first = row.value(QStringLiteral("first")).toInt();
+        const int last = row.value(QStringLiteral("last")).toInt();
+        int includedCount = 0;
+        for (int n = first; n <= last; ++n)
+            if (!excluded.contains(n))
+                ++includedCount;
+        // Per-paragraph, not per-run: a 23-30 run with 25 turned off is neither fully in nor
+        // fully out, and the rail must not pretend otherwise.
+        row.insert(QStringLiteral("included"), includedCount == (last - first + 1));
+        row.insert(QStringLiteral("includedCount"), includedCount);
+        row.insert(QStringLiteral("excludedCount"), (last - first + 1) - includedCount);
+        v = row;
+    }
+    return rows;
+}
+
+QVariantList TheTableService::readIncludedNumbers(const QString &bookId, int chapter) const
+{
+    prepareSermonRecord();
+    const QString unit = sermonKey(bookId, chapter);
+    const QSet<int> excluded = readOff_.value(unit);
+    QVariantList numbers;
+    for (const QVariant &v : readRuns_.value(unit)) {
+        const QVariantList run = v.toList();
+        if (run.size() < 2)
+            continue;
+        for (int n = run.at(0).toInt(); n <= run.at(1).toInt(); ++n)
+            if (n > 0 && !excluded.contains(n) && !numbers.contains(n))
+                numbers.append(n);
+    }
+    std::sort(numbers.begin(), numbers.end());
+    return numbers;
+}
+
+QString TheTableService::readPartsLabel(const QString &bookId, int chapter) const
+{
+    prepareSermonRecord();
+    return readparts::label(readRuns_.value(sermonKey(bookId, chapter)));
+}
+
+bool TheTableService::isPartRead(const QString &bookId, int chapter, int number) const
+{
+    record_.load();
+    return readparts::contains(readRuns_.value(sermonKey(bookId, chapter)), number);
+}
+
+// The file's excluded paragraphs, folded in on the first read: a toggle made during the read
+// is not lost, and neither is anything the file already had.
+void TheTableService::adoptSermonReadOff()
+{
+    const QJsonObject stored = record_.extra(QStringLiteral("readOff")).toObject();
+    for (auto it = stored.constBegin(); it != stored.constEnd(); ++it) {
+        QSet<int> excluded = readOff_.value(it.key());
+        for (const QJsonValue &v : it.value().toArray())
+            excluded.insert(v.toInt());
+        if (!excluded.isEmpty())
+            readOff_.insert(it.key(), excluded);
+    }
+}
+
+void TheTableService::saveSermonReadOff() const
+{
+    QJsonObject out;
+    for (auto it = readOff_.constBegin(); it != readOff_.constEnd(); ++it) {
+        QJsonArray arr;
+        for (int n : it.value())
+            arr.append(n);
+        if (!arr.isEmpty())
+            out.insert(it.key(), arr);
+    }
+    record_.setExtra(QStringLiteral("readOff"), out);
+    record_.save();
+}
+
+// Turning a read paragraph off does NOT erase it from the runs — the reader did read it; it only
+// stops it going on air when the show is built. Turning it back on removes the exclusion.
+bool TheTableService::setPartReadIncluded(const QString &bookId, int chapter, int number, bool on)
+{
+    if (bookId.isEmpty() || chapter <= 0 || number <= 0)
+        return false;
+    record_.load();
+    const QString unit = sermonKey(bookId, chapter);
+    QSet<int> excluded = readOff_.value(unit);
+    const bool wasExcluded = excluded.contains(number);
+    if (on && wasExcluded) {
+        excluded.remove(number);
+        if (excluded.isEmpty())
+            readOff_.remove(unit);
+        else
+            readOff_.insert(unit, excluded);
+        saveSermonReadOff();
+        emit userDataChanged();
+        return true;
+    }
+    if (!on && !wasExcluded) {
+        excluded.insert(number);
+        readOff_.insert(unit, excluded);
+        saveSermonReadOff();
+        emit userDataChanged();
+        return true;
+    }
+    return true;
+}
+
+bool TheTableService::isPartReadIncluded(const QString &bookId, int chapter, int number) const
+{
+    record_.load();
+    return !readOff_.value(sermonKey(bookId, chapter)).contains(number);
+}
+
+// One use of a sermon: it was opened, or it went on air.
+void TheTableService::noteSermonUsed(const QString &bookId, int chapter)
+{
+    if (bookId.isEmpty() || chapter <= 0)
+        return;
+    record_.noteUsed(sermonKey(bookId, chapter), QDateTime::currentMSecsSinceEpoch());
 }
 
 QString TheTableService::reference(const QString &book, int chapter, const QVariantList &verses) const

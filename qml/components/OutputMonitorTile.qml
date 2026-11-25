@@ -302,8 +302,12 @@ Rectangle {
     implicitHeight: 2 + previewPane.height
 
     // ---- The L/R meter strips --------------------------------------------
-    radius: 8
-    border.color: "#2b2e3d"
+    // Nearly square: the name plate above is a plain rectangle that meets this frame's top edge,
+    // so a round corner here would notch the join.
+    radius: 2
+    // The frame's edge: a neutral hairline. The SELECTED output is marked on its name plate (the
+    // button above), not on the picture.
+    border.color: Theme.borderSubtle
     border.width: 1
     color: Theme.rowBg
     // Disabled screens dim everywhere — same model, same state.
@@ -320,7 +324,7 @@ Rectangle {
         // bars above and below are the tile's own background (letterbox, no crop).
         height: (root.width - 2) * 9 / 16
         clip: true
-        radius: 7
+        radius: 1
         // THE TWO EMPTY STATES, drawn as themselves: transparent (checkerboard, see frameClear) or the
         // colour the output actually paints — the composition's when there is a slide, otherwise the
         // style's own background, and black when neither paints a colour (EmptyFrameState.frameColor).
@@ -607,17 +611,72 @@ Rectangle {
             visible: !root.engineComposed && root.overlaysOn
         }
 
+        // THE LAST PICTURE OF AN OUTPUT THAT IS SWITCHED OFF. Everything under this is hidden while
+        // the output is off, so the tile shows exactly what it showed the moment it was disabled
+        // and nothing more reaches it (see freezeThen, which takes the photograph first).
+        Image {
+            id: frozenImage
+            anchors.fill: parent
+            z: 30
+            cache: false
+            fillMode: Image.Stretch
+            visible: !root.isEnabled && source.toString() !== ""
+        }
+
+        // A touch of glass over the frame: a faint light along the top, a soft shade toward the
+        // foot and a hairline edge, so the picture reads as a lit screen set in the card rather
+        // than a flat rectangle. No input handling — everything under it stays clickable.
+        Rectangle {
+            anchors.fill: parent
+            radius: previewPane.radius
+            z: 40
+            gradient: Gradient {
+                GradientStop { position: 0.0;  color: "#16ffffff" }
+                GradientStop { position: 0.22; color: "#00ffffff" }
+                GradientStop { position: 0.72; color: "#00000000" }
+                GradientStop { position: 1.0;  color: "#30000000" }
+            }
+        }
+        Rectangle {
+            anchors.fill: parent
+            radius: previewPane.radius
+            z: 41
+            color: "transparent"
+            border.width: 1
+            border.color: "#14ffffff"
+        }
         // (The LIVE pill was removed by request — the red border alone marks
         // the active output.)
+    }
+
+    // PHOTOGRAPH THE TILE, THEN RUN `done` — the wall calls this before it switches the output off.
+    // The photograph is taken from the scene graph on the next frame, so the output must still be
+    // on when it is taken; `done` runs once the picture exists (or at once if it cannot be taken,
+    // and the tile then falls back to its empty-frame look).
+    property var frozenResult: null
+    function freezeThen(done) {
+        previewPane.grabToImage(function (result) {
+            if (result && result.url && result.url.toString() !== "") {
+                root.frozenResult = result      // keeps the image alive while the tile shows it
+                frozenImage.source = result.url
+            }
+            done()
+        })
+    }
+    onIsEnabledChanged: {
+        if (root.isEnabled) {
+            frozenImage.source = ""
+            root.frozenResult = null
+        }
     }
 
     // ---- Program-mix meter (FreeShow's own output-preview design) ---------
     component MeterBar: Item {
         id: bar
         required property int channelIndex
-        y: previewPane.y + 4
-        width: 4
-        height: previewPane.height - 8
+        y: previewPane.y + 7
+        width: 3
+        height: previewPane.height - 14
         visible: root.isEnabled
 
         readonly property string mediaMeterLabel: LiveOutputService.mediaMeterLabel
@@ -730,7 +789,7 @@ Rectangle {
         Rectangle {
             anchors.fill: parent
             radius: width / 2
-            opacity: 0.18
+            opacity: 0.12
             gradient: bar.barGradient
         }
 
@@ -777,12 +836,12 @@ Rectangle {
     MeterBar {
         channelIndex: 0
         anchors.left: previewPane.left
-        anchors.leftMargin: 4
+        anchors.leftMargin: 6
     }
     MeterBar {
         channelIndex: 1
         anchors.right: previewPane.right
-        anchors.rightMargin: 4
+        anchors.rightMargin: 6
     }
 
     Rectangle {

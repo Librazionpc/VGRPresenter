@@ -6,11 +6,15 @@
 #include <optional>
 #include <thread>
 
+#include <QByteArray>
+#include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
+#include "services/ReaderRecord.h"
 #include "services/SlideBuilder.h"
 
 #include <QtQml/qqmlregistration.h>
@@ -62,6 +66,55 @@ public:
     Q_INVOKABLE QVariantList sources() const;
     // A source's books in order: [{ id, name, chapters: [1, 2, ...] }]
     Q_INVOKABLE QVariantList books(const QString &sourceId) const;
+
+    // ---- the tab's own left rail: Sermons / History / Favourite / Frequently used ----
+    // Every sermon in the library, in the library's own order:
+    // [{ key, bookId, year, chapter, citation }] ("key" = "Y1953:12", the form the reader's record stores).
+    Q_INVOKABLE QVariantList sermons() const;
+    Q_INVOKABLE int sermonCount() const;
+    // The reader's record, persisted in "the_table_reader.json" beside the library (a
+    // settings Text is capped at 4 KB and the library holds over a thousand sermons):
+    // History is the sermons opened or put on air (newest first), Frequently used is the
+    // same record ordered by how often they were used, Favourite is the ones starred here.
+    Q_INVOKABLE QVariantList recentSermons() const;
+    Q_INVOKABLE QVariantList favouriteSermons() const;
+    Q_INVOKABLE QVariantList frequentSermons() const;
+    Q_INVOKABLE int recentSermonCount() const;
+    Q_INVOKABLE int favouriteSermonCount() const;
+    Q_INVOKABLE int frequentSermonCount() const;
+    Q_INVOKABLE bool isSermonFavourite(const QString &bookId, int chapter) const;
+    Q_INVOKABLE bool setSermonFavourite(const QString &bookId, int chapter, bool on);
+    // FAVOURITE PARAGRAPHS: one picked piece of a sermon (a paragraph, or the sub-paragraph a long
+    // one is cut into: `partIndex` > 0), remembered with the words-per-slide it was cut at and the
+    // start of its own text, so opening it puts back exactly that piece without searching again.
+    // favouriteParts() rows: [{ key, bookId, chapter, number, partIndex, words, text, citation, label }]
+    // (newest first); `citation` is the sermon's own line, `label` the piece ("2", "2-1").
+    Q_INVOKABLE QVariantList favouriteParts() const;
+    Q_INVOKABLE int favouritePartCount() const;
+    Q_INVOKABLE bool isPartFavourite(const QString &bookId, int chapter, int number, int partIndex) const;
+    Q_INVOKABLE bool setPartFavourite(const QString &bookId, int chapter, int number, int partIndex,
+                                      int words, const QString &text, bool on);
+    // READ PARAGRAPHS: what the reader has been through in a sermon, paragraph by paragraph,
+    // kept as RUNS so both ways of reading cost almost nothing — straight through 23–30 is one
+    // entry, a jumpy read is "1, 15, 16" — in this tab's record file under "read".
+    //   notePartsRead: a pick, a walk step or a whole stretch (adjacent numbers merge);
+    //                  writes only when the record actually grows.
+    //   readParts:     [{ first, last, count, label }], ascending;
+    //   readPartsLabel: the same as the rail words it ("1, 15, 16, 23-30").
+    Q_INVOKABLE void notePartsRead(const QString &bookId, int chapter, const QVariantList &numbers);
+    Q_INVOKABLE QVariantList readParts(const QString &bookId, int chapter) const;
+    Q_INVOKABLE QString readPartsLabel(const QString &bookId, int chapter) const;
+    Q_INVOKABLE bool isPartRead(const QString &bookId, int chapter, int number) const;
+    // The paragraph numbers that are both READ and INCLUDED (not turned off) — the input a
+    // show is built from (slides(bookId, chapter, numbers)). Expanded from the runs, so a
+    // 23-30 run with 25 turned off yields 23,24,26,27,28,29,30 — not the whole run.
+    Q_INVOKABLE QVariantList readIncludedNumbers(const QString &bookId, int chapter) const;
+    // TURN ONE READ PARAGRAPH OFF (or back on) in the list that goes on air — the run stays
+    // (the reader did read it), but an excluded paragraph is skipped when the show is built.
+    Q_INVOKABLE bool setPartReadIncluded(const QString &bookId, int chapter, int number, bool on);
+    Q_INVOKABLE bool isPartReadIncluded(const QString &bookId, int chapter, int number) const;
+    // One use of a sermon: it was opened, or it went on air.
+    Q_INVOKABLE void noteSermonUsed(const QString &bookId, int chapter);
     // A passage written the engine's way: "1953 12" + picked verse numbers ->
     // "1953 12:3-5" ("1953 12" when nothing is picked).
     Q_INVOKABLE QString reference(const QString &book, int chapter, const QVariantList &verses) const;
@@ -144,6 +197,36 @@ private:
     QVariantMap documentFromEngine() const;
     void startIndexing();
     void indexPassDone();
+
+    // The reader's record — History / Favourite / Frequently used — is the SHARED helper
+    // (ReaderRecord), told this tab's own file and the one thing only this tab knows: the
+    // walk its keys are cited from. Read and write live there (see it for the worker
+    // rules); `mutable` because every reader of the record is a const query.
+    void prepareSermonRecord() const;                 // one read of the file + the walk
+    const QVariantList &sermonRows() const;           // the walk, built once per library version
+    QVariantList buildSermonRows() const;
+    mutable ReaderRecord record_;
+
+    // THIS TAB'S OWN state in that same file, under its own key ("parts"): the starred
+    // pieces. The record carries them verbatim; only this tab knows what they mean.
+    void adoptSermonParts();                          // the file's pieces, on the first read
+    void saveSermonParts() const;
+    QVariantList partRows() const;                    // each cited from its sermon's row
+    mutable QVariantList favouriteParts_;             // newest first
+
+    // ...and, under "read", the paragraphs the reader has been through: per sermon, the
+    // merged runs ([[first,last], ...], see FavouriteParts.h). Reads only ever grow, so the
+    // file is adopted as a union with what this run already knows.
+    void adoptSermonReads();
+    void saveSermonReads() const;
+    mutable QHash<QString, QVariantList> readRuns_;   // sermonKey -> runs
+
+    // ...and, under "readOff", the paragraphs the reader read but chose to leave out of the
+    // show: per sermon, a list of paragraph numbers. Empty by default — every read paragraph
+    // is included until the user turns one off.
+    void adoptSermonReadOff();
+    void saveSermonReadOff() const;
+    mutable QHash<QString, QSet<int>> readOff_;       // sermonKey -> excluded paragraph numbers
 
     void *library_ = nullptr;   // bps::library::TheTableLibrary* (void* keeps the engine header out of QML builds)
     std::shared_ptr<void> libraryOwner_;

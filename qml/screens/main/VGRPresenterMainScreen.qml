@@ -172,6 +172,7 @@ Rectangle {
         tablePane.clearCitationMatches()    // (a stale filter list must not cover the sermon)
         tablePane.goTo({ bookId: bookId, chapter: chapter, verseStart: verse, verseEnd: verse,
                          matchText: matchText || "" })
+        tablePane.noteSermonUsed(bookId, chapter)   // a searched sermon is an open: History keeps it
         // Where the click's time actually goes: the tab/pane switch vs. the goTo
         // (the engine's chapter read + the verses column's rebuild).
         EngineBridge.log("info", "OpenTrace",
@@ -186,10 +187,13 @@ Rectangle {
             if (bible !== scripturePane.sourceId)
                 scripturePane.openSource(bible)
             scripturePane.goTo({ bookId: r.bookId, chapter: r.chapter, verseStart: r.verse, verseEnd: r.verse })
+            scripturePane.noteSermonUsed(r.bookId, r.chapter)   // History keeps what was searched
         } else {
             const ref = scripturePane.adapter.resolve(r.title, scripturePane.sourceId)
-            if (ref.bookId !== undefined)
+            if (ref.bookId !== undefined) {
                 scripturePane.goTo(ref)
+                scripturePane.noteSermonUsed(ref.bookId, ref.chapter)
+            }
         }
     }
 
@@ -885,6 +889,9 @@ Rectangle {
                         objectName: "selfTestFunctionsPane"
                         visible: media_tab_bar.currentPane === "functions"
                         width: parent.width - shows_template_sidebar.width; height: parent.height
+                        onShowRequested: (path, name, category) =>
+                            vGRPresenter_Main_Screen.showShowOnCenterPage(path, name, category)
+                        onEditRequested: (path) => vGRPresenter_Main_Screen.openShowRequested(path)
                     }
 
                     // ---- Categories sidebar (Shows tab) ---- the sample's

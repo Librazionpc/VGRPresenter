@@ -3,8 +3,10 @@
 #include <atomic>
 #include <optional>
 
+#include "services/ReaderRecord.h"
 #include "services/SlideBuilder.h"
 
+#include <QByteArray>
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -126,6 +128,30 @@ public:
     // Every highlighted reference: ["JHN 3:16", ...] (the engine's canonical form).
     Q_INVOKABLE QVariantList highlights(const QString &bibleId) const;
 
+    // ---- THE TAB'S READER RECORD (its own file, separate from The Table's) ------
+    //
+    // What this tab remembers about the reader: the chapters they starred, and the
+    // ones they opened or put on air. It lives in `scripture_reader.json` in the user
+    // data directory — never in a setting (a Text setting stops at 4,096 characters)
+    // and never in The Table's own record: the two tabs' histories are separate. Read
+    // and written on the shared worker, like everything else that touches a file.
+    //
+    // A KEY IS THE PASSAGE ("JHN:3"), not the Bible: the same chapter read in two
+    // versions is one entry to this tab, so switching versions keeps what it
+    // remembers, and a row is only dropped when the open Bible has no such book or
+    // chapter. The rows are cited from the given Bible, so the counts always match
+    // the lists the pane draws from them.
+    // [{ key, bookId, book, chapter, citation }] — newest first / most used first.
+    Q_INVOKABLE QVariantList recentChapters(const QString &bibleId) const;
+    Q_INVOKABLE QVariantList favouriteChapters(const QString &bibleId) const;
+    Q_INVOKABLE QVariantList frequentChapters(const QString &bibleId) const;
+    Q_INVOKABLE int recentChapterCount(const QString &bibleId) const;
+    Q_INVOKABLE int favouriteChapterCount(const QString &bibleId) const;
+    Q_INVOKABLE int frequentChapterCount(const QString &bibleId) const;
+    Q_INVOKABLE bool isChapterFavourite(const QString &bookId, int chapter) const;
+    Q_INVOKABLE bool setChapterFavourite(const QString &bookId, int chapter, bool on);
+    Q_INVOKABLE void noteChapterUsed(const QString &bookId, int chapter);
+
     // ---- installing ----
     // Asks for a Bible file (json / xml / osis / usfm / txt) and installs it. Returns true when one was installed.
     Q_INVOKABLE bool importBible();   // gui-ok: a modal native picker parks the interface thread on PURPOSE — the user is looking at the dialog, and its own event loop keeps the window painting; the work after the pick (import, scan, copy) already runs off the interface thread
@@ -152,6 +178,10 @@ signals:
     // from "no rows" — so a caller that used it re-asks on this signal. A caller
     // that can wait uses searchAsync (token-guarded) and never needs it.
     void searchCached(const QString &text);
+    // The reader's record landed (the first read), or a chapter was starred / used:
+    // the rail re-reads its lists and its counts. No setting is written for these, so
+    // this is the only thing that moves the badges.
+    void readerChanged();
 
 private:
     // ---- THE PUBLISHED CORPUS READS -----------------------------------------
@@ -298,4 +328,13 @@ private:
     // place): the key cannot see that, so it is said here instead, and the chapter is cut
     // again. Cleared when that happens.
     bool cutStale_ = false;
+
+    // ---- the reader's record (see the public block above) ---------------------
+    // The SHARED helper (ReaderRecord), told this tab's own file and the rows it cites: the
+    // chapters of the OPEN Bible, so a key naming a book or chapter that Bible does not have
+    // can neither badge nor list. See ReaderRecord for the worker rules.
+    void prepareChapterRecord(const QString &bibleId) const;   // one read + the rows
+    const QVariantList &chapterRows(const QString &bibleId) const;
+    QVariantList buildChapterRows(const QString &bibleId) const;
+    mutable ReaderRecord record_;
 };

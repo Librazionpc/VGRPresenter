@@ -924,6 +924,10 @@ private:
     void LogNdiRoster(const std::vector<NdiSendRequest> &requests);
     void WarnSilentNdiOutputs();
     void ForgetRetiredNdiProviders(const QSet<QString> &enabledNames);
+    // Drop one NDI output's sender outright (the old one is stopped on the NDI worker) so the next
+    // frame registers a brand-new sender under the same name. Called whenever the output is
+    // switched on or off.
+    void restartNdiOutput(const QString &name);
     bool AnnounceNdiOutputStates(const std::vector<NdiSendRequest> &requests);
     void StopNdiWithoutPlan();
     void StartNdiPlanProbe(std::vector<NdiSendRequest> requests);

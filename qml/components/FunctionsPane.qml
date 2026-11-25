@@ -11,11 +11,15 @@ import VGRPresenterUI
 Item {
     id: root
 
+    // Dynamic shows: preview one in the centre page / open one on the Edit canvas.
+    signal showRequested(string path, string name, string category)
+    signal editRequested(string path)
+
     readonly property var sections: [
         { key: "actions",      label: qsTr("Actions"),      icon: "flag" },
         { key: "timers",       label: qsTr("Timers"),       icon: "timer" },
         { key: "variables",    label: qsTr("Variables"),    icon: "link" },
-        { key: "scenes",       label: qsTr("Scenes"),       icon: "image" },
+        { key: "scenes",       label: qsTr("Dynamic shows"), icon: "image" },
         { key: "interactions", label: qsTr("Interactions"), icon: "clickAction" }
     ]
     property string section: "variables"
@@ -73,9 +77,18 @@ Item {
             width: parent.width - rail.width
             height: parent.height
 
+            // ---- Dynamic shows: the grid of shows drawn on the Edit canvas ----------------
+            DynamicShowsPage {
+                id: dynamicShows
+                visible: root.section === "scenes"
+                anchors.fill: parent
+                onShowRequested: (path, name, category) => root.showRequested(path, name, category)
+                onEditRequested: (path) => root.editRequested(path)
+            }
+
             // A section with no page of its own says so, in place.
             Text {
-                visible: root.section !== "variables"
+                visible: root.section !== "variables" && root.section !== "scenes"
                 anchors.centerIn: parent
                 width: Math.min(parent.width - 40, 420)
                 horizontalAlignment: Text.AlignHCenter
@@ -263,7 +276,8 @@ Item {
     // Floating add action, like New show and New overlay. The list scrolls underneath it.
     Rectangle {
         id: newBtn
-        visible: root.section === "variables"
+        // ONE floating add button for the sections that add things: New variable, New dynamic show.
+        visible: root.section === "variables" || root.section === "scenes"
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.rightMargin: 22
@@ -289,7 +303,7 @@ Item {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: qsTr("New variable")
+                text: root.section === "scenes" ? qsTr("New dynamic show") : qsTr("New variable")
                 color: Theme.controlInk
                 font.family: Theme.fontFamily
                 font.pixelSize: 14
@@ -302,7 +316,7 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: root.addVariable()
+            onClicked: root.section === "scenes" ? dynamicShows.createShow() : root.addVariable()
         }
     }
 }

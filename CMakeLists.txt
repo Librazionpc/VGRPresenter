@@ -612,6 +612,9 @@ qt_add_executable(appVGRPresenterUI
     qml/services/EngineBridge.cpp
     qml/services/include/services/EngineWorker.h
     qml/services/EngineWorker.cpp
+    qml/services/include/services/FavouriteParts.h
+    qml/services/include/services/ReaderRecord.h
+    qml/services/ReaderRecord.cpp
     qml/services/include/services/ShowConverter.h
     qml/services/ShowConverter.cpp
     qml/services/include/services/StyleSpecBuilder.h

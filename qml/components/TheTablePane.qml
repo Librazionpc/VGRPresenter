@@ -11,14 +11,23 @@ ReferencePane {
 
     adapter: QtObject {
         id: ad
-        // The tab's wording (the shared pane is fully generic).
-        readonly property string sidebarLabel: qsTr("Collections")
+        // ---- The tab's own left rail ----
+        // The Collections list is gone (user call): the pane draws these four sections with
+        // the SHARED sidebar rows (LibrarySidebar + SidebarRow, the same component the Shows
+        // categories, Media folders and Functions rail use). "Sermons" is the library as it
+        // always was; the other three read the reader's own record in the service.
+        readonly property var sidebarRows: () => [
+            { key: "sermons",   label: qsTr("Sermons"),         icon: "book",  count: TheTableService.sermonCount() },
+            { key: "history",   label: qsTr("History"),         icon: "clock", count: TheTableService.recentSermonCount() },
+            { key: "favourite", label: qsTr("Favourite"),       icon: "star",  count: TheTableService.favouriteSermonCount() + TheTableService.favouritePartCount() },
+            { key: "frequent",  label: qsTr("Frequently used"), icon: "zap",   count: TheTableService.frequentSermonCount() }
+        ]
         // NO ADD ACTIONS (user call: "remove the add buttons since we are the ones supplying
-        // it"). The Table's collections ship with the app — the scraped source is merged into
-        // the same library — so the pane offers no Add/New sermon buttons at all: leaving the
+        // it"). The Table's sermons ship with the app — the scraped source is merged into the
+        // same library — so the pane offers no Add/New sermon buttons at all: leaving the
         // adapter without addLabel/importNew is what makes ReferencePane hide the column.
         readonly property string loadingText: qsTr("Opening the library…")
-        readonly property string emptyText: qsTr("No sermons in this collection.")
+        readonly property string emptyText: qsTr("No sermons in the library.")
         readonly property string searchHint: qsTr("Type words to find in the sermons, then press Enter.")
         // What one picked piece is called here — the empty preview and the centre page word their hint with it.
         readonly property string pickHint: qsTr("Pick a paragraph")
@@ -33,6 +42,34 @@ ReferencePane {
 
         readonly property var sources: () => TheTableService.sources()
         readonly property var loading: () => TheTableService.loading
+        // ---- the rail's sections: "Sermons" is the browse pair; the rest are one list ----
+        readonly property var browseSections: ["sermons"]
+        readonly property var sermons: () => TheTableService.sermons()
+        readonly property var sectionRows: (key) => {
+            if (key === "history")
+                return TheTableService.recentSermons()
+            if (key === "favourite")
+                // Starred paragraphs first (each opens its exact piece), then starred sermons.
+                return TheTableService.favouriteParts().concat(TheTableService.favouriteSermons())
+            if (key === "frequent")
+                return TheTableService.frequentSermons()
+            return []
+        }
+        readonly property var isPartFavourite: (bookId, chapter, number, partIndex) => TheTableService.isPartFavourite(bookId, chapter, number, partIndex)
+        readonly property var setPartFavourite: (bookId, chapter, number, partIndex, words, text, on) => TheTableService.setPartFavourite(bookId, chapter, number, partIndex, words, text, on)
+        readonly property var isFavourite: (bookId, chapter) => TheTableService.isSermonFavourite(bookId, chapter)
+        readonly property var setFavourite: (bookId, chapter, on) => TheTableService.setSermonFavourite(bookId, chapter, on)
+        readonly property var noteUsed: (bookId, chapter) => TheTableService.noteSermonUsed(bookId, chapter)
+        // THE PARAGRAPHS READ in a sermon: the pane reports the pick (sparse "1, 15, 16" or a
+        // stretch 23–30 — the service folds it into runs), and the rows below are what a rail
+        // row words it with ("1, 15, 16, 23-30").
+        readonly property var notePartsRead: (bookId, chapter, numbers) => TheTableService.notePartsRead(bookId, chapter, numbers)
+        readonly property var readParts: (bookId, chapter) => TheTableService.readParts(bookId, chapter)
+        readonly property var readPartsLabel: (bookId, chapter) => TheTableService.readPartsLabel(bookId, chapter)
+        readonly property var readIncludedNumbers: (bookId, chapter) => TheTableService.readIncludedNumbers(bookId, chapter)
+        readonly property var isPartRead: (bookId, chapter, number) => TheTableService.isPartRead(bookId, chapter, number)
+        readonly property var setPartReadIncluded: (bookId, chapter, number, on) => TheTableService.setPartReadIncluded(bookId, chapter, number, on)
+        readonly property var isPartReadIncluded: (bookId, chapter, number) => TheTableService.isPartReadIncluded(bookId, chapter, number)
         // The Table's template hooks: its own setting key and its own
         // "table"-type layouts in the SHARED template library.
         readonly property var templateId: () => TheTableService.templateId()

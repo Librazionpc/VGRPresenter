@@ -95,6 +95,19 @@ Item {
         wall.goTo(page)
     }
     function setOutputEnabled(index, enabled) {
+        // TURNING AN OUTPUT OFF KEEPS ITS TILE, FROZEN ON THE LAST PICTURE. The tile is photographed
+        // first and the output is switched off once the photograph exists: switching first would
+        // clear the tile's layers in the same frame the photograph is taken.
+        if (!enabled) {
+            const tile = tileRepeater.itemAt(index)
+            if (tile && OutputListModel.getOutput(index).isEnabled === true && tile.freezeThen) {
+                tile.freezeThen(function () { root.commitOutputEnabled(index, false) })
+                return true
+            }
+        }
+        return root.commitOutputEnabled(index, enabled)
+    }
+    function commitOutputEnabled(index, enabled) {
         if (OutputListModel.setEnabled(index, enabled))
             return true
         EventBus.notify(qsTr("At least one output card must remain enabled."),
@@ -119,12 +132,11 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 0
 
+        // EVERY OUTPUT HAS A TILE, switched off or not: an output that is off stays on the wall,
+        // dimmed on its last picture, so it can be switched back on from its name plate.
         readonly property int count: {
             root._wallRev
-            let enabled = 0
-            for (let i = 0; i < OutputListModel.rowCount(); ++i)
-                if (OutputListModel.getOutput(i).isEnabled === true) ++enabled
-            return enabled
+            return OutputListModel.rowCount()
         }
         // Keep the same tile grid on every paged view; a sparse last page should
         // not enlarge its tiles or shorten the wall. An odd count therefore leaves
@@ -138,14 +150,10 @@ Item {
         function itemsOnPage(page) {
             return Math.max(0, Math.min(perPage, count - page * perPage))
         }
+        // A tile's place on the wall: its roster row (disabled outputs keep theirs).
         function enabledIndex(row) {
             root._wallRev
-            const current = OutputListModel.getOutput(row)
-            if (!current || current.isEnabled !== true) return -1
-            let slot = 0
-            for (let i = 0; i < row; ++i)
-                if (OutputListModel.getOutput(i).isEnabled === true) ++slot
-            return slot
+            return OutputListModel.getOutput(row) ? row : -1
         }
         // A page that carries ONE output gives it the whole page: full width, and the
         // height of a four-tile page, so paging to a fifth output fills the wall
@@ -264,6 +272,7 @@ Item {
         onPageCountChanged: root.goTo(Math.min(currentPage, pageCount - 1))
 
         Repeater {
+            id: tileRepeater
             model: OutputListModel
 
             delegate: OutputMonitorTile {
@@ -296,6 +305,7 @@ Item {
                 id: nameCard
                 required property int index
                 required property string name
+                required property string kind
                 required property bool active
                 required property bool isEnabled
                 readonly property int displayIndex: wall.enabledIndex(index)
@@ -310,15 +320,41 @@ Item {
                 width: tileWidth
                 height: wall.headerH
 
-                HoverHandler { id: stripHover }
-
-                // A darker ground than the tile beside it, so the name reads as its own strip.
-                Rectangle {
+                // The app's own hover detector (what every other button binds to), over the whole plate.
+                // A plain Qt HoverHandler here was blocked by the hover areas of the name and the eye
+                // inside the plate, so the plate itself almost never read as hovered.
+                PositionHoverArea {
+                    id: stripHover
                     anchors.fill: parent
-                    anchors.bottomMargin: 1
-                    radius: 4
+                    z: 100
+                    showCursor: false
+                    clickEnabled: false
+                }
+
+                // The name plate: a plain rectangular button that sits flush on its frame.
+                Rectangle {
+                    id: stripGround
+                    anchors.fill: parent
+                    // A plain rectangle, one pixel taller than the strip so its bottom border lands
+                    // exactly on the frame's top border below: the name plate and the picture read
+                    // as one card (each output its own) instead of a pill sitting over a box.
+                    anchors.bottomMargin: -1
+                    radius: 0
+                    // A PLAIN BUTTON, like every other: flat ground, hairline border, the shared
+                    // HoverGlow below for hover. No accent tint — the selected output is told by its
+                    // brighter, heavier name, not by colouring the button.
                     color: Theme.windowBg
-                    Behavior on color { ColorAnimation { duration: Theme.hoverFade } }
+                    border.width: 1
+                    border.color: Theme.borderSubtle
+                }
+                // THE APP'S ONE HOVER: the shared HoverGlow (grey wash from Theme.hoverBg, timed by
+                // Theme.hoverFade / hoverEasing) — the very layer AppButton and the other buttons
+                // use, so the plate cannot drift from them. No accent tint on hover.
+                HoverGlow {
+                    anchors.fill: stripGround
+                    radius: stripGround.radius
+                    hovered: stripHover.hovered
+                    glowColor: Theme.hoverBg
                 }
 
                 // Select (strip).
@@ -328,9 +364,17 @@ Item {
                     onClicked: OutputListModel.setActive(nameCard.index)
                 }
 
+                // The state dot, with a soft halo of its own colour while the output is live.
+                Rectangle {
+                    anchors.centerIn: stateDot
+                    width: 14; height: 14; radius: 7
+                    color: Theme.success
+                    opacity: (nameCard.isEnabled && root.live) ? 0.16 : 0
+                    Behavior on opacity { NumberAnimation { duration: 160 } }
+                }
                 Rectangle {
                     id: stateDot
-                    x: 8
+                    x: 9
                     anchors.verticalCenter: parent.verticalCenter
                     width: 6; height: 6; radius: 3
                     color: !nameCard.isEnabled ? Theme.border
@@ -346,8 +390,8 @@ Item {
 
                 HoverDetail {
                     anchors.left: stateDot.right
-                    anchors.leftMargin: 7
-                    anchors.right: powerBtn.left
+                    anchors.leftMargin: 8
+                    anchors.right: kindChip.left
                     anchors.rightMargin: 4
                     anchors.verticalCenter: parent.verticalCenter
                     height: parent.height
@@ -365,6 +409,29 @@ Item {
                         font.family: Theme.fontFamily
                         font.pixelSize: 11
                         font.weight: nameCard.active ? Font.DemiBold : Font.Medium
+                    }
+                }
+
+                // The transport this output goes out on (HDMI / NDI / REC …), as a quiet tag.
+                Rectangle {
+                    id: kindChip
+                    anchors.right: powerBtn.left
+                    anchors.rightMargin: 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: nameCard.kind.length > 0
+                    height: 13
+                    width: kindLabel.implicitWidth + 10
+                    radius: 3.5
+                    color: Qt.alpha(Theme.chip, 0.75)
+                    Text {
+                        id: kindLabel
+                        anchors.centerIn: parent
+                        text: nameCard.kind.toUpperCase()
+                        color: Theme.textMuted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 8
+                        font.weight: Font.Bold
+                        font.letterSpacing: 0.6
                     }
                 }
 
@@ -396,10 +463,10 @@ Item {
                     }
                     HoverDetail {
                         anchors.fill: parent
-                        title: nameCard.isEnabled ? qsTr("Stop this output") : qsTr("Start this output")
+                        title: nameCard.isEnabled ? qsTr("Disable this output") : qsTr("Enable this output")
                         detail: nameCard.isEnabled
-                                ? qsTr("Take this output off the wall and the screen")
-                                : qsTr("Bring this output back")
+                                ? qsTr("Stop sending to this output. Its tile keeps the last picture.")
+                                : qsTr("Send to this output again")
                     }
                 }
             }

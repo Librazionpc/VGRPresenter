@@ -624,6 +624,8 @@ bool OutputListModel::setEnabled(int index, bool on)
 
     m_outputs[index].isEnabled = on;
     saveRoster();
+    if (m_outputs[index].kind == QLatin1String("NDI"))
+        emit ndiOutputToggled(m_outputs[index].name, on);
     // Disabling also pulls the screen off air — a disabled screen must not
     // keep rendering as LIVE anywhere.
     if (!on && m_outputs[index].active) {

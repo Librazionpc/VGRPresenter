@@ -8,6 +8,41 @@ ReferencePane {
 
     adapter: QtObject {
         id: ad
+        // ---- The tab's own rail (same shared rows as The Table) -------------------
+        // Collections is this tab's BROWSE section: the books + chapters pair stays, and
+        // the Bibles list stays under the rail (see sourceListWithRail) because the
+        // version is how a collection is read, not a section of its own. History,
+        // Favourite and Frequently used read this tab's OWN record — a separate store
+        // from The Table's (`scripture_reader.json`).
+        readonly property var browseSections: ["collections"]
+        readonly property bool sourceListWithRail: true
+        readonly property var sidebarRows: () => [
+            { key: "collections", label: qsTr("Collections"),     icon: "bible", count: ScriptureService.bibles.length },
+            { key: "history",     label: qsTr("History"),         icon: "clock", count: ScriptureService.recentChapterCount(pane.sourceId) },
+            { key: "favourite",   label: qsTr("Favourite"),       icon: "star",  count: ScriptureService.favouriteChapterCount(pane.sourceId) },
+            { key: "frequent",    label: qsTr("Frequently used"), icon: "zap",   count: ScriptureService.frequentChapterCount(pane.sourceId) }
+        ]
+        readonly property var sectionRows: (key) => {
+            if (key === "history")
+                return ScriptureService.recentChapters(pane.sourceId)
+            if (key === "favourite")
+                return ScriptureService.favouriteChapters(pane.sourceId)
+            if (key === "frequent")
+                return ScriptureService.frequentChapters(pane.sourceId)
+            return []
+        }
+        function sectionEmptyText(key) {
+            if (key === "history")
+                return qsTr("No chapters opened yet — a chapter you open or put on air lands here.")
+            if (key === "favourite")
+                return qsTr("No favourite chapters yet — star a chapter with the ☆ beside its name.")
+            if (key === "frequent")
+                return qsTr("Nothing used yet — the chapters you use most gather here.")
+            return ""
+        }
+        readonly property var isFavourite: (bookId, chapter) => ScriptureService.isChapterFavourite(String(bookId), Number(chapter))
+        readonly property var setFavourite: (bookId, chapter, on) => ScriptureService.setChapterFavourite(String(bookId), Number(chapter), on)
+        readonly property var noteUsed: (bookId, chapter) => ScriptureService.noteChapterUsed(String(bookId), Number(chapter))
         // The tab's wording (the shared pane is fully generic).
         readonly property string sidebarLabel: qsTr("Bibles")
         readonly property string addLabel: qsTr("New scripture")
@@ -78,6 +113,9 @@ ReferencePane {
         target: ScriptureService
         function onChanged() { pane.adapter.changed() }
         function onUserDataChanged() { pane.adapter.userDataRevision++ }
+        // The reader's record landed, or a chapter was starred / used: the rail's lists
+        // and badges re-read (no setting is written for these).
+        function onReaderChanged() { pane.adapter.userDataRevision++ }
         // The async pill search's answer (searchAsync's token guard lives in
         // the pane — applySearchResults drops stale tokens).
         function onSearchResultsReady(token, rows) { pane.applySearchResults(token, rows) }
