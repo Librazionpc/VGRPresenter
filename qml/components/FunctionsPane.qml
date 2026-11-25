@@ -1,10 +1,13 @@
 import QtQuick
 import VGRPresenterUI
 
-// Functions — the reference tab's shape, in our own skin: a section rail on the left, the section's page on the
-// right. VARIABLES is the page built so far: a row per variable with its name, the text it holds and an on/off
-// switch, plus New variable. The other sections are listed (so the rail reads like the reference and each can be
-// filled in on its own) and say plainly that they are not built yet instead of drawing an empty page.
+// Functions — the reference tab's shape, in our own skin: the SHARED library sidebar on the left (the very same
+// LibrarySidebar + SidebarRow the Shows list draws its categories with — ground colour, divider, row palette,
+// accent bar and all), and the section's page beside it.
+//
+// VARIABLES is the page built so far: a row per variable with its name, the text it holds and an on/off switch,
+// plus a floating New variable pill like the Shows list's New show. The other sections are listed (so the rail
+// reads like the reference and each can be filled in on its own) and say so instead of drawing an empty page.
 Item {
     id: root
 
@@ -32,69 +35,33 @@ Item {
 
     Row {
         anchors.fill: parent
-        anchors.margins: 14
-        spacing: 12
+        spacing: 0
 
-        // ---- the section rail -------------------------------------------------
-        Column {
-            width: 250
-            spacing: 4
+        // ---- the section rail: the shared sidebar, exactly as the Shows categories use it ----
+        LibrarySidebar {
+            id: rail
 
-            Repeater {
-                model: root.sections
+            height: parent.height
+            defaultWidth: 320
 
-                delegate: Rectangle {
-                    id: railRow
-                    required property var modelData
-                    readonly property bool current: root.section === railRow.modelData.key
+            Column {
+                x: 8
+                y: 8
+                width: rail.width - 16
+                spacing: 2
 
-                    width: parent.width
-                    height: 40
-                    radius: Theme.radiusMd
-                    color: railRow.current ? Theme.rowBg : (railHover.containsMouse ? Theme.hoverBg : "transparent")
-                    Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
+                Repeater {
+                    model: root.sections
 
-                    // The current section's mark: a short accent bar at the left edge.
-                    Rectangle {
-                        visible: railRow.current
-                        anchors.left: parent.left
-                        anchors.leftMargin: 6
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 2
-                        height: parent.height - 18
-                        radius: 1
-                        color: Theme.accent
-                    }
+                    delegate: SidebarRow {
+                        required property var modelData
 
-                    Row {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 18
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 10
-
-                        IconGlyph {
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: railRow.modelData.icon
-                            color: railRow.current ? Theme.accent : Theme.textMuted
-                            width: 15; height: 15
-                            fit: true
-                        }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: railRow.modelData.label
-                            color: railRow.current ? Theme.textPrimary : Theme.textSecondary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 14
-                            font.weight: railRow.current ? Font.Medium : Font.Normal
-                        }
-                    }
-
-                    MouseArea {
-                        id: railHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.section = railRow.modelData.key
+                        width: parent.width
+                        height: 38
+                        icon: modelData.icon
+                        label: modelData.label
+                        selected: root.section === modelData.key
+                        onClicked: root.section = modelData.key
                     }
                 }
             }
@@ -103,7 +70,7 @@ Item {
         // ---- the section's page -----------------------------------------------
         Item {
             id: page
-            width: parent.width - 250 - 12
+            width: parent.width - rail.width
             height: parent.height
 
             // A section with no page of its own says so, in place.
@@ -125,7 +92,10 @@ Item {
                 id: varsFlick
                 visible: root.section === "variables"
                 anchors.fill: parent
-                anchors.bottomMargin: 56          // room for the New variable pill
+                anchors.leftMargin: 16
+                anchors.rightMargin: 16
+                anchors.topMargin: 16
+                anchors.bottomMargin: 68          // the floating pill's lane
                 clip: true
                 contentHeight: varsCol.height
                 boundsBehavior: Flickable.StopAtBounds
@@ -280,56 +250,55 @@ Item {
             AppScrollBar {
                 visible: root.section === "variables"
                 anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.top: varsFlick.top
                 width: 8
                 height: varsFlick.height
                 flickable: varsFlick
             }
+        }
+    }
 
-            // ---- New variable ---------------------------------------------------
-            Rectangle {
-                id: newBtn
-                visible: root.section === "variables"
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 2
-                width: newRow.width + 32
-                height: 40
-                radius: 20
-                color: newArea.containsMouse ? Theme.hoverBg : Theme.inset
-                border.width: 1
-                border.color: newArea.containsMouse ? Theme.accent : Theme.border
-                Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-                Behavior on border.color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
+    // ---- New variable — the same floating pill as the Shows list's New show, over the page's foot ---------
+    Rectangle {
+        id: newBtn
+        visible: root.section === "variables"
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: 22
+        anchors.bottomMargin: 16
+        height: 36
+        width: newRow.width + 32
+        radius: 18
+        color: newArea.containsMouse ? Qt.darker(Theme.accent, 1.1) : Theme.accent
+        Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
-                Row {
-                    id: newRow
-                    anchors.centerIn: parent
-                    spacing: 8
+        Row {
+            id: newRow
+            anchors.centerIn: parent
+            spacing: 8
 
-                    IconGlyph {
-                        anchors.verticalCenter: parent.verticalCenter
-                        name: "plus"
-                        color: Theme.accent
-                        width: 14; height: 14
-                        fit: true
-                    }
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("New variable")
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 14
-                    }
-                }
-
-                MouseArea {
-                    id: newArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.addVariable()
-                }
+            PlusGlyph {
+                anchors.verticalCenter: parent.verticalCenter
+                size: 14
+                color: Theme.controlInk
             }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("New variable")
+                color: Theme.controlInk
+                font.family: Theme.fontFamily
+                font.pixelSize: 14
+                font.weight: Font.Bold
+            }
+        }
+
+        MouseArea {
+            id: newArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.addVariable()
         }
     }
 }

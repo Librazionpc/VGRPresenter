@@ -496,7 +496,7 @@ void LiveOutputService::stageSlidesWithPreview(const QString &name, const QVaria
                  : (!styledPreview.isEmpty() ? styledPreview
                                              : previewWithActiveStyle(pick.first().toMap()));
     BumpStaged();
-    armAutoAdvanceTimer();  // a staged selection is also a valid playback head
+    adoptShowNextTimers(pick, name);  // a timed pick starts from the monitor preview
     announceReadingPage();
 }
 
@@ -750,6 +750,8 @@ void LiveOutputService::stageSlideSet(const QString &name, const QVariantList &s
     rebuildReadingRun(at);
     readingFlowText_ = readingRunText_;
     applyReadingRestage(true, /*forceRebuild=*/ false, /*forceScrollNotify=*/ true);
+    if (!live_)
+        adoptShowNextTimers(slides, name);
 }
 
 void LiveOutputService::setReadingTextSource(const QString &name, const QVariantList &pages, int index)

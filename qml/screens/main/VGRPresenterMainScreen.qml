@@ -117,20 +117,15 @@ Rectangle {
     }
 
     // ---- a show on the centre page: ONE path for every gesture --------------------------------
-    // A single click on a Shows row used to do HALF of what a double-click did: it set centerItem and stopped,
-    // while the page is only filled in once one of the show's slides is staged (the double-click's own extra
-    // step, showCenter.stageFirstSlide()) — so the click left the page showing what it had until a double-click
-    // came along. Click, Enter and double-click now take the same centre-page step; the double-click keeps its
-    // own extra (dropping the show into the open project).
+    // Every click on a Shows row stages the first slide, including a re-click on the show already
+    // displayed in the centre. In preview this updates the monitor preview; while live it takes the
+    // slide on air. Double-click keeps its extra action of dropping the show into the open project.
     function showShowOnCenterPage(path, name, category) {
-        const was = vGRPresenter_Main_Screen.centerItem
-        const changed = !was || String(was.ref ?? "") !== String(path)
         vGRPresenter_Main_Screen.centerItem = {
             type: "show", ref: path, name: name,
             category: category === undefined || category === null ? "" : String(category), layout: ""
         }
-        if (changed)
-            Qt.callLater(() => showCenter.stageFirstSlide())   // re-clicking the show already up keeps its slide
+        Qt.callLater(() => showCenter.stageFirstSlide())
     }
     // ---- the Shows table's arrow keys (from the Hotkeys map) ---------------
     readonly property bool typingInField: {

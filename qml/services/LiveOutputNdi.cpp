@@ -1221,13 +1221,12 @@ double LiveOutputService::showNextTimerMsFor(const QString &slideId) const
     return 0.0;
 }
 
-// The Show Center applied its timer control: adopt the show's pace onto the set that is on air RIGHT NOW,
-// instead of waiting for the next GO LIVE. A timer IS the instruction to advance, so the on-air show is
-// recorded as the timed one; clearing every timer forgets that record again.
+// A picked show owns its NEXT TIMER in preview and on air. Adopting while staged starts the same
+// sequence on the monitor preview; Go Live then carries the running show into the output path.
 void LiveOutputService::adoptShowNextTimers(const QVariantList &slidesIn, const QString &showNameIn)
 {
     ShowService &shows = ShowService::instance();
-    if (!live_)
+    if (!live_ && stagedSlidesRaw_.isEmpty())
         return;
     // The slides may come from the job that just finished (passed in), so adoption works even when
     // no show document is open in the editor — the Show Centre case, where the centre page reads
@@ -1273,11 +1272,16 @@ void LiveOutputService::adoptShowNextTimers(const QVariantList &slidesIn, const 
         SettingsService::instance().setValue(QStringLiteral("shows.timedShow"), QString());
         emit autoAdvanceChanged();
     }
-    // Re-read the on-air slide's pace from the show and arm it: refreshOnAirSlide ends in applyTimedAdvance,
-    // which is what starts (or stops) the timer.
-    refreshOnAirSlide();
-    qInfo("LiveOutputService: next timers adopted for show '%s' while on air: advancing=%d pace=%.0f ms",
-          qUtf8Printable(key), autoAdvancing() ? 1 : 0, onAirDurationMs_);
+    // On air, refresh reads the engine's current slide. In preview, apply directly uses the staged
+    // slide's NEXT TIMER; neither path depends on the Go Live button state.
+    if (live_)
+        refreshOnAirSlide();
+    else
+        applyTimedAdvance();
+    qInfo("LiveOutputService: next timers adopted for show '%s' live=%d advancing=%d pace=%.0f ms",
+          qUtf8Printable(key), live_ ? 1 : 0, autoAdvancing() ? 1 : 0,
+          live_ ? onAirDurationMs_ : (stagedSlidesRaw_.isEmpty() ? 0.0
+               : stagedSlidesRaw_.first().toMap().value(QStringLiteral("nextTimer")).toDouble() * 1000.0));
 }
 
 void LiveOutputService::armAutoAdvanceTimer()
