@@ -83,6 +83,15 @@ public:
     // ---- A READING PAGE COMMIT IS AN OFFSET UPDATE, NOT A NEW PICK ----------
     Result<void> UpdateReadingSlide(std::string_view name, const presentation::Slide& slide);
 
+    // ---- A FUNCTIONS VARIABLE MOVED: REPAINT WHAT IS ALREADY ON AIR ---------
+    // A slide's `{variable_<id>}` tokens are resolved when its SCENE is built, and a
+    // built scene is cached — so the frame on air keeps the words it was built with.
+    // The loop takes this flag and rebuilds every compiled scene in place (see
+    // PresentationEngine::RebuildLiveScenes), then composes one frame: the slide on
+    // air shows the edit without being re-picked or advanced. Any thread may call it
+    // (the settings write is on the interface thread) — it only sets a flag.
+    void RequestVariableRefresh() noexcept { variableRefreshPending_.store(true); }
+
     // ---- WHAT IS ON AIR, READ FROM THE INTERFACE THREAD ----------------------
     std::vector<presentation::Slide> OnAirSlidesSnapshot() const;
     bool OnAirSlideSnapshot(presentation::Slide& out) const;
@@ -154,6 +163,8 @@ private:
     bool readingFlowWindowMoved_ = false;
     std::string lastRenderedScene_;
     uint64_t lastStyleRevision_ = 0;
+    // See RequestVariableRefresh: an edit waiting to be rebuilt into the scenes.
+    std::atomic<bool> variableRefreshPending_{false};
     rendering::SlideFilterValues lastFilters_;
     std::string composedSceneForCost_;
     std::mutex costMutex_;

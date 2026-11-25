@@ -127,6 +127,9 @@ QtObject {
     }
 
     function variableFields() {
+        // (revision: a variable's text is edited in place, so this must be a
+        // dependency of whatever binding calls it — the palette's chip hints.)
+        const revision = FunctionsVariables.revision
         const out = []
         for (const v of FunctionsVariables.items) {
             const name = String(v.name ?? "").trim()
@@ -212,6 +215,31 @@ QtObject {
             if (f.token === want)
                 return f
         return null
+    }
+
+    // ---- drawing a variable ------------------------------------------------------
+    // The registry also knows how to DRAW one: `text` with every {variable_<id>}
+    // replaced by that variable's own text, and by NOTHING when it is switched off
+    // (that is what the switch means). The item keeps the token — that is what the
+    // operator edits, what a slide stores and what the engine's fill resolves for
+    // the outputs — this is only what a canvas shows, so both draw the same thing.
+    function variableById(id) {
+        const revision = FunctionsVariables.revision   // (a text edited in place)
+        const want = String(id === undefined || id === null ? "" : id)
+        for (const v of FunctionsVariables.items)
+            if (String(v.id) === want)
+                return v
+        return null
+    }
+
+    function resolveVariables(text) {
+        const source = String(text === undefined || text === null ? "" : text)
+        if (source.indexOf("{variable_") < 0)
+            return source
+        return source.replace(/\{variable_([A-Za-z0-9_]+)\}/g, function (whole, id) {
+            const v = root.variableById(id)
+            return v !== null && v.enabled !== false ? String(v.text ?? "") : ""
+        })
     }
 
     // IS THIS TEXT A PLACEHOLDER — a token standing in for a value — rather than

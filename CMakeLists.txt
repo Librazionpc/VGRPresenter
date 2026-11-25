@@ -215,6 +215,7 @@ set(BPS_CORE_SOURCES
     ${BPS_ROOT}/modules/presentation/PresentationTimeline.cpp
     ${BPS_ROOT}/modules/presentation/PresentationNavigator.cpp
     ${BPS_ROOT}/modules/presentation/BookFill.cpp
+    ${BPS_ROOT}/modules/presentation/VariableText.cpp
     ${BPS_ROOT}/modules/presentation/PresentationValidator.cpp
     ${BPS_ROOT}/modules/presentation/PresentationCompiler.cpp
     ${BPS_ROOT}/modules/presentation/SceneBuilder.cpp
@@ -542,6 +543,7 @@ set(BPS_UNIT_TEST_SOURCES
     ${BPS_ROOT}/tests/unit/tests_notify.cpp
     ${BPS_ROOT}/tests/unit/tests_project.cpp
     ${BPS_ROOT}/tests/unit/tests_styles.cpp
+    ${BPS_ROOT}/tests/unit/tests_variables.cpp
     ${BPS_ROOT}/tests/unit/tests_adaptive.cpp
     ${BPS_ROOT}/tests/unit/tests_rendering.cpp
     ${BPS_ROOT}/tests/unit/tests_display.cpp

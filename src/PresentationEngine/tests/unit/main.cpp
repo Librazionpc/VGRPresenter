@@ -103,6 +103,8 @@ static const Suite kSuites[] = {
     {"styles", "auto-size-vocabulary", TestAutoSizeVocabulary},
     {"styles", "placeholder-binding", TestPlaceholderBinding},
     {"styles", "placeholder-body-not-first-slot", TestPlaceholderBodyNotFirstSlot},
+    {"styles", "variables-draw-on-air", TestVariablesDrawOnAir},
+    {"styles", "variables-repaint-on-edit", TestVariablesRepaintOnEdit},
     {"styles", "font-metrics-fit", TestFontMetricsFitParity},
     {"styles", "line-height-obeys-template", TestLineHeightObeysTheTemplate},
     {"styles", "template-style-scenes", TestTemplateStyleScenes},

@@ -1,5 +1,7 @@
 #include "modules/presentation/BookFill.hpp"
 
+#include "modules/presentation/VariableText.hpp"
+
 // No Json.hpp: the template's text box is no longer measured for a character
 // capacity (its estimate was the second budget that made "40 words" behave as
 // four — see BookFillOptions::wordsPerSlide).
@@ -135,6 +137,18 @@ bool Resolve(const std::string& token, const BookValues& v, std::string& out, bo
              bool* known = nullptr) {
     swallowSpace = false;
     if (known) *known = false;
+    // ---- the operator's own text ------------------------------------------------
+    // {variable_<id>} is a Functions · Variables text variable (see
+    // VariableText.hpp). It is read from the LIVE catalog on every composition, so
+    // editing the variable changes every slide that carries it, and a variable
+    // switched OFF answers EMPTY — that is what the switch is for. Any variable_
+    // token is OURS: an id whose variable was deleted draws nothing rather than
+    // leaving braces standing on air.
+    if (token.rfind("variable_", 0) == 0) {
+        if (known) *known = true;
+        out = VariableText(token.substr(9));
+        return true;
+    }
     if (token.rfind("meta_", 0) == 0) {
         if (known) *known = token == "meta_copyright";   // the one meta_ field there is
         out = token == "meta_copyright" ? v.copyright : std::string();
@@ -378,7 +392,8 @@ bool HasPlaceholders(const std::vector<ContentBlock>& blocks) {
         return b.kind == "text"
             && (b.text.find("{scripture") != std::string::npos
                 || b.text.find("{table_") != std::string::npos
-                || b.text.find("{meta_") != std::string::npos);
+                || b.text.find("{meta_") != std::string::npos
+                || b.text.find("{variable_") != std::string::npos);
     });
 }
 

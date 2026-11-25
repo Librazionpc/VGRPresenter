@@ -19,6 +19,10 @@ Item {
     // [{ id, name, text, enabled }] in the order the page draws them.
     property var items: []
     readonly property int count: root.items.length
+    // Bumped when a row's text changes IN PLACE (see change): the list keeps its
+    // identity so the page's rows survive, and everything that READS a variable
+    // (the metadata palette, the canvas's token resolution) binds this to re-read.
+    property int revision: 0
 
     Component.onCompleted: root.load()
 
@@ -113,10 +117,25 @@ Item {
     function setEnabled(id, on) { root.change(id, "enabled", on === true) }
 
     // One property, one NEW list: QML only re-reads a JS array it is handed anew.
+    //
+    // EXCEPT FOR THE TYPED TEXT. A new list re-creates every row delegate, and the
+    // TextInput being typed into is destroyed with them — the value field lost
+    // focus after ONE letter and had to be clicked again for the next. Words are
+    // therefore written in place (the row's own modelData object is the one the
+    // TextInput shows) and `revision` tells the readers to look again.
     function change(id, key, value) {
         const at = root.indexOf(id)
         if (at < 0)
             return
+        if (key === "text") {
+            const item = root.items[at]
+            if (String(item.text ?? "") === String(value ?? ""))
+                return
+            item.text = String(value ?? "")
+            root.revision++
+            root.touch()
+            return
+        }
         const list = root.items.slice()
         const next = Object.assign({}, list[at])
         next[key] = value

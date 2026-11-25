@@ -1,6 +1,7 @@
 #include "modules/presentation/SceneBuilder.hpp"
 
 #include "modules/presentation/BlockMeta.hpp"
+#include "modules/presentation/BookFill.hpp"
 #include "modules/library/DesignLibrary.hpp"
 #include "modules/presentation/MediaPixels.hpp"
 #include "modules/presentation/ScenePaint.hpp"
@@ -374,6 +375,29 @@ Result<std::string> SceneBuilder::BuildTemplateBusScene(int busNumber,
 }
 
 // ---------------------------------------------------------------------------
+// THE SLIDE'S OWN BLOCKS RESOLVE `{variable_<id>}` TOO. A metadata chip dropped on
+// the canvas is one of the slide's blocks and its token is what that block holds;
+// the template path fills its tokens in BindTemplateBlocks, and this is the same
+// answer for a slide's own text. Only tokens are touched — the block's literal text
+// and its `bind` slot stay the slide's own business here.
+static std::vector<ContentBlock> FillVariableTokens(const std::vector<ContentBlock>& blocks,
+                                                    const Slide& slide) {
+    bool any = false;
+    for (const ContentBlock& block : blocks)
+        if (block.kind == "text" && block.text.find("{variable_") != std::string::npos) {
+            any = true;
+            break;
+        }
+    if (!any)
+        return blocks;
+    std::vector<ContentBlock> out = blocks;
+    const BookValues values = SlideValues(slide);
+    for (ContentBlock& block : out)
+        if (block.kind == "text" && block.text.find("{variable_") != std::string::npos)
+            block.text = FillTokens(block.text, values);
+    return out;
+}
+
 Result<std::string> SceneBuilder::BuildSlideScene(const Presentation& presentation,
                                                   const Slide& slide,
                                                   const OutputStyleSpec& style,
@@ -492,7 +516,8 @@ Result<std::string> SceneBuilder::BuildSlideScene(const Presentation& presentati
             return;
         }
         case SlideComposition::Source::SlideBlocks: {
-            const int n = AddStageBlocks(engine, sceneId, slide.blocks, size, "blk", "text", slide.flowText,
+            const std::vector<ContentBlock> filled = FillVariableTokens(slide.blocks, slide);
+            const int n = AddStageBlocks(engine, sceneId, filled, size, "blk", "text", slide.flowText,
                                          style.readingFontPx, ReadingBreaksFor(slide, style),
                                          rendering::TextLayout::TextHash(slide.flowText), !slide.flowBreaks.empty(),
                                          style.readingStyleKey);

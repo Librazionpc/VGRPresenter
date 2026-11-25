@@ -6,8 +6,10 @@
 #include "modules/settings/AppSettings.hpp"
 #include "modules/settings/DataProtection.hpp"
 #include "modules/settings/SmartConfig.hpp"
+#include "modules/presentation/LiveOutputController.hpp"
 #include "modules/presentation/PresentationEngine.hpp"
 #include "modules/presentation/PresentationTypes.hpp"
+#include "modules/presentation/VariableText.hpp"
 #include "platform/PlatformAccessor.hpp"
 #include "services/DesignLibraryService.h"
 #include "services/EngineBridge.h"
@@ -37,6 +39,51 @@ namespace {
 constexpr const char *kAppVersion = "0.1.4";
 
 QString qstr(const std::string &s) { return QString::fromStdString(s); }
+
+// The Functions pane's text variables, published to the engine's fill: a slide's
+// {variable_<id>} token resolves from THIS list (see VariableText.hpp), so the
+// outputs draw the same text the metadata card offered a chip for. Same stored
+// array (session.functionsVariables) the pane and the card read — one list.
+void publishVariables(const bs::AppSettings &settings)
+{
+    std::vector<bps::presentation::VariableEntry> entries;
+    const std::string raw = settings.GetString("session.functionsVariables");
+    if (auto parsed = bps::json::Parse(raw); parsed.ok() && parsed.value().asArray()) {
+        for (const bps::json::Value &v : *parsed.value().asArray()) {
+            bps::presentation::VariableEntry entry;
+            if (const bps::json::Value *id = v.Find("id"))
+                entry.id = std::string(id->asString());
+            if (const bps::json::Value *text = v.Find("text"))
+                entry.text = std::string(text->asString());
+            // A variable without the flag is ON, the page's own default (`enabled ?? true`).
+            if (const bps::json::Value *enabled = v.Find("enabled"))
+                entry.enabled = enabled->asBool();
+            entries.push_back(std::move(entry));
+        }
+    }
+    // Did the list really move? The load path publishes the list it just read, and
+    // that must not cost the outputs a repaint.
+    std::string signature;
+    for (const bps::presentation::VariableEntry &entry : entries) {
+        signature += entry.id;
+        signature += entry.enabled ? '\x01' : '\x02';
+        signature += entry.text;
+        signature += '\x1e';
+    }
+    static std::string published;
+    const bool moved = signature != published;
+    published = std::move(signature);
+
+    bps::presentation::SetVariables(std::move(entries));
+
+    // A slide draws its variables when its scene is built, so the slide already on
+    // air still shows the old words. Ask the live loop to compose one frame more —
+    // that is the difference between "on the next slide" and "now". It is a
+    // counter bump: nothing blocks the interface thread, and it is a no-op when
+    // nothing is live.
+    if (moved)
+        bps::live::LiveOutputController::Instance().RequestVariableRefresh();
+}
 
 QVariant toVariant(const bps::json::Value &v)
 {
@@ -191,6 +238,10 @@ void SettingsService::load()
     if (auto loaded = settings_->Load(); !loaded.ok())
         report(tr("Your settings could not be read (%1). The defaults are in use.").arg(qstr(loaded.error().message)), QStringLiteral("warning"));
 
+    // The slides' {variable_<id>} tokens must draw from the stored list from the
+    // first composition, before any Functions screen has been opened.
+    publishVariables(*settings_);
+
     // Whatever the user chose last time takes effect now, and every later change does the same.
     (void)bs::ApplyToEngine(*settings_, bps::adaptive::AdaptiveRuntime::Instance());
     {
@@ -202,6 +253,8 @@ void SettingsService::load()
     }
     settings_->Subscribe([this](const std::string &key) {
         refreshValues();
+        if (key == "session.functionsVariables" && settings_)
+            publishVariables(*settings_);
         if (key == "startup.launchAtLogin")
             applyLaunchAtLogin();
         else if (key == "appearance.language")

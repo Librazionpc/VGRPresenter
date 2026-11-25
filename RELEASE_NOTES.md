@@ -10,6 +10,8 @@
 
 ## Improvements
 
+- **Timed shows can play from the selected preview slide.** Picking a timed slide in Show Center starts its NEXT TIMER in the monitor preview without requiring Go Live, and playback continues from the picked slide when it is taken live.
+- **Functions variables are easier to reach.** The New variable button floats over the list like New show and New overlay, while the list can scroll underneath it.
 - **Searching The Table is fast now.** The sermon library no longer re-creates a lowercase copy of every
   sermon (~100 MB) on each keystroke: the copy is prepared once, while the library loads, and every search
   reads it. On a 1,218-sermon library a two-letter search that took about 6.5 s answers in roughly 0.4 s.
@@ -26,6 +28,7 @@
 
 ## Fixes
 
+- **A single click in the Shows list stays in the centre preview.** It opens the show in Show Center without staging its first slide to the monitor preview or sending it on air.
 - **One press of ‹ › in Scroll mode is one line.** A press that arrives while the passage's line table is still being
   measured (a fresh pick, or the text window being re-cut near the end of a passage) was answered "owed" and held, but
   only a finished glide used to play those held presses back — and a press that does not move never starts one, so the

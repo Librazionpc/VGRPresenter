@@ -751,6 +751,15 @@ Result<void> LiveOutputController::RenderOnce() {
     std::lock_guard<std::mutex> lock(control_);
     if (!pres_ || !running_.load()) return Ok();
 
+    // A Functions variable moved (see RequestVariableRefresh): every scene's text was
+    // filled when it was BUILT, so rebuild them here — same slides, same index — and
+    // compose once. Clearing lastRenderedScene_ is what makes the gate below treat
+    // the result as a new picture instead of re-presenting the old frame.
+    if (variableRefreshPending_.exchange(false)) {
+        if (pres_->RebuildLiveScenes(render).ok())
+            lastRenderedScene_.clear();
+    }
+
     // Advance playback (cues, auto-advance) by the real frame time.
     (void)pres_->Runtime().Tick(kFrameSeconds);
 

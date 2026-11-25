@@ -5,6 +5,7 @@
 #include "modules/presentation/SlideBinding.hpp"
 #include "modules/presentation/TextFormat.hpp"
 #include "modules/presentation/TemplateTextMetrics.hpp"
+#include "modules/presentation/VariableText.hpp"
 
 #include "core/logging/Logger.hpp"
 #include "core/config/Json.hpp"
@@ -43,6 +44,31 @@
 
 namespace bps::presentation {
 // ---------------------------------------------------------------------------
+namespace {
+// Does anything this scene draws ask for a Functions variable? Only then is the
+// variable catalog part of the scene's identity (see StyledSceneIdFor).
+bool MentionsVariable(const std::string& text) {
+    return text.find("{variable_") != std::string::npos;
+}
+bool CarriesVariables(const Slide& slide) {
+    if (MentionsVariable(slide.title) || MentionsVariable(slide.text))
+        return true;
+    for (const ContentBlock& block : slide.blocks)
+        if (MentionsVariable(block.text))
+            return true;
+    return false;
+}
+bool CarriesVariables(const OutputStyleSpec& style) {
+    for (const ContentBlock& block : style.templateBlocks)
+        if (MentionsVariable(block.text))
+            return true;
+    for (const std::vector<ContentBlock>& family : style.familyTemplateBlocks)
+        for (const ContentBlock& block : family)
+            if (MentionsVariable(block.text))
+                return true;
+    return false;
+}
+} // namespace
 
 SceneBuilder::BlockLayerPlan SceneBuilder::PlanBlockLayers(const std::vector<ContentBlock>& blocks) {
     constexpr double kBlockStageW = bps::library::kStageWidth, kBlockStageH = bps::library::kStageHeight;
@@ -152,6 +178,12 @@ std::string SceneBuilder::StyledSceneIdFor(const Presentation& p, const Slide& s
             token += "none";
         id += token;
     }
+    // A BUILT scene's text is fixed — `{variable_<id>}` is resolved while it is
+    // built — so the variable catalog is part of this scene's identity. Without
+    // this the cache handed back the scene with the old words for ever, and the
+    // slide on air never repainted after an edit.
+    if (CarriesVariables(s) || CarriesVariables(style))
+        id += std::format("@var:{}", VariableRevision());
     return id;
 }
 } // namespace bps::presentation

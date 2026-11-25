@@ -375,6 +375,19 @@ Result<void> PresentationEngine::SwapLiveContent(const Presentation& content) {
     return runtime_.RebuildScenes(*builder_, rendering::RenderEngine::Instance(), style);
 }
 
+Result<void> PresentationEngine::RebuildLiveScenes(rendering::RenderEngine& engine) {
+    if (!builder_)
+        return Ok();
+    // The style is read under the lock; the rebuild runs OUTSIDE it (it paints text,
+    // and the engine's mutex must not be held across that).
+    OutputStyleSpec style;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        style = activeStyle_;
+    }
+    return runtime_.RebuildScenes(*builder_, engine, style);
+}
+
 // ---------------------------------------------------------------------------
 // Output style (Settings · Styles applied to the on-air output)
 // ---------------------------------------------------------------------------

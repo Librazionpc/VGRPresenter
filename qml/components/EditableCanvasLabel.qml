@@ -55,7 +55,10 @@ Item {
         anchors.fill: parent
         verticalAlignment: Text.AlignVCenter
         visible: !root.editing
-        text: TextFormatService.applyList(root.text, root.listStyle)
+        // A {variable_<id>} token DRAWS the variable's own text (Functions ·
+        // Variables) and draws nothing while it is switched off; the TYPED text
+        // stays the token, which is what is edited, saved and filled on air.
+        text: TextFormatService.applyList(MetadataFields.resolveVariables(root.text), root.listStyle)
     }
 
     TextEdit {

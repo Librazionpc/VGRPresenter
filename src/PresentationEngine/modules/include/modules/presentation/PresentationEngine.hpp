@@ -65,6 +65,12 @@ public:
 
     Result<void> PresentLive(const Presentation& content);
     Result<void> SwapLiveContent(const Presentation& content);
+    // Rebuild every compiled slide's scene IN PLACE: same content, same style, same
+    // current index. What changes is what the scenes resolve — a Functions variable's
+    // text is filled while a scene is built, so a scene built before an edit draws
+    // the old words until it is built again. The engine is passed in so the caller's
+    // thread (the live loop) never fetches the singleton under a lock.
+    Result<void> RebuildLiveScenes(rendering::RenderEngine& engine);
 
     Result<void> SetActiveOutputStyle(const OutputStyleSpec& style);
     OutputStyleSpec ActiveOutputStyle() const;

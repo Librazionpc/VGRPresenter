@@ -83,6 +83,8 @@ void TestBlockCornerRadius();
 void TestAutoSizeVocabulary();
 void TestPlaceholderBinding();
 void TestPlaceholderBodyNotFirstSlot();
+void TestVariablesDrawOnAir();
+void TestVariablesRepaintOnEdit();
 void TestFontMetricsFitParity();
 void TestLineHeightObeysTheTemplate();
 void TestTemplateStyleScenes();
