@@ -20,8 +20,8 @@ Rectangle {
 
     // ---- Search, tied to the active tab ------------------------------------------------
     property var searches: ({})
-    // The Functions pane drives flows (no search over them yet); the coming-
-    // soon tabs have nothing at all to search.
+    // The Functions pane has no search of its own yet; the coming-soon tabs
+    // have nothing at all to search.
     readonly property bool canSearch: currentPane !== "soon" && currentPane !== "functions"
     function setSearchFor(pane, text) {
         if (pane === "")

@@ -349,7 +349,7 @@ Item {
                                     font.pixelSize: Theme.textSm
                                 }
                             }
-                            SettingsToggle {
+                            ToggleSwitch {
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
                                 checked: root.values["appearance.lockInMode"] === true
@@ -454,7 +454,7 @@ Item {
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.textSm
                                     }
-                                    SettingsToggle {
+                                    ToggleSwitch {
                                         anchors.right: parent.right
                                         anchors.verticalCenter: parent.verticalCenter
                                         checked: root.values[startRow.modelData] === true
@@ -707,7 +707,7 @@ Item {
                         }
                     }
 
-                    SettingsToggle {
+                    ToggleSwitch {
                         visible: prefRow.key !== ""
                         objectName: prefRow.key !== "" ? "selfTestToggle_" + prefRow.key : ""
                         anchors.right: parent.right

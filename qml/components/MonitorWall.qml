@@ -616,13 +616,35 @@ Item {
                     icon: "play"
                     enabled2: true
                     onPicked: {
-                        if (!LiveOutputService.live) { LiveOutputService.goLive(); return }
+                        if (!LiveOutputService.live) {
+                            const staged = LiveOutputService.stagedSlideRaw
+                            if (staged && Number(staged.nextTimer || 0) > 0) {
+                                if (!LiveOutputService.autoAdvancing)
+                                    LiveOutputService.toggleAutoAdvance()
+                                return
+                            }
+                            LiveOutputService.goLive()
+                            return
+                        }
+                        // A picked timed slide is already the playback head. Keep Play there and
+                        // start its timer; jumpTo(0) would discard the operator's selection.
+                        if (Number(LiveOutputService.timerDurationSeconds || 0) > 0) {
+                            if (!LiveOutputService.autoAdvancing)
+                                LiveOutputService.toggleAutoAdvance()
+                            return
+                        }
                         LiveOutputService.jumpTo(0)
                     }
                     tipTitle: qsTr("Play")
-                    tipDetail: LiveOutputService.live
-                               ? qsTr("Restart the on-air set from its first slide")
-                               : qsTr("Go live with whatever is staged")
+                    tipDetail: {
+                        if (Number(LiveOutputService.timerDurationSeconds || 0) > 0)
+                            return qsTr("Play from the selected slide using its NEXT TIMER")
+                        if (LiveOutputService.live)
+                            return qsTr("Restart the on-air set from its first slide")
+                        return Number(LiveOutputService.stagedSlideRaw.nextTimer || 0) > 0
+                            ? qsTr("Play the staged show from this slide in preview")
+                            : qsTr("Go live with whatever is staged")
+                    }
                 }
                 ToolButton {
                     width: parent.btnW; height: root.actionButtonHeight
@@ -754,15 +776,13 @@ Item {
                     // Lit for a show that CARRIES a timer, live or not — the centre page reports its own
                     // total, so the button answers the show on screen before GO LIVE as well.
                     lit: LiveOutputService.autoAdvancing || LiveOutputService.showTimerTotalSeconds > 0
-                    enabled2: root.live
+                    enabled2: root.live || Object.keys(LiveOutputService.stagedSlideRaw).length > 0
                     objectName: "selfTestWallAutoAdvance"
                     onPicked: LiveOutputService.toggleAutoAdvance()
                     tipTitle: qsTr("Auto-advance this show")
-                    tipDetail: !root.live
-                               ? qsTr("Go live first — then this show can advance by itself")
-                               : (LiveOutputService.autoAdvancing
+                    tipDetail: LiveOutputService.autoAdvancing
                                   ? qsTr("This show advances by itself on each slide's NEXT TIMER — press to stop")
-                                  : qsTr("Let this show advance by itself, on the NEXT TIMER each slide carries"))
+                                  : qsTr("Play this show from the selected slide, using each slide's NEXT TIMER")
                 }
             }
 

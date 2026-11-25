@@ -496,6 +496,7 @@ void LiveOutputService::stageSlidesWithPreview(const QString &name, const QVaria
                  : (!styledPreview.isEmpty() ? styledPreview
                                              : previewWithActiveStyle(pick.first().toMap()));
     BumpStaged();
+    armAutoAdvanceTimer();  // a staged selection is also a valid playback head
     announceReadingPage();
 }
 

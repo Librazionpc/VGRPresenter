@@ -1113,6 +1113,8 @@ QString LiveOutputService::autoAdvanceShowKey() const
     // where lines are what the timer advances.
     if (scrollMode_ && !lineSetName_.isEmpty() && !readingFlowText_.isEmpty())
         return lineSetName_;
+    if (!live_ && !stagedName_.isEmpty())
+        return stagedName_;
     ShowService &shows = ShowService::instance();
     if (shows.hasShow())
         return shows.showName();
@@ -1127,7 +1129,8 @@ bool LiveOutputService::autoAdvancing() const
 {
     // The recorded set, while it is the one on air — not "a timer happens to be ticking", so the button
     // keeps its lit state between slides instead of flickering.
-    return !autoAdvanceShow_.isEmpty() && live_ && autoAdvanceShowKey() == autoAdvanceShow_;
+    return !autoAdvanceShow_.isEmpty() && autoAdvanceShowKey() == autoAdvanceShow_
+            && (live_ || !stagedSlidesRaw_.isEmpty());
 }
 
 void LiveOutputService::toggleAutoAdvance()
@@ -1143,6 +1146,11 @@ void LiveOutputService::toggleAutoAdvance()
     }
     // REMEMBERED WITH THE SHOW IT WAS TURNED ON FOR. That is the whole point of the record: the next show
     // must not slide by itself just because this one did.
+    if (!live_ && stagedSlidesRaw_.isEmpty()) {
+        EventBus::instance().notify(QStringLiteral("Pick a slide before starting auto-advance."),
+                                    QStringLiteral("info"), QStringLiteral("Wall"));
+        return;
+    }
     autoAdvanceShow_ = autoAdvanceShowKey();
     lastAutoLine_ = -1.0;   // a fresh session: its first step has no settled predecessor
     autoAdvanceLoaded_ = true;
@@ -1287,12 +1295,16 @@ void LiveOutputService::armAutoAdvanceTimer()
     autoAdvanceTimer_->stop();
     // Not the recorded set on air, or a slide with no NEXT TIMER: it waits for a hand, and arming nothing
     // is what says so (a show with no times on its slides must never slide by itself).
-    if (!autoAdvancing() || onAirDurationMs_ <= 0.0) {
+    const double durationMs = live_ ? onAirDurationMs_
+            : (stagedSlidesRaw_.isEmpty() ? 0.0
+               : qMax(0.0, stagedSlidesRaw_.first().toMap()
+                         .value(QStringLiteral("nextTimer")).toDouble()) * 1000.0);
+    if (!autoAdvancing() || durationMs <= 0.0) {
         timerProgressTicker_->stop();
         emit timerProgressChanged();
         return;
     }
-    autoAdvanceTimer_->start(qMax(100, int(onAirDurationMs_)));
+    autoAdvanceTimer_->start(qMax(100, int(durationMs)));
     timerProgressTicker_->start();
     emit timerProgressChanged();
 }
@@ -1301,10 +1313,14 @@ void LiveOutputService::armAutoAdvanceTimer()
 // seconds left on it. 0 while no timer is armed, so a show with no times shows an empty bar.
 qreal LiveOutputService::timerProgress() const
 {
-    if (onAirDurationMs_ <= 0.0 || !autoAdvanceTimer_ || !autoAdvanceTimer_->isActive())
+    const double durationMs = live_ ? onAirDurationMs_
+            : (stagedSlidesRaw_.isEmpty() ? 0.0
+               : qMax(0.0, stagedSlidesRaw_.first().toMap()
+                         .value(QStringLiteral("nextTimer")).toDouble()) * 1000.0);
+    if (durationMs <= 0.0 || !autoAdvanceTimer_ || !autoAdvanceTimer_->isActive())
         return 0.0;
     const int remaining = qMax(0, autoAdvanceTimer_->remainingTime());
-    return qBound<qreal>(0.0, 1.0 - qreal(remaining) / onAirDurationMs_, 1.0);
+    return qBound<qreal>(0.0, 1.0 - qreal(remaining) / durationMs, 1.0);
 }
 
 qreal LiveOutputService::timerRemainingSeconds() const
@@ -1339,6 +1355,12 @@ void LiveOutputService::onAutoAdvanceTimeout()
 {
     if (!autoAdvancing())
         return;
+    if (!live_) {
+        // The staged pick is the playback head. ShowCenter takes the next slide and stages it,
+        // which re-arms this timer from that slide's own NEXT TIMER.
+        emit passageStepRequested(1);
+        return;
+    }
     // THE SAME STEP THE NEXT BUTTON AND ITS HOTKEYS TAKE: one line in Scroll (handing off at the passage's
     // end), the next slide or passage in Slide. One stepping path, so Scroll mode comes for free.
     const bool scroll = scrollMode();

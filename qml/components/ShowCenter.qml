@@ -93,7 +93,12 @@ Item {
     // is the answer, and opening the show again (or coming back to it) must not ask again. (It used to
     // remember only the last one, so going A -> B -> A warned about A twice.)
     property var templatePrompted: ({})
-    onItemChanged: { selectedSlide = -1; root.refreshWallStepper() }
+    onItemChanged: {
+        selectedSlide = -1
+        lastTakenSlide = -1
+        lastTakenAt = 0
+        root.refreshWallStepper()
+    }
     onShowChanged: {
         // A (new or reloaded) show fills in batches; an edit only clamps — see builtSlides.
         root.renderSlideCache = ({})

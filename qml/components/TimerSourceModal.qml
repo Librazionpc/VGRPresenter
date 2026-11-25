@@ -286,7 +286,7 @@ Item {
 
                     Text {
                         anchors.left: parent.left
-                        anchors.right: toggleTrack.left
+                        anchors.right: toggleSwitch.left
                         anchors.rightMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
                         text: modelData.label
@@ -295,36 +295,18 @@ Item {
                         font.pixelSize: 14
                     }
 
-                    Rectangle {
-                        id: toggleTrack
+                    ToggleSwitch {
+                        id: toggleSwitch
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        readonly property bool on: modelData.key === "autoStart" ? root.autoStart : root.showOnStage
                         width: 44
                         height: 24
-                        radius: 12
-                        color: toggleTrack.on ? Theme.accent : Theme.borderSubtle
-                        Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                        Rectangle {
-                            x: toggleTrack.on ? parent.width - width - 2 : 2
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 20
-                            height: 20
-                            radius: 10
-                            color: Theme.controlInk
-                            Behavior on x { NumberAnimation { duration: 100 } }
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (modelData.key === "autoStart")
-                                    root.autoStart = !root.autoStart
-                                else
-                                    root.showOnStage = !root.showOnStage
-                            }
+                        checked: modelData.key === "autoStart" ? root.autoStart : root.showOnStage
+                        onToggled: {
+                            if (modelData.key === "autoStart")
+                                root.autoStart = !root.autoStart
+                            else
+                                root.showOnStage = !root.showOnStage
                         }
                     }
                 }

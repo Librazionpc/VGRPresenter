@@ -886,13 +886,12 @@ Rectangle {
                                 .arg(media_tab_bar.tabs[media_tab_bar.currentTab].label),
                             "info", media_tab_bar.tabs[media_tab_bar.currentTab].label, "library.soon.new")
                     }
-                    // Functions — the service-flow automation pane (the engine's
-                    // Flow model: load/run/pause/skip/stop whole services).
+                    // Functions — the section rail (Actions · Timers · Variables · Scenes · Interactions); Variables
+                    // is the page built so far: name / value / on-off rows and New variable.
                     FunctionsPane {
                         objectName: "selfTestFunctionsPane"
                         visible: media_tab_bar.currentPane === "functions"
                         width: parent.width - shows_template_sidebar.width; height: parent.height
-                        onRunActionRequested: (actionId) => vGRPresenter_Main_Screen.actionRunRequested(actionId)
                     }
 
                     // ---- Categories sidebar (Shows tab) ---- the sample's
@@ -1931,7 +1930,7 @@ Rectangle {
                                     color: Theme.textPrimary   // Theme.textPrimary
                                     font.family: Theme.fontFamily; font.pixelSize: 14
                                 }
-                                SettingsToggle {
+                                ToggleSwitch {
                                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                                     checked: SettingsService.values[opt.settingKey] === true
                                     onToggled: SettingsService.setValue(opt.settingKey, !(SettingsService.values[opt.settingKey] === true))

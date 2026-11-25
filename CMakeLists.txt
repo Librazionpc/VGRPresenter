@@ -703,6 +703,8 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/ScreenHelp
 # lands. The engine's half is in DesignLibrary.hpp (kStageWidth/kStageHeight).
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/StageGrid.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/MetadataFields.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
+# The Functions pane's variables — one list, one owner of every edit (see FunctionsVariables.qml).
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/FunctionsVariables.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 # The app's keyboard map + the Esc/Enter scope stack (qml/shortcuts/Shortcut.qml
 # is the component that reads it): a hotkey is added here, and a surface names
 # its action instead of spelling a chord.

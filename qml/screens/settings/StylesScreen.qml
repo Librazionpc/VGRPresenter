@@ -923,7 +923,7 @@ Item {
                     font.pixelSize: Theme.textSm
                 }
 
-                SettingsToggle {
+                ToggleSwitch {
                     id: clearOnTextToggle
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter

@@ -4150,7 +4150,7 @@ Item {
                                 color: Theme.textPrimary
                                 font.family: Theme.fontFamily; font.pixelSize: Theme.textSm
                             }
-                            SettingsToggle {
+                            ToggleSwitch {
                                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                                 checked: root.options[opt.settingKey] === true
                                 onToggled: SettingsService.setValue(opt.settingKey, !(root.options[opt.settingKey] === true))

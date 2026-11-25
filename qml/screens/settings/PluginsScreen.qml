@@ -184,7 +184,7 @@ Item {
                                     }
                                 }
 
-                                SettingsToggle {
+                                ToggleSwitch {
                                     objectName: pluginRow.isNdi ? "selfTestNdiToggle" : ""
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter

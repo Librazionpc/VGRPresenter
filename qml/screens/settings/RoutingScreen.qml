@@ -3090,7 +3090,7 @@ Item {
                 font.pixelSize: Theme.textSm
             }
 
-            SettingsToggle {
+            ToggleSwitch {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 checked: root.outStayOnTop

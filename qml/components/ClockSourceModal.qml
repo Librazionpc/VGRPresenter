@@ -389,36 +389,18 @@ Item {
                         font.pixelSize: 14
                     }
 
-                    Rectangle {
-                        id: toggleTrack
+                    ToggleSwitch {
+                        id: toggleSwitch
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        readonly property bool on: modelData.key === "seconds" ? root.showSeconds : root.showDate
                         width: 44
                         height: 24
-                        radius: 12
-                        color: toggleTrack.on ? Theme.accent : Theme.borderSubtle
-                        Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                        Rectangle {
-                            x: toggleTrack.on ? parent.width - width - 2 : 2
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 20
-                            height: 20
-                            radius: 10
-                            color: "#ffffff"
-                            Behavior on x { NumberAnimation { duration: 100 } }
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (modelData.key === "seconds")
-                                    root.showSeconds = !root.showSeconds
-                                else
-                                    root.showDate = !root.showDate
-                            }
+                        checked: modelData.key === "seconds" ? root.showSeconds : root.showDate
+                        onToggled: {
+                            if (modelData.key === "seconds")
+                                root.showSeconds = !root.showSeconds
+                            else
+                                root.showDate = !root.showDate
                         }
                     }
                 }
