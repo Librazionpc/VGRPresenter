@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Shapes
 import VGRPresenterUI
+import "../../components/HistoryWindow.js" as HistoryWindow
 
 Rectangle {
     id: root
@@ -320,6 +321,72 @@ Rectangle {
             font.weight: Font.DemiBold
             font.letterSpacing: 0.2
             textFormat: Text.PlainText
+        }
+    }
+
+    // ---- HISTORY'S SERVICE TIME, ONE PRESS AWAY ------------------------------------------------------
+    // The same quick buttons as the History header, reachable from any screen. They move The Table's
+    // History window ("session.tableHistoryAuto"): The Table's pane takes it at once, and Scripture
+    // follows it unless its own tab was given its own time. Auto, its variable and Add/Replace are kept.
+    readonly property string historyKey: "session.tableHistoryAuto"
+    readonly property string historyRaw: SettingsService.ready ? String(SettingsService.values[root.historyKey] ?? "") : ""
+    // BOTH tabs take the press: The Table's window, and Scripture's with its own-time override cleared, so
+    // both count from the same minute until one of them is changed by hand in its own tab.
+    function setHistoryWindow(kind) {
+        if (!SettingsService.ready)
+            return
+        const d = new Date()
+        const nowMin = d.getHours() * 60 + d.getMinutes()
+        for (const key of [root.historyKey, "session.scriptureHistoryAuto"])
+            SettingsService.setValue(key, HistoryWindow.withQuickWindow(String(SettingsService.values[key] ?? ""), kind, nowMin))
+    }
+
+    // ONE button in the title strip, just left of the status light: "Service started now". Its tip names
+    // the window History is counting, so the strip carries no extra caption.
+    Rectangle {
+        id: historyQuick
+        objectName: "selfTestHistoryQuick"
+        anchors.right: feedPill.visible ? feedPill.left : status.left
+        anchors.rightMargin: 14
+        y: status.y + 7 - height / 2
+        height: 22
+        width: quickRow.implicitWidth + 18
+        radius: 11
+        color: "transparent"
+        border.width: 1
+        border.color: quickHover.hovered ? Theme.textMuted : Theme.borderSubtle
+        Behavior on border.color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
+        HoverGlow { anchors.fill: parent; radius: parent.radius; hovered: quickHover.hovered; glowColor: Theme.hoverBg }
+
+        Row {
+            id: quickRow
+            anchors.centerIn: parent
+            spacing: 6
+            IconGlyph {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 10; height: 10
+                name: "clock"
+                color: quickHover.hovered ? Theme.textPrimary : Theme.textSecondary
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Service started now")
+                color: quickHover.hovered ? Theme.textPrimary : Theme.textSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.textXs
+                textFormat: Text.PlainText
+            }
+        }
+        PositionHoverArea {
+            id: quickHover
+            anchors.fill: parent
+            onClicked: root.setHistoryWindow("now")
+        }
+        HoverDetail {
+            anchors.fill: parent
+            title: qsTr("Service started now")
+            detail: qsTr("History counts from this minute on (now %1). Scripture follows it unless its tab has its own time.")
+                    .arg(HistoryWindow.windowText(root.historyRaw))
         }
     }
 }

@@ -150,7 +150,9 @@ inline QVariantList folded(const QVariantList &runs, int first = 0, int last = 0
                 continue;
             }
         }
-        out.append(QVariantList{run.first, run.second});
+        // A run goes in as ONE element. (QList::append(QList) would splice its two numbers in flat, and
+        // every run read back would then be a bare number — "read" saved as {} and History listing nothing.)
+        out.append(QVariant(QVariantList{run.first, run.second}));
     }
     return out;
 }

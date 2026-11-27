@@ -27,18 +27,12 @@ Item {
     property string selectedPath: ""
     property var menuItem: null   // the show the right-click menu was opened on
 
+    // A new dynamic show opens on the Edit canvas WITHOUT a file: an empty show is not written. It is filed in
+    // "Dynamic shows" the first time it has something on it (autosave, or before another show replaces it —
+    // ShowSession.newShow / saveQuietly).
+    signal newShowRequested(string name, string category)
     function createShow() {
-        if (ShowService.libraryCategories.indexOf(root.category) < 0)
-            ShowService.createLibraryCategory(root.category)
-        const name = qsTr("New dynamic show")
-        const path = ShowService.newLibraryShowPath(root.category, name)
-        if (path === "")
-            return
-        ShowService.newShowDocument(name)
-        if (ShowService.saveCurrentShow(path, true) < 0)
-            return
-        root.selectedPath = path
-        root.editRequested(path)
+        root.newShowRequested(qsTr("Untitled dynamic show"), root.category)
     }
 
     // ---- the grid -----------------------------------------------------------------------
@@ -63,7 +57,10 @@ Item {
                     id: card
                     required property var modelData
                     readonly property string path: String(modelData.path)
-                    readonly property bool selected: root.selectedPath === card.path
+                    readonly property bool selected: root.selectedPath === card.path || card.picked
+                    // The multi-selection reads this card's key (MarqueeSelect walks the Flow for it).
+                    readonly property string selectionKey: card.path
+                    readonly property bool picked: { void showPicks.map; return showPicks.isSelected(card.path) }
                     // The show's first slide, as authored (a dynamic show is never templated).
                     readonly property var peeked: {
                         ShowService.peekRevision
@@ -84,8 +81,8 @@ Item {
                     Rectangle {
                         anchors.fill: parent
                         radius: 8
-                        color: Theme.surface
-                        border.width: card.selected ? 1.4 : 1
+                        color: card.picked ? Qt.alpha(Theme.accent, 0.14) : Theme.surface
+                        border.width: card.picked ? 2 : card.selected ? 1.4 : 1
                         border.color: card.selected ? Theme.accent : Theme.border
                         Behavior on border.color { ColorAnimation { duration: Theme.hoverFade } }
                     }
@@ -142,7 +139,11 @@ Item {
                         anchors.fill: parent
                         checkAncestors: false
                         showCursor: true
-                        onClicked: {
+                        onClicked: (mouse) => {
+                            // Ctrl / Shift: a multi-select click, nothing else.
+                            if (showPicks.clickWith(card.path, mouse ? mouse.modifiers : 0,
+                                                    root.items.map((s) => String(s.path))))
+                                return
                             root.selectedPath = card.path
                             root.showRequested(card.path, String(card.modelData.name ?? ""), root.category)
                         }
@@ -162,6 +163,56 @@ Item {
                 }
             }
         }
+        MarqueeSelect {
+            flickable: flick
+            selection: showPicks
+            container: grid
+        }
+    }
+
+    // ---- MULTI-SELECTION (box drag on blank space, Ctrl+click, Shift+click) --------------------------
+    SelectionModel { id: showPicks; name: qsTr("Selected dynamic shows") }
+    onItemsChanged: showPicks.keepOnly(root.items.map((s) => String(s.path)))
+    function pickedShows() { return root.items.filter((s) => showPicks.isSelected(String(s.path))) }
+    SelectionBar {
+        selection: showPicks
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 16
+        actions: [
+            { id: "duplicate", label: qsTr("Duplicate") },
+            { id: "delete", label: qsTr("Delete"), danger: true }
+        ]
+        onTriggered: (id) => {
+            const picked = root.pickedShows()
+            if (id === "duplicate") {
+                for (const s of picked)
+                    ShowService.duplicateShow(String(s.path))
+                ShowService.refreshLibrary()
+                showPicks.clear()
+            } else if (id === "delete") {
+                bulkDeleteConfirm.paths = picked.map((s) => String(s.path))
+                bulkDeleteConfirm.open()
+            }
+        }
+    }
+    ConfirmDialog {
+        id: bulkDeleteConfirm
+        property var paths: []
+        title: qsTr("Delete %n dynamic show(s)?", "", bulkDeleteConfirm.paths.length)
+        message: qsTr("They move to the library's deleted folder, where they can be recovered.")
+        confirmLabel: qsTr("Delete")
+        onConfirmed: {
+            for (const p of bulkDeleteConfirm.paths)
+                ShowService.deleteShow(p)
+            if (bulkDeleteConfirm.paths.indexOf(root.selectedPath) >= 0)
+                root.selectedPath = ""
+            ShowService.refreshLibrary()
+            showPicks.clear()
+            bulkDeleteConfirm.paths = []
+            bulkDeleteConfirm.close()
+        }
+        onDismissed: bulkDeleteConfirm.close()
     }
 
     // ---- empty state + the New button ---------------------------------------------------

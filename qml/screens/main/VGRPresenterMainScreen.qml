@@ -71,6 +71,8 @@ Rectangle {
                                    : (width - projectsColumnWidth - outputsColumnWidth) * 0.36))
 
     signal newShowRequested()
+    // An empty show named `name`, filed in `category` once it has something on it (New dynamic show).
+    signal emptyShowRequested(string name, string category)
     // A shows-table row was clicked — `path` is the .vgr to open (Main.qml
     // routes it into the engine with the unsaved-changes guard).
     signal openShowRequested(string path)
@@ -772,6 +774,9 @@ Rectangle {
                         filter: media_tab_bar.searches.scripture !== undefined ? media_tab_bar.searches.scripture : ""
                         onTemplateEditRequested: (id) => vGRPresenter_Main_Screen.designEditRequested("template", id)
                         onConvertToShowRequested: (name, slides) => vGRPresenter_Main_Screen.scriptureShowRequested(name, slides)
+                        // A show built from History's read paragraphs is already a library file: open it on
+                        // the Edit canvas by path (so the unsaved-changes guard still gets its say).
+                        onDynamicShowBuilt: (path) => vGRPresenter_Main_Screen.openShowRequested(path)
                         // Live reference autocomplete: the pane builds the rows (its suggest()),
                         // the tab bar feeds them to the search box and routes picks back here.
                         onSuggestionChosen: (ref) => scripturePane.applySuggestion(ref)
@@ -824,6 +829,9 @@ Rectangle {
                         // The same show-building path Scripture uses (Main.qml's
                         // handler is generic: name + slides -> a new show).
                         onConvertToShowRequested: (name, slides) => vGRPresenter_Main_Screen.scriptureShowRequested(name, slides)
+                        // A show built from History's read paragraphs is already a library file: open it on the
+                        // Edit canvas by path (so the unsaved-changes guard still gets its say).
+                        onDynamicShowBuilt: (path) => vGRPresenter_Main_Screen.openShowRequested(path)
                         // The template card's edit pencil opens it in the Edit screen.
                         onTemplateEditRequested: (id) => vGRPresenter_Main_Screen.designEditRequested("template", id)
                     }
@@ -892,10 +900,15 @@ Rectangle {
                         onShowRequested: (path, name, category) =>
                             vGRPresenter_Main_Screen.showShowOnCenterPage(path, name, category)
                         onEditRequested: (path) => vGRPresenter_Main_Screen.openShowRequested(path)
+                        onNewShowRequested: (name, category) => vGRPresenter_Main_Screen.emptyShowRequested(name, category)
                     }
 
                     // ---- Categories sidebar (Shows tab) ---- the sample's
-                    property int currentCategory: 0   // 0 = All, -1 = Unlabeled, 1..n = category
+                    property int currentCategory: 0   // 0 = All, -1 = Unlabeled, -2 = Converted history, 1..n = category
+                    // CONVERTED HISTORY: where History's "Make show" puts the slide shows it builds. A fixed row
+                    // under Unlabeled, not one of the CATEGORIES: it cannot be renamed or deleted — only the
+                    // shows in it can. (Untranslated: it is the library folder's name, see ReferencePane.)
+                    readonly property string convertedCategory: "Converted history"
                     property bool placeRestored: false
                     function saveShowsPlace() {
                         if (!SettingsService.ready || table_scroll.count === 0)
@@ -923,7 +936,7 @@ Rectangle {
                         if (state && typeof state === "object") {
                             const cat = Number(state.category)
                             if (!isNaN(cat) && cat !== media_table.currentCategory
-                                    && (cat === 0 || cat === -1
+                                    && (cat === 0 || cat === -1 || cat === -2
                                         || (cat >= 1 && cat <= media_table.showCategories.length)))
                                 media_table.currentCategory = cat
                         }
@@ -1046,6 +1059,8 @@ Rectangle {
                         const out = []
                         for (let i = 0; i < cats.length; ++i) {
                             const n = cats[i]
+                            if (n === media_table.convertedCategory)
+                                continue   // its own fixed row under Unlabeled
                             out.push({ name: n, count: ShowService.libraryShowsIn(n).length })
                         }
                         return out
@@ -1094,8 +1109,15 @@ Rectangle {
                             return
                         deletingCategoryName = list[i].name
                         deletingCategoryIndex = i
-                        deleteCategoryConfirm.message = qsTr("Remove ‘%1’? Its %2 show(s) will be kept in Unlabeled.")
-                            .arg(list[i].name).arg(list[i].count)
+                        // Its shows: KEEP them (moved to Unlabeled) or DELETE them with it (to the library's
+                        // recoverable .deleted bin). An empty category just goes.
+                        const count = Number(list[i].count)
+                        deleteCategoryConfirm.message = count > 0
+                            ? qsTr("Delete ‘%1’? It holds %n show(s). Keep them (they move to Unlabeled), or delete them with it (they can be recovered from the library's .deleted bin).", "", count)
+                                  .arg(list[i].name)
+                            : qsTr("Delete ‘%1’? It holds no shows.").arg(list[i].name)
+                        deleteCategoryConfirm.alternateLabel = count > 0 ? qsTr("Keep shows") : ""
+                        deleteCategoryConfirm.confirmLabel = count > 0 ? qsTr("Delete shows") : qsTr("Delete")
                         deleteCategoryConfirm.open()
                     }
 
@@ -1134,6 +1156,16 @@ Rectangle {
                                 selected: media_table.currentCategory === -1
                                 onClicked: media_table.currentCategory = -1
                             }
+                            SidebarRow {
+                                objectName: "selfTestShowsConverted"
+                                width: parent.width
+                                height: 38
+                                icon: "clock"
+                                label: qsTr("Converted history")
+                                count: { media_table.libRev; return String(ShowService.libraryShowsIn(media_table.convertedCategory).length) }
+                                selected: media_table.currentCategory === -2
+                                onClicked: media_table.currentCategory = -2
+                            }
 
                             // ---- Categories section header + add ------
                             Item {
@@ -1152,7 +1184,7 @@ Rectangle {
                             id: catScroll
 
                             x: 8
-                            y: 120
+                            y: 160   // below All, Unlabeled, Converted history and the CATEGORIES header
                             width: parent.width - 16
                             height: Math.max(0, parent.height - y - 48)
 
@@ -1389,14 +1421,19 @@ Rectangle {
                         objectName: "selfTestDeleteShowCategoryConfirm"
                         anchors.fill: parent
                         z: 30000
-                        title: qsTr("Remove category")
-                        confirmLabel: qsTr("Remove")
+                        title: qsTr("Delete category")
+                        confirmLabel: qsTr("Delete")
                         confirmVariant: "danger"
-                        onConfirmed: {
+                        // Confirm = DELETE THE SHOWS with the category (to the recoverable .deleted bin first,
+                        // then the empty folder goes); the alternate answer = KEEP THEM (they move to Unlabeled).
+                        onConfirmed: finish(true)
+                        onAlternate: finish(false)
+                        function finish(deleteShows) {
                             close()
                             const name = media_table.deletingCategoryName
                             const index = media_table.deletingCategoryIndex
-                            if (name !== "" && ShowService.removeLibraryCategory(name)) {
+                            const cleared = name === "" || !deleteShows || ShowService.clearLibraryCategory(name)
+                            if (name !== "" && cleared && ShowService.removeLibraryCategory(name)) {
                                 if (media_table.currentCategory === index + 1)
                                     media_table.currentCategory = 0
                                 else if (media_table.currentCategory > index + 1)
@@ -1433,6 +1470,67 @@ Rectangle {
                         onDismissed: showDeleteConfirm.close()
                     }
 
+                    // ---- MULTI-SELECTION (box drag on blank space, Ctrl+click, Shift+click) ----------------
+                    // Shared pieces: SelectionModel (what is selected), MarqueeSelect (the box, in the list)
+                    // and SelectionBar (the bulk actions). Keys are the shows' file paths.
+                    SelectionModel { id: showSelection; name: qsTr("Selected shows") }
+                    function selectedShows() {
+                        return table_body.shownShows.filter((s) => showSelection.isSelected(String(s.path)))
+                    }
+                    function runShowBulk(id, button) {
+                        const shows = media_table.selectedShows()
+                        if (shows.length === 0)
+                            return
+                        if (id === "move") {
+                            const entry = (name, label) => ({ label: label, payload: name })
+                            bulkMoveMenu.model = [entry("", qsTr("Unlabeled"))]
+                                .concat(showCategories.map((c) => entry(c.name, c.name)))
+                            bulkMoveMenu.openAt(button, 0, button.height + 4, boundsItem())   // (flips up when the room is above)
+                        } else if (id === "duplicate") {
+                            for (const s of shows)
+                                ShowService.duplicateShow(String(s.path))
+                            ShowService.refreshLibrary()
+                            showSelection.clear()
+                        } else if (id === "delete") {
+                            bulkDeleteConfirm.paths = shows.map((s) => String(s.path))
+                            bulkDeleteConfirm.message = qsTr("Delete %n show(s)? They can be recovered from the library's .deleted bin.", "", shows.length)
+                            bulkDeleteConfirm.open()
+                        }
+                    }
+                    DropdownPanel {
+                        id: bulkMoveMenu
+                        visible: false
+                        z: 60
+                        fitContentWidth: true
+                        maxHeight: 320
+                        onItemPicked: (index, payload) => {
+                            bulkMoveMenu.visible = false
+                            const paths = media_table.selectedShows().map((s) => String(s.path))
+                            for (const p of paths)
+                                ShowService.moveShowToCategory(p, payload === undefined ? "" : String(payload))
+                            showSelection.clear()
+                        }
+                    }
+                    MenuCatcher { menu: bulkMoveMenu }
+                    ConfirmDialog {
+                        id: bulkDeleteConfirm
+                        anchors.fill: parent
+                        z: 30000
+                        property var paths: []
+                        title: qsTr("Delete shows")
+                        confirmLabel: qsTr("Delete")
+                        confirmVariant: "danger"
+                        onConfirmed: {
+                            bulkDeleteConfirm.close()
+                            for (const p of bulkDeleteConfirm.paths)
+                                ShowService.deleteShow(p)
+                            ShowService.refreshLibrary()
+                            showSelection.clear()
+                            bulkDeleteConfirm.paths = []
+                        }
+                        onDismissed: bulkDeleteConfirm.close()
+                    }
+
                     Rectangle {
                         id: table_body
                         objectName: "selfTestShowsRows"
@@ -1456,6 +1554,7 @@ Rectangle {
                             const cat = media_table.currentCategory
                             const inCategory = cat === 0 ? ShowService.libraryShows
                                 : (cat === -1 ? ShowService.libraryShowsIn("")
+                                   : cat === -2 ? ShowService.libraryShowsIn(media_table.convertedCategory)
                                    : ShowService.libraryShowsIn(media_table.showCategories[cat - 1].name))
                             // The tab bar's Shows search: the ENGINE's library search (name or category), best first.
                             const query = media_tab_bar.searches.shows !== undefined ? media_tab_bar.searches.shows.trim() : ""
@@ -1514,6 +1613,15 @@ Rectangle {
                                 table_body.showCursor = -1   // a different list: no cursor
                                 media_table.restoreShowsPlace()
                             }
+                            // A show that left the list (deleted, moved out, filtered away) leaves the selection.
+                            onModelChanged: showSelection.keepOnly(table_body.shownShows.map((s) => String(s.path)))
+                            MarqueeSelect {
+                                flickable: table_scroll
+                                selection: showSelection
+                                count: table_scroll.count
+                                keyAt: (i) => String(table_body.shownShows[i].path)
+                                rowHeight: 32
+                            }
                             delegate: Rectangle {
                                 required property var modelData
                                 required property int index
@@ -1527,7 +1635,9 @@ Rectangle {
 
                                 radius: 4
                                 readonly property bool selectorSelected: index === table_body.showCursor
-                                color: selectorSelected ? Theme.activeBg : ListRows.stripeOverlay(index)
+                                readonly property bool picked: { void showSelection.map; return showSelection.isSelected(String(modelData.path)) }
+                                color: picked ? Qt.alpha(Theme.accent, 0.20)
+                                     : selectorSelected ? Theme.activeBg : ListRows.stripeOverlay(index)
                                 Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
                                 HoverGlow {
                                     anchors.fill: parent
@@ -1601,7 +1711,21 @@ Rectangle {
                                     anchors.fill: parent
                                     payload: ({ kind: "show_drawer", items: [{ ref: modelData.path, name: modelData.name }] })
                                     label: modelData.name
-                                    onActivated: vGRPresenter_Main_Screen.showShowOnCenterPage(modelData.path, modelData.name, modelData.category)
+                                    // A selected row drags EVERY selected show along.
+                                    payloadProvider: function () {
+                                        if (!parent.picked || showSelection.count < 2)
+                                            return rowMouse.payload
+                                        const items = media_table.selectedShows().map((s) => ({ ref: s.path, name: s.name }))
+                                        return { payload: { kind: "show_drawer", items: items },
+                                                 label: qsTr("%n shows", "", items.length) }
+                                    }
+                                    onActivated: (modifiers) => {
+                                        // Ctrl / Shift: a selection click, nothing else.
+                                        if (showSelection.clickWith(String(modelData.path), modifiers,
+                                                                    table_body.shownShows.map((s) => String(s.path))))
+                                            return
+                                        vGRPresenter_Main_Screen.showShowOnCenterPage(modelData.path, modelData.name, modelData.category)
+                                    }
                                     onOpened: {
                                         const showRef = String(modelData.path)
                                         const showName = String(modelData.name)
@@ -1615,6 +1739,18 @@ Rectangle {
                                 }
                             }
                         }   // ListView table_scroll
+                        SelectionBar {
+                            selection: showSelection
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 16
+                            actions: [
+                                { id: "move", label: qsTr("Move to…") },
+                                { id: "duplicate", label: qsTr("Duplicate") },
+                                { id: "delete", label: qsTr("Delete"), danger: true }
+                            ]
+                            onTriggered: (id, button) => media_table.runShowBulk(id, button)
+                        }
                     }
                     AppScrollBar {
                         flickable: table_scroll
@@ -1732,7 +1868,9 @@ Rectangle {
                     }
 
                     // The selected category's name ("" for All — the DEFAULT row).
-                    readonly property string categoryName: media_table.currentCategory <= 0
+                    readonly property string categoryName: media_table.currentCategory === -2
+                                                           ? media_table.convertedCategory
+                                                           : media_table.currentCategory <= 0
                                                            ? "" : media_table.showCategories[media_table.currentCategory - 1].name
                     readonly property string categoryPicksKey: "session.showsCategoryTemplates"
                     readonly property var categoryPicks: {

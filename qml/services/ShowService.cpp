@@ -401,6 +401,72 @@ int ShowService::saveCurrentShow(const QString &path, bool quiet)
     });
 }
 
+int ShowService::renameCurrentShow(const QString &name)
+{
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty()) {
+        reportError(QStringLiteral("Couldn't rename the show"), QStringLiteral("A show needs a name."));
+        return 0;
+    }
+    if (trimmed == showName())
+        return 0;
+    // The name first, in memory (the title and every view of the show follow at once).
+    const std::string newName = trimmed.toStdString();
+    if (!applyEdit(QStringLiteral("Couldn't rename the show"), [&](bp::Presentation &s) -> bps::Result<void> {
+            s.name = newName;
+            return bps::Ok();
+        }))
+        return 0;
+    const QString oldPath = showPath();
+    if (oldPath.isEmpty())
+        return 0;   // never saved: the first save names the file
+    const bool booted = EngineBridge::instance().booted();
+    const JobContext ctx = jobContext();
+    return runDocumentJobOffThread(QStringLiteral("save"), JobDurability::Durable,
+                                   [this, booted, ctx, oldPath, newName]() {
+        JobResult r;
+        r.title = QStringLiteral("Couldn't rename the show");
+        auto doc = showDocument();
+        if (!doc || !booted || !doc->HasDocument()) {
+            r.error = QStringLiteral("There is no show to rename.");
+            return r;
+        }
+        auto &fs = bps::platform::PlatformAccessor::Get().Filesystem();
+        const std::string from = vgrPath(oldPath);
+        const size_t cut = from.find_last_of("/\\");
+        const std::string dir = cut == std::string::npos ? std::string() : from.substr(0, cut);
+        const std::string leaf = cut == std::string::npos ? from : from.substr(cut + 1);
+        const std::string base = bp::ShowLibrary::SafeName(newName);
+        // The show's own file keeps its place when the name maps to it already; any OTHER file of that
+        // name is never overwritten — the new one is numbered like a copy.
+        std::string target = fs.Join(dir, base + ".vgr");
+        if (leaf != base + ".vgr") {
+            for (int n = 2; fs.Exists(target); ++n)
+                target = fs.Join(dir, base + " (" + std::to_string(n) + ").vgr");
+        }
+        // Write the renamed file first; only then drop the old one — an interruption leaves both, never neither.
+        auto saved = doc->Save(target);
+        r.documentChanged = true;
+        if (!saved.ok()) {
+            r.error = message(saved.error());
+            return r;
+        }
+        if (target != from) {
+            if (auto gone = fs.Remove(from); !gone.ok())
+                r.logLine = QStringLiteral("Renamed show saved to %1; the old file %2 could not be removed: %3")
+                                .arg(QString::fromStdString(target), oldPath, message(gone.error()));
+        }
+        const QString savedPath = QString::fromStdString(doc->Path());
+        r.ok = true;
+        if (r.logLine.isEmpty())
+            r.logLine = QStringLiteral("Renamed show '%1' to %2").arg(QString::fromStdString(newName), savedPath);
+        r.touchedPath = savedPath;
+        r.libraryChanged = ctx.inLibrary(savedPath);
+        r.payload = { { QStringLiteral("path"), savedPath }, { QStringLiteral("name"), QString::fromStdString(newName) } };
+        return r;
+    });
+}
+
 int ShowService::saveShowCopy(const QString &path)
 {
     const bool booted = EngineBridge::instance().booted();
@@ -1244,6 +1310,40 @@ QString ShowService::duplicateShow(const QString &path, const QString &newName)
     }
     publishLibrary();
     return QString::fromStdString(r.value());
+}
+
+int ShowService::writeShowFile(const QVariantMap &show, const QString &path)
+{
+    const bool booted = EngineBridge::instance().booted();
+    const JobContext ctx = jobContext();
+    return runDocumentJobOffThread(QStringLiteral("writeShow"), JobDurability::Durable,
+                                   [booted, ctx, show, path]() {
+        const std::string target = vgrPath(path);
+        JobResult r;
+        r.title = QStringLiteral("Couldn't build the show");
+        if (!booted) {
+            r.error = QStringLiteral("The engine isn't running yet.");
+            return r;
+        }
+        // A DOCUMENT OF ITS OWN: the one open on the Edit canvas is never touched, so a show built
+        // from the reading rail cannot cost the operator a show they have not saved yet.
+        bp::Presentation incoming = ShowConverter::fromVariant(show);
+        bp::PresentationDocument doc;
+        doc.New(incoming.name);
+        doc.Replace(std::move(incoming));
+        if (auto saved = doc.Save(target); !saved.ok()) {
+            r.error = message(saved.error());
+            return r;
+        }
+        const QString savedPath = QString::fromStdString(doc.Path());
+        r.ok = true;
+        r.logLine = QStringLiteral("Built '%1' at %2")
+                        .arg(QString::fromStdString(doc.Snapshot().name), savedPath);
+        r.touchedPath = savedPath;
+        r.libraryChanged = ctx.inLibrary(savedPath);
+        r.payload = { { QStringLiteral("path"), savedPath } };
+        return r;
+    });
 }
 
 int ShowService::rewriteShowFromText(const QString &path, const QString &text)

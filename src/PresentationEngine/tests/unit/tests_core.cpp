@@ -12,6 +12,10 @@
 #include <thread>
 #include <vector>
 
+#include <QClipboard>
+#include <QCoreApplication>
+#include <QGuiApplication>
+
 void TestResult() {
     Result<int> ok(42);
     CHECK(ok.ok());
@@ -1279,6 +1283,14 @@ void TestPal() {
         CHECK(!none.ok());
         CHECK(none.error().code == Err::Unsupported || none.error().code == Err::NotFound);
     }
+
+    // LET GO OF THE SYSTEM CLIPBOARD. The checks above wrote text, a file list and an image to the REAL
+    // clipboard, and this process is its owner until it exits. Windows serves a later paste by asking the
+    // owner over OLE, and a test process that is busy (it never pumps messages while a suite runs) answers
+    // nobody: the dev app froze, for as long as the tests ran, the moment a text field read the clipboard.
+    // Clearing hands it back at once.
+    if (auto* gui = qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        gui->clipboard()->clear();
 
     // --- Environment + Locale (DoD §14/§15) ---
     auto envInfo = plat.Environment().Current();

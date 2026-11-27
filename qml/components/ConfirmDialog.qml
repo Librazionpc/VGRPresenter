@@ -16,9 +16,14 @@ Item {
     property string cancelLabel: "Cancel"
     // "danger" renders the confirm button red; anything else uses primary styling.
     property string confirmVariant: "danger"
+    // An optional SECOND answer between Cancel and the confirm button ("Keep shows" beside "Delete
+    // shows"): shown only when it has a label, answered through alternate().
+    property string alternateLabel: ""
+    property string alternateVariant: "secondary"
 
     signal confirmed()
     signal dismissed()
+    signal alternate()
 
     // Same as NameDialog: window-level, so a card that cannot fit the pane that
     // declares it still stays inside the window (see the modal-fit scenario in
@@ -80,7 +85,7 @@ Item {
         // whose scrim has to stay window-sized.
         scale: AppScale.cardScale(card)
         transformOrigin: Item.Center
-        width: 380
+        width: Math.max(380, buttonRow.implicitWidth + 2 * Theme.space6)
         height: dialogCol.implicitHeight + 2 * Theme.space6
         anchors.centerIn: parent
         radius: Theme.radiusLg
@@ -113,6 +118,7 @@ Item {
             }
 
             Row {
+                id: buttonRow
                 anchors.right: parent.right
                 spacing: Theme.space3
 
@@ -120,6 +126,12 @@ Item {
                     text: root.cancelLabel
                     variant: "secondary"
                     onClicked: root.dismissed()
+                }
+                AppButton {
+                    visible: root.alternateLabel !== ""
+                    text: root.alternateLabel
+                    variant: root.alternateVariant
+                    onClicked: root.alternate()
                 }
                 AppButton {
                     text: root.confirmLabel

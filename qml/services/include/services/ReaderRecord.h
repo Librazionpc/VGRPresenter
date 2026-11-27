@@ -86,6 +86,10 @@ public:
     const QVariantList &recent() const;      // newest use first
     const QVariantList &favourite() const;   // the starred ones, in star order
     const QVariantList &frequent() const;    // most used first
+    // (Every row of recent() carries its own "usedAt" stamp — when it was last used — so a tab can
+    // group and filter History by day.)
+    // One row of the current walk by its key, with "usedAt"; empty when the key cannot be cited.
+    QVariantMap rowWithUse(const QString &key) const;
 
     // ---- the owner's own state, carried in the same file ----
     // Set a key before save(); `extra(key)` answers with what the file held (the owner's

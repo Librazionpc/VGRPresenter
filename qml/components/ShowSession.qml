@@ -311,21 +311,87 @@ QtObject {
 
     // ---- show document actions ------------------------------------------------------
 
+    // BEFORE THE OPEN SHOW IS REPLACED (New show, opening another, a show built elsewhere): with AUTOSAVE ON
+    // nothing is asked — the show is UPSERTED: one that has a file is saved into it, one that never had a file
+    // is saved as a new one in the library (numbered "Name (2)" when that name is taken, never over another).
+    // Then the next show opens. Only a save that FAILS falls back to the question, so nothing is lost
+    // silently. With autosave off the question is asked, as before.
+    // A NEW SHOW WITH NOTHING ON IT IS NOT A SHOW YET: no file is written for it (New show / New dynamic show
+    // open an empty canvas and leave it unwritten), and moving on from it just drops it. "Nothing on it" =
+    // no slide carries a title, text, or a block with words or media in it.
+    function showIsEmpty() {
+        const show = ShowService.currentShow
+        const slides = show && show.slides ? show.slides : []
+        const has = (v) => String(v ?? "").trim() !== ""
+        for (const s of slides) {
+            if (has(s.title) || has(s.text))
+                return false
+            for (const b of (s.blocks ?? []))
+                if (has(b.text) || has(b.source) || has(b.src) || has(b.mediaPath) || has(b.variable)
+                        || (b.kind !== undefined && b.kind !== "text"))
+                    return false
+        }
+        return true
+    }
+    // The library category a show that has no file yet will be written into ("" = Unlabeled): New dynamic
+    // show sets "Dynamic shows", the New show dialog its chosen category.
+    property string newShowCategory: ""
+
     function guardUnsaved(then) {
         if (!ShowService.hasShow || !ShowService.showDirty || !session.askUnsaved) {
             then()
             return
         }
+        // Never written and nothing on it: nothing to keep.
+        if (ShowService.showPath === "" && session.showIsEmpty()) {
+            then()
+            return
+        }
+        if (SettingsService.values["startup.autosave"] === true) {
+            session.saveQuietly(function (ok) {
+                if (ok)
+                    then()
+                else
+                    session.askUnsaved(then)
+            })
+            return
+        }
         session.askUnsaved(then)
     }
+    function saveQuietly(done) {
+        session.flushAll()
+        let target = ""   // "" = into its own file
+        if (ShowService.showPath === "") {
+            const name = ShowService.showName !== "" ? ShowService.showName : qsTr("Untitled show")
+            if (session.newShowCategory !== "" && ShowService.libraryCategories.indexOf(session.newShowCategory) < 0)
+                ShowService.createLibraryCategory(session.newShowCategory)
+            target = ShowService.newLibraryShowPath(session.newShowCategory, name)
+            if (target === "") {
+                done(false)
+                return
+            }
+        }
+        const token = ShowService.saveCurrentShow(target, true)
+        if (!(token > 0)) {
+            done(false)
+            return
+        }
+        session._awaitJob("save", token, function (ok) {
+            if (ok === true)
+                session.newShowCategory = ""   // it has its file (and so its category) now
+            done(ok === true)
+        })
+    }
 
-    // "New show": a fresh engine document with one empty slide.
-    function newShow() {
+    // "New show": a fresh engine document with one empty slide. NO FILE YET: it is written (into `category`)
+    // the first time it has something on it — by autosave, or before another show replaces it.
+    function newShow(name, category) {
         session.closeDesign()
         session.guardUnsaved(function () {
             session._applying = true
             session.canvasHistory.abandonPending()
-            ShowService.newShowDocument(qsTr("Untitled show"))
+            session.newShowCategory = category ? String(category) : ""
+            ShowService.newShowDocument(name ? String(name) : qsTr("Untitled show"))
             session.slideStore.clear()
             session.slideModel.clear()
             session._flushed = ({})
@@ -356,6 +422,7 @@ QtObject {
     }
 
     function openPath(path) {
+        session.newShowCategory = ""   // a show opened from a file has its own place
         ShowService.cancelDocumentJobs(["open", "templateLoad"])
         const token = ShowService.openShowFile(path)
         session._awaitJob("open", token, function (ok, payload) {

@@ -43,6 +43,17 @@ ReferencePane {
         readonly property var isFavourite: (bookId, chapter) => ScriptureService.isChapterFavourite(String(bookId), Number(chapter))
         readonly property var setFavourite: (bookId, chapter, on) => ScriptureService.setChapterFavourite(String(bookId), Number(chapter), on)
         readonly property var noteUsed: (bookId, chapter) => ScriptureService.noteChapterUsed(String(bookId), Number(chapter))
+        // THE VERSES THAT WENT ON AIR — the same contract as The Table's paragraphs (ReadLog.h), so
+        // History lists them, switches them and pushes them alike.
+        readonly property var notePartsRead: (bookId, chapter, numbers) => ScriptureService.notePartsRead(String(bookId), Number(chapter), numbers)
+        readonly property var readParts: (bookId, chapter) => ScriptureService.readParts(String(bookId), Number(chapter))
+        readonly property var readPartsLabel: (bookId, chapter) => ScriptureService.readPartsLabel(String(bookId), Number(chapter))
+        readonly property var isPartRead: (bookId, chapter, number) => ScriptureService.isPartRead(String(bookId), Number(chapter), Number(number))
+        readonly property var readIncludedNumbers: (bookId, chapter) => ScriptureService.readIncludedNumbers(String(bookId), Number(chapter))
+        readonly property var setPartReadIncluded: (bookId, chapter, number, on) => ScriptureService.setPartReadIncluded(String(bookId), Number(chapter), Number(number), on)
+        readonly property var isPartReadIncluded: (bookId, chapter, number) => ScriptureService.isPartReadIncluded(String(bookId), Number(chapter), Number(number))
+        // A History row as a list-variable entry (Functions · Variables): the chapter's citation.
+        readonly property var historyEntry: (bookId, chapter) => ScriptureService.historyEntry(pane.sourceId, String(bookId), Number(chapter))
         // The tab's wording (the shared pane is fully generic).
         readonly property string sidebarLabel: qsTr("Bibles")
         readonly property string addLabel: qsTr("New scripture")

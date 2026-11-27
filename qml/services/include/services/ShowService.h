@@ -61,6 +61,16 @@ public:
     // Writes the show as it is now to `path` WITHOUT making that its file (backups and the crash-recovery copy): the show's
     // own path and unsaved state are left alone, and nothing is announced.
     Q_INVOKABLE int saveShowCopy(const QString &path);
+    // Renames the OPEN show (Edit's title): its name now, and — off the interface thread — its file, saved
+    // as "<name>.vgr" beside the old one, numbered "<name> (2).vgr", "(3)"... when that file already exists
+    // (never overwritten); the old file is removed once the new one is written. A show never saved yet just
+    // takes the name. Returns the job token (0 = nothing to write).
+    Q_INVOKABLE int renameCurrentShow(const QString &name);
+    // Writes a whole show (the map ShowConverter::fromVariant reads: name, slides, templates…) to `path` in a
+    // document OF ITS OWN. Unlike saveShowFile it leaves the show open on the Edit canvas completely alone —
+    // the reading rail's "a show from the paragraphs read" lands in the library and is then opened BY PATH,
+    // through the same unsaved-changes guard every library row goes through, so work not yet saved survives.
+    Q_INVOKABLE int writeShowFile(const QVariantMap &show, const QString &path);
     // Makes sure a working show exists (creating an empty one named `name`).
     Q_INVOKABLE void ensureShow(const QString &name);
     // Native file pickers (engine platform layer). "" when the user cancels.

@@ -16,7 +16,9 @@ import VGRPresenterUI
 Item {
     id: root
 
-    // [{ id, name, text, enabled }] in the order the page draws them.
+    // [{ id, name, text, enabled, kind }] in the order the page draws them. `kind` is "text" (the
+    // words are typed here) or "list" (the words are DERIVED from the entries pushed into it — today's
+    // History — which live in ListVariableService, under this same id; a list row's `text` stays empty).
     property var items: []
     readonly property int count: root.items.length
     // Bumped when a row's text changes IN PLACE (see change): the list keeps its
@@ -47,7 +49,8 @@ Item {
                         if (!v || typeof v.name !== "string")
                             continue
                         stored.push({ id: String(v.id ?? ""), name: v.name, text: String(v.text ?? ""),
-                                      enabled: v.enabled !== false })
+                                      enabled: v.enabled !== false,
+                                      kind: v.kind === "list" ? "list" : "text" })
                     }
                 }
             } catch (e) {
@@ -63,10 +66,10 @@ Item {
 
     function seeds() {
         return [
-            { id: root.newId(), name: qsTr("Bible Verse Read"), text: "", enabled: true },
-            { id: root.newId(), name: qsTr("Sermon Title"),     text: "", enabled: true },
-            { id: root.newId(), name: qsTr("Service"),          text: "", enabled: false },
-            { id: root.newId(), name: qsTr("Speaker"),          text: "", enabled: true }
+            { id: root.newId(), name: qsTr("Bible Verse Read"), text: "", enabled: true, kind: "text" },
+            { id: root.newId(), name: qsTr("Sermon Title"),     text: "", enabled: true, kind: "text" },
+            { id: root.newId(), name: qsTr("Service"),          text: "", enabled: false, kind: "text" },
+            { id: root.newId(), name: qsTr("Speaker"),          text: "", enabled: true, kind: "text" }
         ]
     }
 
@@ -90,13 +93,15 @@ Item {
         return -1
     }
 
-    // Appends a variable and answers its id, so the page can focus the new row.
-    function add(name) {
+    // Appends a variable and answers its id, so the page can focus the new row. `kind` "list" makes a
+    // list variable (filled by pushing History into it); anything else is a plain text variable.
+    function add(name, kind) {
         const list = root.items.slice()
         const typed = String(name ?? "").trim()
+        const isList = kind === "list"
         list.push({ id: root.newId(),
-                    name: typed !== "" ? typed : qsTr("Variable %1").arg(list.length + 1),
-                    text: "", enabled: true })
+                    name: typed !== "" ? typed : (isList ? qsTr("List %1") : qsTr("Variable %1")).arg(list.length + 1),
+                    text: "", enabled: true, kind: isList ? "list" : "text" })
         root.items = list
         root.touch()
         return list[list.length - 1].id
@@ -107,9 +112,48 @@ Item {
         if (at < 0)
             return
         const list = root.items.slice()
-        list.splice(at, 1)
+        const gone = list.splice(at, 1)[0]
         root.items = list
         root.touch()
+        // A list variable's entries went with it: its store forgets the id.
+        if (gone && gone.kind === "list")
+            ListVariableService.removeList(gone.id)
+    }
+
+    // Is this variable a list (filled by pushing History into it)?
+    function isList(variable) {
+        return !!variable && variable.kind === "list"
+    }
+
+    // Has this variable no value yet? A text variable nobody typed into, a list nothing was pushed to.
+    function isEmpty(variable) {
+        if (!variable)
+            return true
+        return variable.kind === "list" ? ListVariableService.entryCount(String(variable.id)) === 0
+                                       : String(variable.text ?? "").trim() === ""
+    }
+
+    // A text variable becomes a list variable (filled by pushing History into it).
+    // A text variable that HOLDS words is converted only when `replaceWords` is true (the caller asked the
+    // reader first) — its typed words are then dropped for the pushed entries.
+    function makeList(id, replaceWords) {
+        const at = root.indexOf(id)
+        if (at < 0 || root.items[at].kind === "list")
+            return
+        if (!root.isEmpty(root.items[at]) && replaceWords !== true)
+            return
+        const list = root.items.slice()
+        list[at] = Object.assign({}, list[at], { kind: "list", text: "" })
+        root.items = list
+        root.revision++
+        root.touch()
+    }
+
+    // The words a variable draws right now: its typed text, or — for a list — its entries that are on.
+    function textOf(variable) {
+        if (!variable)
+            return ""
+        return variable.kind === "list" ? ListVariableService.textFor(String(variable.id)) : String(variable.text ?? "")
     }
 
     function setName(id, name) { root.change(id, "name", String(name)) }
@@ -128,6 +172,8 @@ Item {
         if (at < 0)
             return
         if (key === "text") {
+            if (root.items[at].kind === "list")
+                return   // a list's words are its entries', never typed
             const item = root.items[at]
             if (String(item.text ?? "") === String(value ?? ""))
                 return

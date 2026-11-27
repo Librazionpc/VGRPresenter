@@ -138,6 +138,30 @@ Item {
                      : (selection === "unlabeled" ? service.unlabeledFilter : selection)
         gridItems = service.designs(filter, query)
         syncGridRows()
+        designPicks.keepOnly(gridItems.map((d) => String(d.id)))   // a card that left the grid leaves the selection
+    }
+
+    // ---- MULTI-SELECTION (box drag on blank space, Ctrl+click, Shift+click) ------------------------------
+    // The shared SelectionModel / MarqueeSelect / SelectionBar; keys are the designs' ids.
+    SelectionModel { id: designPicks; name: qsTr("Selected %1s").arg(root.noun) }
+    function pickedDesigns() { return root.gridItems.filter((d) => designPicks.isSelected(String(d.id))) }
+    function runBulk(id, button) {
+        const picked = root.pickedDesigns()
+        if (picked.length === 0)
+            return
+        if (id === "move") {
+            const entry = (cid, name, icon) => ({ label: name, icon: icon, payload: cid })
+            bulkMoveMenu.model = [entry("", qsTr("Unlabeled"), "layers")]
+                .concat(service.categories.map((c) => entry(c.id, c.name, c.icon)))
+            bulkMoveMenu.openAt(button, 0, button.height + 4, root.Window.contentItem)
+        } else if (id === "duplicate") {
+            for (const d of picked)
+                service.duplicateDesign(String(d.id))
+            designPicks.clear()
+        } else if (id === "delete") {
+            bulkConfirm.ids = picked.map((d) => String(d.id))
+            bulkConfirm.open()
+        }
     }
     onSelectionChanged: { reload(); root.touchPlace() }
     onQueryChanged: reload()
@@ -393,7 +417,20 @@ Item {
                 now: ticker.now
                 probeSink: root   // (scroll-cost probe: the cards' fit solvers are counted here)
                 dragKind: root.noun === "overlay" ? "overlay" : ""
-                onActivated: root.designActivated(modelData.id, modelData.name)
+                picked: { void designPicks.map; return designPicks.isSelected(String(modelData.id)) }
+                // A selected card drags every selected card along.
+                payloadProvider: function () {
+                    if (!picked || designPicks.count < 2)
+                        return { kind: dragKind, items: [{ ref: modelData.id, name: modelData.name }] }
+                    const items = root.pickedDesigns().map((d) => ({ ref: d.id, name: d.name }))
+                    return { payload: { kind: dragKind, items: items },
+                             label: qsTr("%n %1(s)", "", items.length).arg(root.noun) }
+                }
+                onActivated: (modifiers) => {
+                    if (designPicks.clickWith(String(modelData.id), modifiers, root.gridItems.map((d) => String(d.id))))
+                        return
+                    root.designActivated(modelData.id, modelData.name)
+                }
                 onOpened: root.designOpened(modelData.id, modelData.name)
                 onEditRequested: root.designOpenRequested(modelData.id)
                 onCategoryRequested: (anchorItem) => root.openCategoryMenu(modelData, anchorItem)
@@ -408,6 +445,24 @@ Item {
                     confirm.open()
                 }
             }
+            MarqueeSelect {
+                flickable: grid
+                selection: designPicks
+                count: grid.count
+                keyAt: (i) => String(root.gridItems[i].id)
+            }
+        }
+        SelectionBar {
+            selection: designPicks
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 16
+            actions: [
+                { id: "move", label: qsTr("Move to…") },
+                { id: "duplicate", label: qsTr("Duplicate") },
+                { id: "delete", label: qsTr("Delete"), danger: true }
+            ]
+            onTriggered: (id, button) => root.runBulk(id, button)
         }
         AppScrollBar {
             anchors.right: parent.right
@@ -692,5 +747,39 @@ Item {
             else service.deleteDesign(root.deleteTarget)
         }
         onDismissed: confirm.close()
+    }
+
+    // ---- the multi-selection's own menu and question ----------------------------------------------
+    MenuCatcher { menu: bulkMoveMenu }
+    DropdownPanel {
+        id: bulkMoveMenu
+        visible: false
+        z: 25
+        fitContentWidth: true
+        maxHeight: 320
+        onItemPicked: (index, payload) => {
+            bulkMoveMenu.visible = false
+            const ids = root.pickedDesigns().map((d) => String(d.id))
+            for (const id of ids)
+                service.setDesignCategory(id, payload === undefined ? "" : payload)
+            designPicks.clear()
+        }
+    }
+    ConfirmDialog {
+        id: bulkConfirm
+        z: 30000
+        property var ids: []
+        title: qsTr("Delete %1s?").arg(root.noun)
+        message: qsTr("%n %1(s) will be deleted. This can't be undone.", "", bulkConfirm.ids.length).arg(root.noun)
+                 + qsTr(" A default %1 can be brought back in Settings · General.").arg(root.noun)
+        confirmLabel: qsTr("Delete")
+        onConfirmed: {
+            bulkConfirm.close()
+            for (const id of bulkConfirm.ids)
+                service.deleteDesign(id)
+            designPicks.clear()
+            bulkConfirm.ids = []
+        }
+        onDismissed: bulkConfirm.close()
     }
 }

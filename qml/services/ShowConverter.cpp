@@ -217,6 +217,9 @@ QVariantMap ShowConverter::fillFromMeta(const QVariantMap &meta)
         "ref", "refFull", "refLast",
         "tableCode", "tableYear", "tableTitle", "tableNumbers",
         "book", "bookAbbr", "bible", "chapter", "copyright",
+        // History's "Make show": which sermon / chapter a slide was made from, and from which of its
+        // paragraphs — what lets a second Make show update the show in place (ReferencePane).
+        "historyKey", "historyParts",
     };
     QVariantMap out;
     for (const char *k : kKeys) {

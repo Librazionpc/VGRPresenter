@@ -296,6 +296,7 @@ Item {
                     }
 
                     Repeater {
+                        id: stylesRepeater
                         model: StyleListModel
 
                         delegate: Rectangle {
@@ -562,6 +563,12 @@ Item {
                                 }
                             }
 
+                            SelectableRow {
+                                selection: stylePicks
+                                key: styleRow.styleId
+                                orderedKeys: () => root.styleKeys()
+                            }
+
                             MouseArea {
                                 anchors.fill: parent
                                 acceptedButtons: Qt.RightButton
@@ -578,6 +585,83 @@ Item {
                 }
             }
         }
+        MarqueeSelect {
+            flickable: flick
+            selection: stylePicks
+            container: stylesCol
+        }
+    }
+
+    // ---- MULTI-SELECTION of styles (box drag on blank space, Ctrl+click, Shift+click) ------------------
+    SelectionModel { id: stylePicks; name: qsTr("Selected styles") }
+    // Every style's id, top to bottom, and the rows of the picked ones (bottom first: removing by row
+    // number must not shift the rows still to go).
+    function styleKeys() {
+        const out = []
+        for (let i = 0; i < stylesRepeater.count; ++i) {
+            const row = stylesRepeater.itemAt(i)
+            if (row) out.push(String(row.styleId))
+        }
+        return out
+    }
+    function pickedStyleRows() {
+        const rows = []
+        for (let i = 0; i < stylesRepeater.count; ++i) {
+            const row = stylesRepeater.itemAt(i)
+            if (row && stylePicks.isSelected(String(row.styleId)))
+                rows.push({ index: i, styleId: String(row.styleId), name: String(row.name) })
+        }
+        return rows.sort((a, b) => b.index - a.index)
+    }
+    Connections {
+        target: StyleListModel
+        function onModelReset() { stylePicks.keepOnly(root.styleKeys()) }
+        function onRowsRemoved() { stylePicks.keepOnly(root.styleKeys()) }
+    }
+    SelectionBar {
+        selection: stylePicks
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 16
+        actions: [
+            { id: "duplicate", label: qsTr("Duplicate") },
+            { id: "delete", label: qsTr("Delete"), danger: true }
+        ]
+        onTriggered: (id) => {
+            const rows = root.pickedStyleRows()
+            if (id === "duplicate") {
+                for (const r of rows)
+                    StyleListModel.duplicateStyle(r.index)
+                stylePicks.clear()
+            } else if (id === "delete") {
+                let users = 0
+                let onAir = false
+                for (const r of rows) {
+                    users += root.styleUsage(r.styleId)
+                    onAir = onAir || root.isOnAir(r.styleId)
+                }
+                bulkStyleConfirm.rows = rows
+                bulkStyleConfirm.message = (users > 0
+                        ? qsTr("%n output(s) use these styles and will be set to None.", "", users)
+                        : qsTr("No output uses them."))
+                    + (onAir ? "\n" + qsTr("One is ON AIR now — what is on screen will go blank.") : "")
+                bulkStyleConfirm.open()
+            }
+        }
+    }
+    ConfirmDialog {
+        id: bulkStyleConfirm
+        property var rows: []
+        title: qsTr("Delete %n style(s)?", "", bulkStyleConfirm.rows.length)
+        confirmLabel: qsTr("Delete")
+        onConfirmed: {
+            for (const r of bulkStyleConfirm.rows)   // bottom first
+                StyleListModel.removeStyle(r.index)
+            stylePicks.clear()
+            bulkStyleConfirm.rows = []
+            bulkStyleConfirm.close()
+        }
+        onDismissed: bulkStyleConfirm.close()
     }
 
     Rectangle {

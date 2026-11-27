@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace bps::presentation {
@@ -31,6 +32,14 @@ struct VariableEntry {
 //
 // Thread upkeep: published on the interface thread, read wherever composition runs.
 void SetVariables(std::vector<VariableEntry> entries);
+
+// THE LIST VARIABLES' TEXT — a second, separate layer. A LIST variable (today's History pushed
+// into a named variable, Functions · Variables) keeps its entries in its own store; what a slide
+// draws for it is those entries' words, one per line, DERIVED here from that store and never saved
+// with the settings (so the settings' 4,096-character cap cannot cut a long list). The settings
+// layer still owns the variable's name and its on/off switch; this layer only supplies the words
+// for an id that layer lists. Replaces the whole map; returns true when it actually changed.
+bool SetListTexts(std::unordered_map<std::string, std::string> texts);
 
 // The text `id` currently draws: "" when the variable is switched OFF (that is what
 // the switch means) and "" for an id nobody has any more. `found` reports whether a

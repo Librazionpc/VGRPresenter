@@ -130,17 +130,20 @@ QtObject {
         // (revision: a variable's text is edited in place, so this must be a
         // dependency of whatever binding calls it — the palette's chip hints.)
         const revision = FunctionsVariables.revision
+        const listRevision = ListVariableService.revision   // (a list's entries move without the list changing)
         const out = []
         for (const v of FunctionsVariables.items) {
             const name = String(v.name ?? "").trim()
             if (name === "")
                 continue
-            const text = String(v.text ?? "").trim()
+            const text = FunctionsVariables.textOf(v).trim()
+            const isList = FunctionsVariables.isList(v)
             out.push({ token: root.variableToken(v),
                        label: name,
                        hint: v.enabled !== false
-                             ? (text === "" ? "this variable is empty — fill it on Functions · Variables"
-                                            : "the variable's text: " + text)
+                             ? (text === "" ? (isList ? "this list is empty — push History into it from The Table or Scripture"
+                                                      : "this variable is empty — fill it on Functions · Variables")
+                                            : (isList ? "the list's entries, one per line: " : "the variable's text: ") + text)
                              : "switched off on Functions · Variables — it draws nothing",
                        group: "Variables",
                        bind: "" })
@@ -225,6 +228,7 @@ QtObject {
     // the outputs — this is only what a canvas shows, so both draw the same thing.
     function variableById(id) {
         const revision = FunctionsVariables.revision   // (a text edited in place)
+        const listRevision = ListVariableService.revision    // (a list's entries pushed, switched or removed)
         const want = String(id === undefined || id === null ? "" : id)
         for (const v of FunctionsVariables.items)
             if (String(v.id) === want)
@@ -238,7 +242,7 @@ QtObject {
             return source
         return source.replace(/\{variable_([A-Za-z0-9_]+)\}/g, function (whole, id) {
             const v = root.variableById(id)
-            return v !== null && v.enabled !== false ? String(v.text ?? "") : ""
+            return v !== null && v.enabled !== false ? FunctionsVariables.textOf(v) : ""
         })
     }
 

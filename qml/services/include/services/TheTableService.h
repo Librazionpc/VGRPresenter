@@ -15,6 +15,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include "services/ReaderRecord.h"
+#include "services/ReadLog.h"
 #include "services/SlideBuilder.h"
 
 #include <QtQml/qqmlregistration.h>
@@ -82,6 +83,10 @@ public:
     Q_INVOKABLE int recentSermonCount() const;
     Q_INVOKABLE int favouriteSermonCount() const;
     Q_INVOKABLE int frequentSermonCount() const;
+    // PUSHING HISTORY into a list variable (Functions · Variables): the sermons used in [fromMs, toMs)
+    // (epoch ms, toMs <= 0 = no end; newest first), or one sermon, as list entries — { source, key, bookId, chapter, label,
+    // parts, usedAt }, `parts` being the paragraphs read that still go on air ("1, 2, 3-10"). Read-only.
+    Q_INVOKABLE QVariantMap historyEntry(const QString &bookId, int chapter) const;
     Q_INVOKABLE bool isSermonFavourite(const QString &bookId, int chapter) const;
     Q_INVOKABLE bool setSermonFavourite(const QString &bookId, int chapter, bool on);
     // FAVOURITE PARAGRAPHS: one picked piece of a sermon (a paragraph, or the sub-paragraph a long
@@ -214,19 +219,9 @@ private:
     QVariantList partRows() const;                    // each cited from its sermon's row
     mutable QVariantList favouriteParts_;             // newest first
 
-    // ...and, under "read", the paragraphs the reader has been through: per sermon, the
-    // merged runs ([[first,last], ...], see FavouriteParts.h). Reads only ever grow, so the
-    // file is adopted as a union with what this run already knows.
-    void adoptSermonReads();
-    void saveSermonReads() const;
-    mutable QHash<QString, QVariantList> readRuns_;   // sermonKey -> runs
-
-    // ...and, under "readOff", the paragraphs the reader read but chose to leave out of the
-    // show: per sermon, a list of paragraph numbers. Empty by default — every read paragraph
-    // is included until the user turns one off.
-    void adoptSermonReadOff();
-    void saveSermonReadOff() const;
-    mutable QHash<QString, QSet<int>> readOff_;       // sermonKey -> excluded paragraph numbers
+    // ...and what went ON AIR, per sermon: the shared ReadLog (ReadLog.h) keeps the runs under "read"
+    // and the ones switched off again under "readOff", in this same file.
+    mutable ReadLog reads_{record_};
 
     void *library_ = nullptr;   // bps::library::TheTableLibrary* (void* keeps the engine header out of QML builds)
     std::shared_ptr<void> libraryOwner_;

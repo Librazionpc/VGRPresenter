@@ -245,6 +245,10 @@ std::vector<SettingDef> BuildDefinitions() {
     // The Functions pane's variables — [{ id, name, text, enabled }] as one JSON array, so a service sheet survives
     // a restart. App-managed state like the picks below, not a preference (nothing shows it as a setting).
     d.push_back(Text("session.functionsVariables", "session", "Functions variables"));
+    // History's AUTO PUSH per reading tab — { auto, target, day, from, to, replace } as JSON — so a variable that
+    // follows History keeps following it after a restart. App-managed state, not a preference.
+    d.push_back(Text("session.tableHistoryAuto", "session", "The Table: History auto push"));
+    d.push_back(Text("session.scriptureHistoryAuto", "session", "Scripture: History auto push"));
     // Quick search's pick memory: the results the user chose before, as a JSON
     // array — a picked result floats to the top of its group on the next search.
     d.push_back(Text("session.quickSearchPicks", "session", "Quick search picks"));

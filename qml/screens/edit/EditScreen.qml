@@ -41,6 +41,8 @@ Rectangle {
     function closeDesign() { showSession.closeDesign() }
     // Done was pressed: the design is closed and the host should take the user back to the library.
     signal designClosed()
+    // The show editor's back button: leave the Edit screen (autosave writes what changed on the way out).
+    signal showClosed()
 
     // Every settled edit (and every undo/redo) is sent on to the engine.
     Connections {
@@ -61,10 +63,10 @@ Rectangle {
 
     readonly property bool hasActiveSlide: slideModel.activeSlideId > 0
 
-    function newShow() {
-        // The engine starts the new document; the UI resets to its single empty slide
-        // (asking first if the current show has unsaved changes).
-        showSession.newShow()
+    function newShow(name, category) {
+        // The engine starts the new document; the UI resets to its single empty slide. It gets its file
+        // (in `category`) once it has something on it — see ShowSession.newShow.
+        showSession.newShow(name, category)
     }
     // Show file actions (menu bar): the engine reads/writes the .vgr; these keep the
     // UI in step and prompt about unsaved changes.
@@ -1434,6 +1436,13 @@ Rectangle {
             anchors.leftMargin: 12
             anchors.verticalCenter: parent.verticalCenter
             spacing: 14
+            // THE ROOM THE LEFT SIDE HAS: up to the centred Slide / Text edit switch (or the right-hand
+            // controls in a design). The name and the template badge shrink and elide inside it — a long
+            // name never runs under the switch.
+            readonly property real room: Math.max(0, (modeToggle.visible ? modeToggle.x : mHdrRight.x) - x - 12)
+            // The badge keeps what it needs up to 40% of the room; the name has the rest.
+            readonly property real badgeRoom: Math.max(48, Math.min(badgeText.implicitWidth + 20, room * 0.4))
+            readonly property real titleRoom: Math.max(60, room - mBack.width - badgeRoom - 2 * spacing)
 
             Rectangle {
                 id: mBack
@@ -1452,42 +1461,140 @@ Rectangle {
                     text: "‹"
                 }
                 // In a design (overlay / template) this is Done: back to the library it came from.
+                // ...and in a show it is Back: to the Show screen the show was opened from.
                 MouseArea {
                     anchors.fill: parent
-                    enabled: root.designMode
-                    cursorShape: root.designMode ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    cursorShape: Qt.PointingHandCursor
                     onClicked: {
-                        root.closeDesign()
-                        root.designClosed()
+                        if (root.designMode) {
+                            root.closeDesign()
+                            root.designClosed()
+                        } else {
+                            root.showClosed()
+                        }
                     }
                 }
             }
-            Text {
+            // THE SHOW'S NAME. Double-click to rename it: Enter keeps the new name (the file follows it, numbered
+            // when that file name is taken — ShowService.renameCurrentShow), Esc or an empty name cancels.
+            Item {
+                id: showTitle
                 anchors.verticalCenter: parent.verticalCenter
-                color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: 15
-                font.weight: Font.Medium
-                // (the design's name follows the library: DesignBackend re-reads it whenever it changes)
-                text: root.designMode ? (showSession.designBackend.currentShow.name ?? "") : qsTr("Sunday Service")
+                property bool editing: false
+                readonly property string shownName: root.designMode ? (showSession.designBackend.currentShow.name ?? "")
+                                      : (ShowService.showName !== "" ? ShowService.showName
+                                         // A show with no name yet: "Untitled dynamic show" for one in the
+                                         // Dynamic shows category, "Untitled show" for any other.
+                                         : ShowService.showPath.replace(/\\/g, "/").indexOf("/Dynamic shows/") >= 0
+                                           ? qsTr("Untitled dynamic show") : qsTr("Untitled show"))
+                width: Math.min(mHdrLeft.titleRoom,
+                                editing ? Math.max(180, titleEdit.contentWidth + 24) : titleText.implicitWidth)
+                height: 28
+                function commit() {
+                    if (!showTitle.editing)
+                        return
+                    showTitle.editing = false
+                    const typed = titleEdit.text.trim()
+                    if (typed !== "" && typed !== ShowService.showName)
+                        ShowService.renameCurrentShow(typed)
+                }
+
+                Text {
+                    id: titleText
+                    visible: !showTitle.editing
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: showTitle.width
+                    elide: Text.ElideRight
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 15
+                    font.weight: Font.Medium
+                    // (the design's name follows the library: DesignBackend re-reads it whenever it changes)
+                    text: showTitle.shownName
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: !root.designMode && !showTitle.editing
+                    onDoubleClicked: {
+                        titleEdit.text = ShowService.showName
+                        showTitle.editing = true
+                        titleEdit.forceActiveFocus()
+                        titleEdit.selectAll()
+                    }
+                }
+                HoverDetail {
+                    anchors.fill: parent
+                    visible: !root.designMode && !showTitle.editing
+                    title: qsTr("Show name")
+                    detail: qsTr("Double-click to rename the show and its file")
+                }
+                Rectangle {
+                    visible: showTitle.editing
+                    anchors.fill: parent
+                    radius: Theme.radiusMd
+                    color: Theme.inset
+                    border.width: 1
+                    border.color: Theme.accent
+                    TextInput {
+                        id: titleEdit
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Theme.textPrimary
+                        selectionColor: Qt.alpha(Theme.accent, 0.35)
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 15
+                        font.weight: Font.Medium
+                        clip: true
+                        onAccepted: showTitle.commit()
+                        onActiveFocusChanged: if (!activeFocus) showTitle.commit()
+                        Keys.onEscapePressed: showTitle.editing = false
+                    }
+                }
+            }
+            // THE SHOW'S TEMPLATE, named — the one the Show Center lays this show out with (ShowTemplatePick,
+            // from the show's library category: the folder its file sits in, "" when it is at the root).
+            ShowTemplatePick {
+                id: headerTemplate
+                active: !root.designMode && ShowService.hasShow
+                category: {
+                    if (ShowService.showPath === "")
+                        return showSession.newShowCategory   // not written yet: the category it will go to
+                    const file = ShowService.showPath.replace(/\\/g, "/")
+                    const lib = String(ShowService.libraryPath ?? "").replace(/\\/g, "/").replace(/\/+$/, "")
+                    const dir = file.slice(0, Math.max(0, file.lastIndexOf("/")))
+                    if (file === "" || lib === "" || dir.toLowerCase() === lib.toLowerCase())
+                        return ""
+                    return dir.slice(dir.lastIndexOf("/") + 1)
+                }
             }
             Rectangle {
+                id: templateBadge
+                readonly property string label: root.designMode
+                    ? (showSession.designKind === "template" ? qsTr("Template") : qsTr("Overlay"))
+                    : headerTemplate.isDynamic ? qsTr("Dynamic show · no template")
+                    : headerTemplate.templateName !== "" ? qsTr("Template · %1").arg(headerTemplate.templateName)
+                    : qsTr("No template")
                 anchors.verticalCenter: parent.verticalCenter
                 height: 24
-                width: 104
+                width: mHdrLeft.badgeRoom
                 border.color: Qt.alpha(Theme.accent, 0.30)
                 border.width: 1
                 color: Qt.alpha(Theme.accent, 0.14)
                 radius: 6
 
                 Text {
+                    id: badgeText
                     anchors.centerIn: parent
+                    // (implicitWidth stays the full label's, so the badge knows how much it would like)
+                    width: Math.min(implicitWidth, parent.width - 20)
+                    elide: Text.ElideRight
                     color: Theme.accent
                     font.family: Theme.fontFamily
                     font.pixelSize: 10
                     font.weight: Font.Medium
-                    text: root.designMode ? (showSession.designKind === "template" ? qsTr("Template") : qsTr("Overlay"))
-                                          : qsTr("Template · Worship")
+                    text: templateBadge.label
                 }
             }
         }
@@ -1612,6 +1719,7 @@ Rectangle {
         }
 
         Row {
+            id: modeToggle
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.verticalCenter: parent.verticalCenter
             spacing: 4

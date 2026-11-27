@@ -105,6 +105,11 @@ static const Suite kSuites[] = {
     {"styles", "placeholder-body-not-first-slot", TestPlaceholderBodyNotFirstSlot},
     {"styles", "variables-draw-on-air", TestVariablesDrawOnAir},
     {"styles", "variables-repaint-on-edit", TestVariablesRepaintOnEdit},
+    {"styles", "variables-list-texts", TestVariablesListTexts},
+    // History -> list variables (`bps_unit_tests history-`, or `ctest -R unit_history`).
+    {"history", "history-read-runs", TestHistoryReadRuns},
+    {"history", "history-list-merge", TestHistoryListMerge},
+    {"history", "history-list-prune", TestHistoryListPrune},
     {"styles", "font-metrics-fit", TestFontMetricsFitParity},
     {"styles", "line-height-obeys-template", TestLineHeightObeysTheTemplate},
     {"styles", "template-style-scenes", TestTemplateStyleScenes},

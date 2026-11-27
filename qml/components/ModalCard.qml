@@ -78,6 +78,8 @@ Item {
     }
 
     default property alias contentData: contentCol.data
+    // The card's scrolling body (a list inside the card uses it for its box selection, MarqueeSelect).
+    readonly property alias contentFlickable: flick
 
     signal cancelled()
     // Fired by the footer's Save button.

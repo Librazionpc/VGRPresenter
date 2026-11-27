@@ -1548,6 +1548,7 @@ Item {
 
                         delegate: Rectangle {
                             id: inRow
+                            SelectableRow { selection: avPicks; key: "audio:" + inRow.index; orderedKeys: () => root.avKeys("audio") }
                             required property int index
                             required property string name
                             required property string sublabel
@@ -1733,6 +1734,7 @@ Item {
                         delegate: Rectangle {
                             id: busRow
                             objectName: "selfTestBusCard_" + busRow.index
+                            SelectableRow { selection: avPicks; key: "bus:" + busRow.index; orderedKeys: () => root.avKeys("bus") }
                             required property int index
                             required property string name
                             required property string type
@@ -1934,6 +1936,7 @@ Item {
 
                         delegate: Rectangle {
                             id: vidRow
+                            SelectableRow { selection: avPicks; key: "video:" + vidRow.index; orderedKeys: () => root.avKeys("video") }
                             required property int index
                             required property string name
                             required property string sublabel
@@ -2378,6 +2381,12 @@ Text {
                 }
             }
         }
+        MarqueeSelect {
+            flickable: flick
+            selection: avPicks
+            container: board
+            enabled: !root.dragConnectActive   // a wire being drawn owns the pointer
+        }
     }
 
     AppScrollBar {
@@ -2385,6 +2394,93 @@ Text {
         y: canvas.y
         height: canvas.height
         flickable: flick
+    }
+
+    // ---- MULTI-SELECTION across the board (box drag on blank space, Ctrl+click, Shift+click) -----------
+    // Keys are "<kind>:<row>" (audio / bus / video), so one box can take rows from every column. Rows are
+    // removed by number, bottom first in each column, so the rows still to go never shift.
+    SelectionModel { id: avPicks; name: qsTr("Selected sources and buses") }
+    // A row added or removed renumbers the rows after it: the selection starts again. (Not on every data
+    // change — the meters move the rows' levels many times a second.)
+    Connections {
+        target: AudioInputListModel
+        function onRowsInserted() { avPicks.clear() }
+        function onRowsRemoved() { avPicks.clear() }
+        function onModelReset() { avPicks.clear() }
+    }
+    Connections {
+        target: VideoSourceListModel
+        function onRowsInserted() { avPicks.clear() }
+        function onRowsRemoved() { avPicks.clear() }
+        function onModelReset() { avPicks.clear() }
+    }
+    Connections {
+        target: BusListModel
+        function onRowsInserted() { avPicks.clear() }
+        function onRowsRemoved() { avPicks.clear() }
+        function onModelReset() { avPicks.clear() }
+    }
+    function avKeys(kind) {
+        const n = kind === "audio" ? AudioInputListModel.rowCount()
+                : kind === "video" ? VideoSourceListModel.rowCount() : BusListModel.rowCount()
+        const out = []
+        for (let i = 0; i < n; ++i)
+            out.push(kind + ":" + i)
+        return out
+    }
+    function avPicked(kind) {
+        return avPicks.keys.filter((k) => k.startsWith(kind + ":"))
+            .map((k) => Number(k.slice(kind.length + 1)))
+            .sort((a, b) => b - a)   // bottom first
+    }
+    SelectionBar {
+        selection: avPicks
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 16
+        actions: [
+            { id: "mute", label: qsTr("Mute") },
+            { id: "unmute", label: qsTr("Unmute") },
+            { id: "duplicate", label: qsTr("Duplicate") },
+            { id: "delete", label: qsTr("Delete"), danger: true }
+        ]
+        onTriggered: (id) => {
+            const audio = root.avPicked("audio"), video = root.avPicked("video"), buses = root.avPicked("bus")
+            if (id === "mute" || id === "unmute") {
+                const on = id === "mute"
+                for (const i of audio) AudioInputListModel.setMuted(i, on)
+                for (const i of video) VideoSourceListModel.setMuted(i, on)
+                for (const i of buses) BusListModel.setMuted(i, on)
+            } else if (id === "duplicate") {
+                for (const i of audio) AudioInputListModel.duplicateInput(i)
+                for (const i of video) VideoSourceListModel.duplicateSource(i)
+                for (const i of buses) BusListModel.duplicateBus(i)
+                avPicks.clear()
+            } else if (id === "delete") {
+                avDeleteConfirm.audio = audio
+                avDeleteConfirm.video = video
+                avDeleteConfirm.buses = buses
+                avDeleteConfirm.open()
+            }
+        }
+    }
+    ConfirmDialog {
+        id: avDeleteConfirm
+        property var audio: []
+        property var video: []
+        property var buses: []
+        title: qsTr("Delete %n item(s)?", "", avDeleteConfirm.audio.length + avDeleteConfirm.video.length + avDeleteConfirm.buses.length)
+        message: qsTr("They are removed from the routing board; anything routed through a deleted bus stops flowing.")
+        confirmLabel: qsTr("Delete")
+        onConfirmed: {
+            // Buses first (routes into them go with them), then the sources, each bottom first.
+            for (const i of avDeleteConfirm.buses) BusListModel.deleteBus(i)
+            for (const i of avDeleteConfirm.audio) root.removeAudioFixingRoutes(i)
+            for (const i of avDeleteConfirm.video) root.removeVideoFixingRoutes(i)
+            avPicks.clear()
+            avDeleteConfirm.close()
+        }
+        onDismissed: avDeleteConfirm.close()
     }
 
     // ---- Row context menu — one shared instance, retargeted per right-

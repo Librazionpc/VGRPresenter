@@ -567,8 +567,12 @@ set(BPS_UNIT_TEST_SOURCES
     ${BPS_ROOT}/tests/unit/tests_platform_contract.cpp
 )
 list(APPEND BPS_UNIT_TEST_SOURCES ${BPS_ROOT}/tests/unit/tests_recording.cpp)
+# History -> list variables: the app's pure, Qt-Core-only rules (services/ListEntries.h, FavouriteParts.h).
+list(APPEND BPS_UNIT_TEST_SOURCES ${BPS_ROOT}/tests/unit/tests_history.cpp)
 add_executable(bps_unit_tests ${BPS_UNIT_TEST_SOURCES})
 target_link_libraries(bps_unit_tests PRIVATE engine_core)
+# Only those header-only app rules are reached from here — no QObject service is compiled into the tests.
+target_include_directories(bps_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/qml/services/include)
 bps_enable_warnings(bps_unit_tests)
 add_test(NAME unit COMMAND bps_unit_tests)
 set(BPS_TEST_PHASES core cams modules notify project adaptive rendering display
@@ -579,6 +583,8 @@ endif()
 foreach(phase IN LISTS BPS_TEST_PHASES)
     add_test(NAME unit_${phase} COMMAND bps_unit_tests ${phase})
 endforeach()
+# Just the History / list-variable rules: `ctest -R unit_history` (or `bps_unit_tests history-`).
+add_test(NAME unit_history COMMAND bps_unit_tests history-)
 
 # =============================================================================
 # Qt6/QML desktop app (qml/ + src/*.cpp)
@@ -587,6 +593,8 @@ endforeach()
 file(GLOB_RECURSE APP_QML_FILES
     RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
     CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/qml/*.qml")
+# History's time-window arithmetic (imported by ReferencePane; tested by tools/tests/history_window_test.mjs).
+list(APPEND APP_QML_FILES qml/components/HistoryWindow.js)
 
 file(GLOB_RECURSE APP_ASSET_FILES
     RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -613,8 +621,11 @@ qt_add_executable(appVGRPresenterUI
     qml/services/include/services/EngineWorker.h
     qml/services/EngineWorker.cpp
     qml/services/include/services/FavouriteParts.h
+    qml/services/include/services/ReadLog.h
     qml/services/include/services/ReaderRecord.h
     qml/services/ReaderRecord.cpp
+    qml/services/include/services/ListVariableService.h
+    qml/services/ListVariableService.cpp
     qml/services/include/services/ShowConverter.h
     qml/services/ShowConverter.cpp
     qml/services/include/services/StyleSpecBuilder.h
@@ -720,13 +731,6 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/TipService
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/components/NotificationCenter.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 # Shared ModalCard stacking-order counter — see ModalStack.qml's own comment.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/ModalStack.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
-# WORKAROUND, remove once the link is clean without it: the compiled-QML (AOT) C++ that
-# Qt generates for the Edit screen is ~47,000 lines, and linking it with this MinGW
-# toolchain fails with "undefined reference to typeinfo name for ...aotBuiltFunctions
-# {lambda}...::Storage". Skipping the generated code for this one file loads it from
-# QML at runtime instead (a slightly slower first open of the Edit screen); every other
-# file keeps its compiled form.
-set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/screens/edit/EditScreen.qml" PROPERTIES QT_QML_SKIP_CACHEGEN TRUE)
 
 qt_add_qml_module(appVGRPresenterUI
     URI VGRPresenterUI
@@ -737,6 +741,16 @@ qt_add_qml_module(appVGRPresenterUI
         ${APP_ASSET_FILES}
     RESOURCE_PREFIX /qt/qml
 )
+
+# A large QML file's compiled (AOT) C++ can produce more than 32,767 sections in one
+# object (ReferencePane.qml reached 33,582; the Edit screen is bigger still), the most a
+# plain PE/COFF object can hold on MinGW. The overflow is dropped silently and the link
+# fails with "undefined reference to typeinfo name for ...aotBuiltFunctions{lambda}
+# ...::Storage". -mbig-obj lifts that limit for every compiled-QML file at once, so no
+# file needs QT_QML_SKIP_CACHEGEN to link.
+if(MINGW)
+    target_compile_options(appVGRPresenterUI PRIVATE "-Wa,-mbig-obj")
+endif()
 
 # The Edit canvas's slide-filter shader (qml/shaders/slidefilter.frag, used by
 # qml/components/SlideFilterEffect.qml). Qt 6's ShaderEffect takes a .qsb
@@ -1106,6 +1120,11 @@ if(BPS_ENABLE_SETTINGS_KEYS_CHECK)
     set_tests_properties(settings_keys PROPERTIES
         LABELS "settings-keys"
         TIMEOUT 120)
+    # History's time window (qml/components/HistoryWindow.js) — `ctest -R history_window`.
+    add_test(NAME history_window
+        COMMAND "${BPS_NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/history_window_test.mjs"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_tests_properties(history_window PROPERTIES LABELS "history" TIMEOUT 60)
 endif()
 
 # ============================================================================

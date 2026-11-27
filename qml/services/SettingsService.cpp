@@ -14,6 +14,7 @@
 #include "services/DesignLibraryService.h"
 #include "services/EngineBridge.h"
 #include "services/EventBus.h"
+#include "services/ListVariableService.h"
 
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -241,6 +242,9 @@ void SettingsService::load()
     // The slides' {variable_<id>} tokens must draw from the stored list from the
     // first composition, before any Functions screen has been opened.
     publishVariables(*settings_);
+    // ...and so must the list variables' words (today's History pushed into a variable): their store is
+    // read now, on the worker, and published to the engine's list layer when it lands.
+    ListVariableService::instance().warm();
 
     // Whatever the user chose last time takes effect now, and every later change does the same.
     (void)bs::ApplyToEngine(*settings_, bps::adaptive::AdaptiveRuntime::Instance());

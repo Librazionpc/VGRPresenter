@@ -55,40 +55,16 @@ Item {
         target: root
         function onTimerTotalChanged() { root.reportShowTimer() }
     }
-    readonly property string outputStyleTemplateId: {
-        root.styleRevision
-        return OutputListModel.activeStyleTemplateId("shows")
+    // WHICH TEMPLATE lays the show out: the one shared rule (ShowTemplatePick — the Edit header names the
+    // same template). A DYNAMIC SHOW (library category "Dynamic shows") has none: it goes on air as drawn.
+    ShowTemplatePick {
+        id: templatePick
+        active: root.item !== null && root.type === "show"
+        category: String(root.item?.category ?? "")
     }
-    function categoryTemplatePick(category, picks) {
-        const exact = String(picks[category] ?? "")
-        if (exact !== "") return exact
-        const wanted = String(category).trim().toLowerCase()
-        for (const key in picks)
-            if (String(key).trim().toLowerCase() === wanted)
-                return String(picks[key] ?? "")
-        return ""
-    }
-    readonly property string categoryTemplateOverrideId: {
-        const category = String(root.item?.category ?? "")
-        const raw = SettingsService.values["session.showsCategoryTemplates"]
-        let picks = ({})
-        try { picks = raw ? JSON.parse(String(raw)) : ({}) } catch (e) {}
-        const categoryTemplate = category !== "" ? root.categoryTemplatePick(category, picks) : ""
-        if (categoryTemplate !== "") return categoryTemplate
-        return String(SettingsService.values["shows.defaultTemplate"] ?? "")
-    }
-    readonly property string outputCategoryTemplateId: {
-        root.styleRevision
-        return root.item && root.type === "show"
-            ? OutputListModel.activeStyleShowCategoryTemplateId(String(root.item.category ?? "")) : ""
-    }
-    // A DYNAMIC SHOW (Functions · Dynamic shows, library category "Dynamic shows") is drawn on the Edit
-    // canvas and goes on air exactly as drawn: no category, default or output-style template lays it out.
-    readonly property bool isDynamic: root.type === "show" && String(root.item?.category ?? "") === "Dynamic shows"
-    readonly property string showTemplateId: root.isDynamic ? ""
-        : (root.outputCategoryTemplateId !== ""
-           ? root.outputCategoryTemplateId
-           : (root.categoryTemplateOverrideId !== "" ? root.categoryTemplateOverrideId : root.outputStyleTemplateId))
+    readonly property string outputStyleTemplateId: templatePick.outputStyleTemplateId
+    readonly property bool isDynamic: templatePick.isDynamic
+    readonly property string showTemplateId: templatePick.templateId
     property int selectedSlide: -1
 
 

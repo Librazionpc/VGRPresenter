@@ -11,6 +11,8 @@ std::mutex g_mutex;
 std::unordered_map<std::string, VariableEntry> g_variables;
 // See VariableRevision(): only a real change moves it.
 std::uint64_t g_revision = 0;
+// The list variables' derived words (see SetListTexts).
+std::unordered_map<std::string, std::string> g_listTexts;
 
 } // namespace
 
@@ -29,6 +31,15 @@ void SetVariables(std::vector<VariableEntry> entries) {
     ++g_revision;
 }
 
+bool SetListTexts(std::unordered_map<std::string, std::string> texts) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_listTexts == texts)
+        return false;
+    g_listTexts = std::move(texts);
+    ++g_revision;
+    return true;
+}
+
 std::uint64_t VariableRevision() {
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_revision;
@@ -41,7 +52,9 @@ std::string VariableText(std::string_view id, bool* found) {
         *found = it != g_variables.end();
     if (it == g_variables.end() || !it->second.enabled)
         return {};
-    return it->second.text;
+    // A list variable's words come from the list layer; every other variable holds its own.
+    const auto list = g_listTexts.find(it->first);
+    return list != g_listTexts.end() ? list->second : it->second.text;
 }
 
 } // namespace bps::presentation

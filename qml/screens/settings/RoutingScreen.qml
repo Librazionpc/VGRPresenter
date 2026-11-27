@@ -7,9 +7,6 @@ Item {
     id: root
 
     signal sectionRequested(string key)
-    // "Edit this screen": a screen's editor is the Screens page's, so the canvas
-    // reports WHICH row (it right-clicked it) and lets the shell open it there.
-    signal screenEditRequested(int row)
 
     // ---- Rosters, with the revision bridge every settings screen uses: the
     // models' Q_INVOKABLE reads are not tracked by QML's binding system, so this
@@ -2460,6 +2457,8 @@ Item {
                 Repeater {
                     model: root.busRows
                     delegate: RoutingNodeCard {
+                        selection: routePicks
+                        selectionOrder: () => root.routeKeys()
                         required property var modelData
                         required property int index
                         // `index` is the SLOT on the board; modelData.row is the
@@ -2499,6 +2498,8 @@ Item {
                 Repeater {
                     model: root.screenRows
                     delegate: RoutingNodeCard {
+                        selection: routePicks
+                        selectionOrder: () => root.routeKeys()
                         required property var modelData
                         required property int index
                         readonly property string key: root.keyForOutput(Number(modelData.row))
@@ -2553,6 +2554,8 @@ Item {
                 Repeater {
                     model: root.gateCards
                     delegate: RoutingNodeCard {
+                        selection: routePicks
+                        selectionOrder: () => root.routeKeys()
                         required property var modelData
                         required property int index
                         readonly property string key: root.keyForGate(index)
@@ -2596,6 +2599,8 @@ Item {
                 Repeater {
                     model: root.styleRows
                     delegate: RoutingNodeCard {
+                        selection: routePicks
+                        selectionOrder: () => root.routeKeys()
                         required property var modelData
                         required property int index
                         // Slot for geometry, roster row for data (see the bus delegate).
@@ -2653,6 +2658,8 @@ Item {
                 Repeater {
                     model: root.sinkFlat
                     delegate: RoutingNodeCard {
+                        selection: routePicks
+                        selectionOrder: () => root.routeKeys()
                         required property var modelData
                         required property int index
                         readonly property string key: root.keyForOutput(Number(modelData.row))
@@ -2904,6 +2911,12 @@ Item {
                     }
                 }
             }
+            MarqueeSelect {
+                flickable: flick
+                selection: routePicks
+                container: board
+                enabled: !root.dragging   // a wire being drawn owns the pointer
+            }
         }
 
         AppScrollBar {
@@ -2931,6 +2944,98 @@ Item {
             cardMenu.visible = false
             root.actOnCard(item && item.id ? String(item.id) : "")
         }
+    }
+
+    // ---- MULTI-SELECTION on the canvas (box drag on blank board, Ctrl+click, Shift+click) ----------------
+    // Keys are the cards' own node keys ("bus:3", "style:1", "out:0"...), so one box can take cards from
+    // every column; each action does what that column's own card menu does. Rows are acted on bottom
+    // first, so removing one never renumbers one still to go.
+    SelectionModel { id: routePicks; name: qsTr("Selected routing cards") }
+    function routeKeys() {
+        const out = []
+        for (const b of root.busRows) out.push(root.keyForBus(b.row))
+        for (let i = 0; i < root.gateCards.length; ++i) out.push(root.keyForGate(i))
+        for (const s of root.styleRows) out.push(root.keyForStyle(s.row))
+        for (const o of root.screenRows) out.push(root.keyForOutput(Number(o.row)))
+        for (const o of root.sinkRows) out.push(root.keyForOutput(Number(o.row)))
+        return out
+    }
+    function routePicked(column) {
+        return routePicks.keys.filter((k) => root.columnOf(k) === column && k.indexOf("gate:") !== 0)
+    }
+    readonly property var routePickedBuses: { void routePicks.map; return root.routePicked(0).map((k) => root.busRowOf(k)).sort((a, b) => b - a) }
+    readonly property var routePickedStyles: { void routePicks.map; return root.routePicked(1).map((k) => root.styleRowOf(k)).sort((a, b) => b - a) }
+    readonly property var routePickedOutputs: {
+        void routePicks.map
+        return routePicks.keys.filter((k) => k.indexOf("out:") === 0 && !root.isSystem(k))
+            .map((k) => Number(k.substring(4))).sort((a, b) => b - a)
+    }
+    // A roster that gained or lost a row renumbers it: the selection starts again.
+    Connections {
+        target: BusListModel
+        function onRowsInserted() { routePicks.clear() }
+        function onRowsRemoved() { routePicks.clear() }
+        function onModelReset() { routePicks.clear() }
+    }
+    Connections {
+        target: StyleListModel
+        function onRowsInserted() { routePicks.clear() }
+        function onRowsRemoved() { routePicks.clear() }
+        function onModelReset() { routePicks.clear() }
+    }
+    Connections {
+        target: OutputListModel
+        function onRowsInserted() { routePicks.clear() }
+        function onRowsRemoved() { routePicks.clear() }
+        function onModelReset() { routePicks.clear() }
+    }
+    SelectionBar {
+        selection: routePicks
+        anchors.horizontalCenter: canvas.horizontalCenter
+        anchors.bottom: canvas.bottom
+        anchors.bottomMargin: 16
+        actions: [
+            { id: "duplicate", label: qsTr("Duplicate"),
+              enabled: root.routePickedBuses.length + root.routePickedStyles.length > 0 },
+            { id: "unboard", label: qsTr("Take off board"),
+              enabled: root.routePickedBuses.length + root.routePickedStyles.length > 0 },
+            { id: "delete", label: qsTr("Delete"), danger: true,
+              enabled: root.routePickedBuses.length + root.routePickedStyles.length + root.routePickedOutputs.length > 0 }
+        ]
+        onTriggered: (id) => {
+            const buses = root.routePickedBuses.slice(), styles = root.routePickedStyles.slice()
+            if (id === "duplicate") {
+                for (const r of buses) BusListModel.duplicateBus(r)
+                for (const r of styles) StyleListModel.duplicateStyle(r)
+                routePicks.clear()
+            } else if (id === "unboard") {
+                for (const r of buses) BusListModel.setBusOnBoard(r, false)
+                for (const r of styles) StyleListModel.setOnBoard(r, false)
+                routePicks.clear()
+            } else if (id === "delete") {
+                routeDeleteConfirm.buses = buses
+                routeDeleteConfirm.styles = styles
+                routeDeleteConfirm.outputs = root.routePickedOutputs.slice()
+                routeDeleteConfirm.open()
+            }
+        }
+    }
+    ConfirmDialog {
+        id: routeDeleteConfirm
+        property var buses: []
+        property var styles: []
+        property var outputs: []
+        title: qsTr("Delete %n card(s)?", "", routeDeleteConfirm.buses.length + routeDeleteConfirm.styles.length + routeDeleteConfirm.outputs.length)
+        message: qsTr("Deleted buses stop carrying what is routed into them, outputs using a deleted style are set to None, and deleted outputs release their buses.")
+        confirmLabel: qsTr("Delete")
+        onConfirmed: {
+            for (const r of routeDeleteConfirm.outputs) OutputListModel.removeOutput(r)
+            for (const r of routeDeleteConfirm.styles) StyleListModel.removeStyle(r)
+            for (const r of routeDeleteConfirm.buses) BusListModel.deleteBus(r)   // each offers its own Undo
+            routePicks.clear()
+            routeDeleteConfirm.close()
+        }
+        onDismissed: routeDeleteConfirm.close()
     }
 
     ConfirmDialog {

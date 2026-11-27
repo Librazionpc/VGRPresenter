@@ -64,8 +64,6 @@ Item {
     readonly property var settingsSubmenuItems: [
         { label: "General", key: "general" },
         { label: "Smart Config", key: "smart" },
-        // Screens are left out of Settings for now (see NavRail.qml).
-        // { label: "Screens", key: "outputs" },
         { label: "Styles", key: "styles" },
         { label: "Audio & Video", key: "av" },
         { label: "Routing", key: "routing" },

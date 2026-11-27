@@ -48,7 +48,7 @@ Item {
     property string selectedId: ""
 
     // Fired when "Select" is clicked, carrying the picked style's id
-    // ("" = None) into the caller (OutputsScreen maps it to the output).
+    // ("" = None) into the caller (Routing maps it to the output).
     signal applied(string styleId)
     signal cancelled()
 

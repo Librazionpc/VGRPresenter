@@ -60,6 +60,8 @@ ReferencePane {
         readonly property var isFavourite: (bookId, chapter) => TheTableService.isSermonFavourite(bookId, chapter)
         readonly property var setFavourite: (bookId, chapter, on) => TheTableService.setSermonFavourite(bookId, chapter, on)
         readonly property var noteUsed: (bookId, chapter) => TheTableService.noteSermonUsed(bookId, chapter)
+        // A History row as a list-variable entry (Functions · Variables): the citation plus the paragraphs read.
+        readonly property var historyEntry: (bookId, chapter) => TheTableService.historyEntry(bookId, chapter)
         // THE PARAGRAPHS READ in a sermon: the pane reports the pick (sparse "1, 15, 16" or a
         // stretch 23–30 — the service folds it into runs), and the rows below are what a rail
         // row words it with ("1, 15, 16, 23-30").

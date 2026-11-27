@@ -18,7 +18,8 @@ Item {
 
     // `anchor` is the category button, so the host can open its menu right there.
     signal editRequested()
-    signal activated()
+    // (the click's modifiers: Ctrl / Shift are multi-select clicks, see SelectionModel.clickWith)
+    signal activated(int modifiers)
     signal opened()
     signal categoryRequested(Item anchor)
     signal renameRequested()
@@ -52,13 +53,29 @@ Item {
     }
 
     // Above the hover area, below the card: the buttons on the preview keep their clicks, the rest of the preview is the handle.
+    // (Every card takes the click — the multi-select needs it — but only a card with a drag kind drags.)
     DragSource {
         anchors.fill: parent
-        enabled: root.dragKind !== ""
+        dragEnabled: root.dragKind !== ""
         payload: ({ kind: root.dragKind, items: [{ ref: root.design.id, name: root.design.name }] })
+        payloadProvider: root.payloadProvider
         label: root.design.name ?? ""
-        onActivated: root.activated()
+        onActivated: (modifiers) => root.activated(modifiers)
         onOpened: root.opened()
+    }
+    // A multi-selected card drags every selected card along: the pane hands this in.
+    property var payloadProvider: null
+    // Selected in the pane's multi-selection (an accent ring round the card).
+    property bool picked: false
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: 3
+        z: 10
+        visible: root.picked
+        color: Qt.alpha(Theme.accent, 0.10)
+        radius: 8
+        border.width: 2
+        border.color: Theme.accent
     }
 
     Rectangle {

@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "services/ReaderRecord.h"
+#include "services/ReadLog.h"
 #include "services/SlideBuilder.h"
 
 #include <QByteArray>
@@ -143,6 +144,9 @@ public:
     // the lists the pane draws from them.
     // [{ key, bookId, book, chapter, citation }] — newest first / most used first.
     Q_INVOKABLE QVariantList recentChapters(const QString &bibleId) const;
+    // PUSHING HISTORY into a list variable (Functions · Variables): one chapter as a list entry —
+    // { source, key, bookId, chapter, label, parts, usedAt }, `parts` naming the verses that went on air.
+    Q_INVOKABLE QVariantMap historyEntry(const QString &bibleId, const QString &bookId, int chapter) const;
     Q_INVOKABLE QVariantList favouriteChapters(const QString &bibleId) const;
     Q_INVOKABLE QVariantList frequentChapters(const QString &bibleId) const;
     Q_INVOKABLE int recentChapterCount(const QString &bibleId) const;
@@ -151,6 +155,15 @@ public:
     Q_INVOKABLE bool isChapterFavourite(const QString &bookId, int chapter) const;
     Q_INVOKABLE bool setChapterFavourite(const QString &bookId, int chapter, bool on);
     Q_INVOKABLE void noteChapterUsed(const QString &bookId, int chapter);
+    // THE VERSES THAT WENT ON AIR, per chapter — the same shared ReadLog as The Table's paragraphs, in
+    // this tab's own record file (see ReadLog.h). Same calls, same shapes, so History treats both alike.
+    Q_INVOKABLE void notePartsRead(const QString &bookId, int chapter, const QVariantList &numbers);
+    Q_INVOKABLE QVariantList readParts(const QString &bookId, int chapter) const;
+    Q_INVOKABLE QString readPartsLabel(const QString &bookId, int chapter) const;
+    Q_INVOKABLE bool isPartRead(const QString &bookId, int chapter, int number) const;
+    Q_INVOKABLE QVariantList readIncludedNumbers(const QString &bookId, int chapter) const;
+    Q_INVOKABLE bool setPartReadIncluded(const QString &bookId, int chapter, int number, bool on);
+    Q_INVOKABLE bool isPartReadIncluded(const QString &bookId, int chapter, int number) const;
 
     // ---- installing ----
     // Asks for a Bible file (json / xml / osis / usfm / txt) and installs it. Returns true when one was installed.
@@ -337,4 +350,5 @@ private:
     const QVariantList &chapterRows(const QString &bibleId) const;
     QVariantList buildChapterRows(const QString &bibleId) const;
     mutable ReaderRecord record_;
+    mutable ReadLog reads_{record_};   // the verses that went on air (ReadLog.h)
 };

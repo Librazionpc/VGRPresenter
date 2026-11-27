@@ -1,6 +1,7 @@
 import QtQuick
 import VGRPresenterUI
 import "../shortcuts"
+import "HistoryWindow.js" as HistoryWindow
 
 Item {
     id: root
@@ -33,6 +34,10 @@ Item {
     // "Convert to show": the show's name and its slides ([{ title, background, blocks }]), from the engine.
     signal convertToShowRequested(string name, var slides)
     signal goLiveRequested(string name, var slides)
+    // A SHOW built on this pane from the paragraphs left ON in History ("Make show"): it is already a file
+    // in the Shows library (category "Converted history") — the host opens it BY PATH on the Edit canvas, through
+    // the usual unsaved-changes guard.
+    signal dynamicShowBuilt(string path)
     // A suggestion row from the tab search box was accepted — carried up so the host can
     // route it back into the pane that offered it (see applySuggestion).
     signal suggestionChosen(var ref)
@@ -141,7 +146,7 @@ Item {
     // ONE list per section, from the adapter — [{ key, bookId, chapter, citation }]. Both
     // tabs read their own record service, so the list a section draws and the badge on its
     // row come from the same rows.
-    readonly property var sectionRows: {
+    readonly property var allSectionRows: {
         root.engineRevision
         root.userRevision
         root.sourceId          // (the rows are cited from the open source)
@@ -149,17 +154,959 @@ Item {
             return []
         return root.adapter.sectionRows(root.activeSection) || []
     }
+
+    // ---- HISTORY BY DAY ----------------------------------------------------------------------------
+    // Every History row carries when it was last used (`usedAt`, epoch ms). The History section's
+    // header picks ONE day ("All dates" by default) and the list shows only that day's sermons — the
+    // same day the header's Push button sends to a list variable. A day is its local midnight in ms.
+    property string historyDay: "all"          // "all", or String(local midnight of the day)
+    readonly property bool dayFiltering: root.activeSection === "history" && root.canPush
+    // History is a list in its own right: it takes the room the paragraph column would have, and a
+    // sermon is READ in Sermons (that is what the section is for) — a click on a History row opens the
+    // sermon there, so the paragraphs never sit squeezed beside a two-line list.
+    readonly property bool fullWidthSection: root.dayFiltering
+    // ---- WHAT A PUSH SENDS: which sermons, and which paragraphs of each ------------------------------
+    // Every sermon of the list is switched ON until the reader switches it off; a sermon's paragraphs
+    // start as the ones read (what the tab recorded) and the reader ticks the rest by hand. These
+    // choices are for the NEXT push only — nothing here is saved or written to the record.
+    property var historyOff: ({})        // sermon key -> true when switched off
+    property var partPicks: ({})         // sermon key -> { "<number>": true } — the reader's own paragraph picks
+    property string historyExpandedKey: ""
+    property int pickRevision: 0
+    function sermonPicked(key) {
+        void root.pickRevision
+        return root.historyOff[String(key)] !== true
+    }
+    function setSermonPicked(key, on) {
+        const next = Object.assign({}, root.historyOff)
+        if (on)
+            delete next[String(key)]
+        else
+            next[String(key)] = true
+        root.historyOff = next
+        root.pickRevision++
+    }
+    function pickedSermonCount() {
+        void root.pickRevision
+        let n = 0
+        for (const r of root.sectionRows)
+            if (root.historyOff[String(r.key)] !== true)
+                ++n
+        return n
+    }
+    function setAllSermonsPicked(on) {
+        const next = {}
+        if (!on)
+            for (const r of root.sectionRows)
+                next[String(r.key)] = true
+        root.historyOff = next
+        root.pickRevision++
+    }
+    // The paragraphs the tab recorded as read (and still includes) for a sermon: [numbers].
+    function readNumbersOf(row) {
+        const ad = root.adapter
+        if (!(ad && ad.readIncludedNumbers))
+            return []
+        return (ad.readIncludedNumbers(String(row.bookId), Number(row.chapter)) || []).map((n) => Number(n))
+    }
+    // The paragraphs that would be pushed for a sermon: the reader's own picks, else the ones read.
+    function pickedNumbersOf(row) {
+        void root.pickRevision
+        const own = root.partPicks[String(row.key)]
+        const numbers = own !== undefined ? Object.keys(own).map((k) => Number(k)) : root.readNumbersOf(row)
+        return numbers.sort((a, b) => a - b)
+    }
+    // [1, 2, 3, 4, 5, 9] -> "1-5, 9"  (the words the rail and a slide use)
+    function partsLabel(numbers) { return HistoryWindow.partsLabel(numbers) }
+    function partsTextOf(row) {
+        return root.partsLabel(root.pickedNumbersOf(row))
+    }
+    // The paragraphs the record has been through and this row leaves OUT of a show: read \u2212 on air.
+    function excludedCountOf(row) {
+        void root.pickRevision
+        void root.userRevision
+        const ad = root.adapter
+        if (!(ad && ad.readParts))
+            return 0
+        let ever = 0
+        for (const run of ad.readParts(String(row.bookId), Number(row.chapter)) || [])
+            ever += Math.max(0, Number(run.last) - Number(run.first) + 1)
+        return Math.max(0, ever - root.pickedNumbersOf(row).length)
+    }
+    // Drop one of the reader's own picks for a sermon (its paragraphs then follow the record again).
+    function forgetPartPick(key, number) {
+        const own = root.partPicks[String(key)]
+        if (own === undefined || own[String(number)] === undefined)
+            return
+        const set = Object.assign({}, own)
+        delete set[String(number)]
+        const next = Object.assign({}, root.partPicks)
+        if (Object.keys(set).length === 0)
+            delete next[String(key)]
+        else
+            next[String(key)] = set
+        root.partPicks = next
+    }
+    function togglePart(row, number) {
+        const key = String(row.key)
+        const ad = root.adapter
+        const n = Number(number)
+        // A PARAGRAPH THE RECORD HAS BEEN THROUGH is switched on the record, not on a private pick: the
+        // History section's switch and the record's own readOff list are one and the same answer, so a
+        // paragraph turned off here is off for the push and for a show built from the reads too.
+        if (ad && ad.isPartRead && ad.setPartReadIncluded
+                && ad.isPartRead(String(row.bookId), Number(row.chapter), n)) {
+            const on = ad.isPartReadIncluded
+                       ? ad.isPartReadIncluded(String(row.bookId), Number(row.chapter), n)
+                       : root.readNumbersOf(row).indexOf(n) >= 0
+            root.forgetPartPick(key, n)
+            ad.setPartReadIncluded(String(row.bookId), Number(row.chapter), n, !on)
+            root.pickRevision++
+            return
+        }
+        const current = root.pickedNumbersOf(row)
+        const set = {}
+        for (const n of current)
+            set[String(n)] = true
+        if (set[String(number)])
+            delete set[String(number)]
+        else
+            set[String(number)] = true
+        const next = Object.assign({}, root.partPicks)
+        next[key] = set
+        root.partPicks = next
+        // Choosing a paragraph is choosing its sermon.
+        const off = Object.assign({}, root.historyOff)
+        delete off[key]
+        root.historyOff = off
+        root.pickRevision++
+    }
+    // The paragraphs READ in a sermon, for the open row: [{ number, text, picked, read, excluded }];
+    // `picked` is what would be pushed, `excluded` the read ones left off a show.
+    function paragraphsOf(row) {
+        void root.pickRevision
+        const ad = root.adapter
+        if (!(ad && ad.chapter))
+            return []
+        const verses = ad.chapter(root.sourceId, String(row.bookId), Number(row.chapter)) || []
+        // ON AIR: the paragraphs that would go into a show / a push right now …
+        const held = {}
+        for (const n of root.pickedNumbersOf(row))
+            held[String(n)] = true
+        // … and READ AT ALL: every paragraph of every run the record has for this sermon, switched
+        // off ones included — that difference is what the row shows as "off".
+        const ever = {}
+        if (ad.readParts) {
+            for (const run of ad.readParts(String(row.bookId), Number(row.chapter)) || []) {
+                const first = Number(run.first)
+                const last = Number(run.last)
+                for (let i = first; i <= last; ++i)
+                    ever[String(i)] = true
+            }
+        }
+        const out = []
+        const seen = {}
+        for (const v of verses) {
+            const n = Number(v.number)
+            // ONLY THE PARAGRAPHS THAT WERE READ are listed — the rest of the sermon is not History.
+            if (!(n > 0) || seen[String(n)] || ever[String(n)] !== true)
+                continue
+            seen[String(n)] = true
+            const inShow = held[String(n)] === true
+            out.push({ number: n, text: String(v.text ?? ""), picked: inShow,
+                       read: ever[String(n)] === true,
+                       excluded: ever[String(n)] === true && !inShow })
+        }
+        return out
+    }
+    // ---- WHERE A PUSH GOES: the list variable chosen in the header -------------------------------------
+    // The reader names ONE target ("To: Today's History") and the Push button sends the picked sermons and
+    // paragraphs there. With nothing chosen the first list variable is the target; with none at all the
+    // button asks for one to be made.
+    property string pushTargetId: ""
+    readonly property var pushTarget: {
+        void ListVariableService.revision
+        if (root.pushTargetId === "")
+            return null
+        for (const v of FunctionsVariables.items)
+            if (String(v.id) === root.pushTargetId)
+                return v
+        return null
+    }
+    // The variables a push can go to: ALL of them, always — a variable is meant to be reused service after
+    // service (the dynamic show bound to it never needs editing). A list takes more entries from either tab
+    // (The Table and Scripture interleave by time); a text variable becomes a list when pushed into, and one
+    // holding typed words is asked about first (pushHistory).
+    function pushTargets() {
+        void ListVariableService.revision
+        const out = []
+        for (const v of FunctionsVariables.items)
+            if (String(v.name ?? "").trim() !== "")
+                out.push(v)
+        return out
+    }
+    function pushToTarget() {
+        const target = root.pushTarget
+        if (!target) {
+            EventBus.notify(qsTr("Choose a variable to push to. Variables are made in the Functions tab."),
+                            "info", qsTr("History"))
+            return
+        }
+        root.pushHistory("day:" + String(target.id), null)
+    }
+
+    // ---- AUTO PUSH: the variable follows History by itself ---------------------------------------------
+    // Two services in a day: at the start of the second press "Service started now" (or set the window to
+    // "10:00 – Now") and switch Auto on. Every change in the window — a new sermon or chapter used, more
+    // paragraphs or verses gone on air — is pushed by itself. A row switched OFF in History turns its entry
+    // off; an entry switched off by hand stays off (a push never turns one back on). Auto works from
+    // whichever section or tab is open, and stops when switched off.
+    //
+    // THE VARIABLE MATCHES THE WINDOW — there is no Add / Replace to choose. Every push (Auto or the Push
+    // button) adds what is in the window and takes out THIS tab's entries that fall outside it (the window
+    // moved, a new service began). The other tab's entries in the same variable are never touched.
+    property bool autoPush: false
+    // TODAY FOLLOWS THE CALENDAR. When the reader picked "Today", the window is the current service: it
+    // moves on by itself when "From" comes round again (and so does the variable, through the rule above).
+    property bool followToday: false
+    // When the current service began (see serviceStart), kept with the saved setting.
+    property real lastServiceStart: 0
+    Timer {
+        interval: 60000
+        repeat: true
+        running: root.followToday
+        onTriggered: {
+            // The window only moves when a NEW SERVICE begins (From came round again): only then is there
+            // anything for Auto to do. Every other minute is a no-op.
+            const start = root.serviceStart(Date.now())
+            if (start === root.lastServiceStart)
+                return
+            root.lastServiceStart = start
+            if (root.autoPush)
+                autoSyncTimer.restart()
+        }
+    }
+    // Take this tab's entries that fall outside the window out of `listId` (one call, one write:
+    // listvar::pruneSource touches only this tab's entries). `keep` may be handed in when the caller
+    // already resolved the window's entries.
+    function pruneToWindow(listId, keep) {
+        if (keep === undefined) {
+            keep = []
+            for (const r of root.windowRows()) {
+                const entry = root.adapter.historyEntry(String(r.bookId), Number(r.chapter))
+                if (entry && entry.key !== undefined)
+                    keep.push(String(entry.source) + ":" + String(entry.key))
+            }
+        }
+        ListVariableService.pruneSource(listId, String(root.adapter.contentType ?? ""), keep)
+    }
+    // UPSERT ONLY. Auto remembers, per History row, what it last sent (`autoSent`: row key -> { sig, eid },
+    // for the variable `autoSentList`). A row is sent again only when it is NEW to the window or CHANGED —
+    // its switch, its time used, or its on-air paragraphs. Rows already sent as they are cost nothing: no
+    // engine look-up, no push. Entries are taken out only when a row LEFT the window (or on the first run,
+    // which may be in a later service than the variable was filled in).
+    property var autoSent: ({})
+    property string autoSentList: ""
+    function autoRowSig(r) {
+        const picked = root.sermonPicked(r.key)
+        return (picked ? "1" : "0") + "|" + String(r.usedAt ?? "") + "|" + (picked ? root.partsTextOf(r) : "")
+    }
+    // What is in the variable right now, as Auto's memory (after a full push: nothing to re-send).
+    function rememberSent(listId) {
+        const sent = {}
+        for (const r of root.windowRows()) {
+            const entry = root.adapter.historyEntry(String(r.bookId), Number(r.chapter))
+            if (entry && entry.key !== undefined)
+                sent[r.key] = { sig: root.autoRowSig(r), eid: String(entry.source) + ":" + String(entry.key) }
+        }
+        root.autoSent = sent
+        root.autoSentList = listId
+    }
+    function setAutoPush(on) {
+        if (!on) {
+            root.autoPush = false
+            return
+        }
+        if (!root.pushTarget) {
+            EventBus.notify(qsTr("Choose the variable Auto should keep filling (To: ▾)."), "info", qsTr("History"))
+            return
+        }
+        // The first push, like the Push button. NO QUESTION — Auto is set up once and then runs
+        // under service pressure; a text variable holding words simply becomes the list (told, not asked).
+        root.pushHistory("day:" + String(root.pushTarget.id), null, true)
+        root.rememberSent(String(root.pushTarget.id))   // the next change is measured from here
+        root.autoPush = true
+    }
+    function autoSync() {
+        if (!root.autoPush || !root.canPush)
+            return
+        const target = root.pushTarget
+        if (!target)
+            return
+        const listId = String(target.id)
+        // A different variable (or the first run since launch): nothing has been sent to it yet.
+        const firstRun = root.autoSentList !== listId
+        if (firstRun) {
+            root.autoSent = ({})
+            root.autoSentList = listId
+        }
+        // Auto never stops to ask: a text variable it is pointed at becomes a list (its words replaced).
+        if (!FunctionsVariables.isList(target)) {
+            const words = String(target.text ?? "").trim()
+            FunctionsVariables.makeList(listId, true)
+            if (words !== "")
+                EventBus.notify(qsTr("“%1” is now a list filled from History (it held “%2”).")
+                                .arg(String(target.name)).arg(words), "info", qsTr("History"))
+        }
+        const before = root.autoSent
+        const now = {}
+        const entries = []
+        for (const r of root.windowRows()) {
+            const sig = root.autoRowSig(r)
+            const sent = before[r.key]
+            if (sent && sent.sig === sig) {
+                now[r.key] = sent          // already in the variable as it is: not sent again
+                continue
+            }
+            const entry = root.adapter.historyEntry(String(r.bookId), Number(r.chapter))
+            if (!entry || entry.key === undefined)
+                continue
+            const eid = String(entry.source) + ":" + String(entry.key)
+            now[r.key] = { sig: sig, eid: eid }
+            if (root.sermonPicked(r.key)) {
+                entry.parts = root.partsTextOf(r)
+                entries.push(entry)        // new, or its paragraphs / time changed
+            } else {
+                ListVariableService.setEntryOn(listId, eid, false)   // switched off in History
+            }
+        }
+        if (entries.length > 0)
+            ListVariableService.push(listId, entries)   // the upsert: adds / refreshes, keeps every switch
+        // The variable matches the window: a row that LEFT it (the window moved, a new service began) takes
+        // this tab's entry out — Sunday's service does not sit under Wednesday's. The first run checks too.
+        let left = firstRun
+        for (const key in before)
+            if (!(key in now)) {
+                left = true
+                break
+            }
+        if (left) {
+            const keep = []
+            for (const key in now)
+                keep.push(now[key].eid)
+            root.pruneToWindow(listId, keep)
+        }
+        root.autoSent = now
+    }
+    // Settle first: one read can move the record several times in a row.
+    Timer {
+        id: autoSyncTimer
+        interval: 600
+        onTriggered: root.autoSync()
+    }
+    onHistoryAllRowsChanged: if (root.autoPush) autoSyncTimer.restart()
+    onPickRevisionChanged: if (root.autoPush) autoSyncTimer.restart()
+    onHistoryFromMinChanged: { if (root.autoPush) autoSyncTimer.restart(); root.saveHistoryAuto() }
+    onHistoryToMinChanged: { if (root.autoPush) autoSyncTimer.restart(); root.saveHistoryAuto() }
+    onHistoryDayChanged: { if (root.autoPush) autoSyncTimer.restart(); root.saveHistoryAuto() }
+    onAutoPushChanged: { if (root.autoPush) autoSyncTimer.restart(); root.saveHistoryAuto() }
+    onPushTargetIdChanged: { root.saveHistoryAuto(); root.shareTarget() }
+    // ONE VARIABLE FOR BOTH TABS. The variable chosen in one tab is remembered in the other's saved setting
+    // too (by its id, so renaming the variable changes nothing), and a tab takes a choice written to its own
+    // setting from outside (adoptOwnWindow). Auto stays per tab.
+    function shareTarget() {
+        if (!root.historyAutoRestored || !SettingsService.ready || root.pushTargetId === "")
+            return
+        const otherKey = root.windowLeads ? "session.scriptureHistoryAuto" : "session.tableHistoryAuto"
+        let s = {}
+        try {
+            const raw = String(SettingsService.values[otherKey] ?? "")
+            s = raw !== "" ? JSON.parse(raw) : {}
+        } catch (e) {
+            console.warn("ReferencePane: the other tab's History setting could not be read — " + e)
+            s = {}
+        }
+        if (String(s.target ?? "") === root.pushTargetId)
+            return
+        s.target = root.pushTargetId
+        SettingsService.setValue(otherKey, JSON.stringify(s))
+    }
+
+    // ---- AUTO STAYS ON ACROSS A RESTART ----------------------------------------------------------------
+    // Auto, its variable, the day and the time window are kept per tab under "session.<tab>HistoryAuto"
+    // (declared in AppSettings). TODAY is kept as "today", so the next morning the window is that day's,
+    // not a stale date. Coming back on, Auto just resumes following History.
+    readonly property string historyAutoKey: (root.adapter && root.adapter.contentType)
+        ? "session." + String(root.adapter.contentType) + "HistoryAuto" : ""
+    property bool historyAutoRestored: false
+    function saveHistoryAuto() {
+        if (root.historyAutoKey === "" || !root.historyAutoRestored || !SettingsService.ready)
+            return
+        const text = JSON.stringify({
+            auto: root.autoPush,
+            target: root.pushTargetId,
+            day: root.followToday ? "today" : root.historyDay,
+            // the service this was last written in
+            lastStart: root.followToday ? root.serviceStart(Date.now()) : 0,
+            from: root.historyFromMin,
+            to: root.historyToMin,
+            override: root.windowOverride   // (a following tab: its own time instead of The Table's)
+        })
+        if (String(SettingsService.values[root.historyAutoKey] ?? "") !== text)
+            SettingsService.setValue(root.historyAutoKey, text)
+    }
+    function restoreHistoryAuto() {
+        if (root.historyAutoRestored || root.historyAutoKey === "" || !SettingsService.ready)
+            return
+        const raw = String(SettingsService.values[root.historyAutoKey] ?? "")
+        if (raw !== "") {
+            try {
+                const s = JSON.parse(raw)
+                root.pushTargetId = String(s.target ?? "")
+                // Nothing chosen in this tab yet: take the variable chosen in the other one.
+                if (root.pushTargetId === "") {
+                    try {
+                        const other = JSON.parse(String(SettingsService.values[root.windowLeads ? "session.scriptureHistoryAuto"
+                                                                                                 : "session.tableHistoryAuto"] ?? "") || "{}")
+                        root.pushTargetId = String(other.target ?? "")
+                    } catch (e2) {
+                        console.warn("ReferencePane: the other tab's History setting could not be read — " + e2)
+                    }
+                }
+                const today = String(root.dayStartOf(Date.now()))
+                root.followToday = s.day === "today"
+                root.historyDay = root.followToday ? today : String(s.day ?? "all")
+                root.historyFromMin = Number(s.from ?? 0)
+                root.historyToMin = Number(s.to ?? -1)
+                root.windowOverride = s.override === true
+                // Set up for Sunday's 10:00 service, opened on Wednesday after 10:00: the window is now
+                // Wednesday's service, so the next push takes Sunday's entries out (the variable matches the
+                // window). Opened at 01:00 after a 22:00 service: still the same one.
+                if (root.followToday)
+                    root.lastServiceStart = root.serviceStart(Date.now())
+                root.autoPush = s.auto === true && root.pushTargetId !== ""
+            } catch (e) {
+                console.warn("ReferencePane: History auto push could not be read back — " + e)
+            }
+        }
+        root.historyAutoRestored = true   // from here on every change is written
+        root.applyLeadWindow()            // a following tab takes The Table's window (unless overridden)
+    }
+    // (SettingsService announces `ready` through `changed`; the restore runs once, then returns at once.)
+    Connections {
+        target: SettingsService
+        enabled: !root.historyAutoRestored
+        function onChanged() { root.restoreHistoryAuto() }
+    }
+    onHistoryAutoKeyChanged: root.restoreHistoryAuto()
+
+    // ---- ONE TIME WINDOW FOR BOTH TABS -------------------------------------------------------------------
+    // The Table's day and time window LEAD: Scripture follows them (read from The Table's saved
+    // "session.tableHistoryAuto", live), so one service window covers both. Setting Scripture's own day or
+    // time in its tab is an OVERRIDE — kept until the top bar's "Service started now" sets both again.
+    readonly property bool windowLeads: !!root.adapter && String(root.adapter.contentType ?? "") === "table"
+    readonly property string leadWindowKey: "session.tableHistoryAuto"
+    property bool windowOverride: false
+    function applyLeadWindow() {
+        if (root.windowLeads || root.windowOverride || !SettingsService.ready)
+            return
+        const raw = String(SettingsService.values[root.leadWindowKey] ?? "")
+        if (raw === "")
+            return
+        try {
+            const s = JSON.parse(raw)
+            root.followToday = s.day === "today"
+            root.historyDay = root.followToday ? String(root.dayStartOf(Date.now())) : String(s.day ?? "all")
+            root.historyFromMin = Number(s.from ?? 0)
+            root.historyToMin = Number(s.to ?? -1)
+        } catch (e) {
+            console.warn("ReferencePane: The Table's History time could not be read — " + e)
+        }
+    }
+    // Every change the READER makes to the window comes through here (the day menu, the time pickers, the
+    // quick buttons): in a following tab it becomes an override.
+    function userSetWindow(changes) {
+        if (changes.followToday !== undefined)
+            root.followToday = changes.followToday
+        if (changes.day !== undefined)
+            root.historyDay = String(changes.day)
+        if (changes.from !== undefined)
+            root.historyFromMin = Number(changes.from)
+        if (changes.to !== undefined)
+            root.historyToMin = Number(changes.to)
+        if (!root.windowLeads)
+            root.windowOverride = true
+        root.saveHistoryAuto()
+    }
+    // (The quick button — "Service started now" — is in the app's top bar, AppHeader: it writes BOTH tabs'
+    // window and clears Scripture's override, so after a press both tabs count from the same minute.)
+    Connections {
+        target: SettingsService
+        enabled: !root.windowLeads
+        function onValueChanged(key) {
+            if (key === root.leadWindowKey)
+                root.applyLeadWindow()
+        }
+    }
+    // A tab takes a window written to its OWN setting from outside it (the top bar's button writes both
+    // tabs' settings directly, with Scripture's override cleared). Its own writes come back here too, and
+    // change nothing.
+    function adoptOwnWindow() {
+        if (!root.historyAutoRestored || !SettingsService.ready)
+            return
+        const raw = String(SettingsService.values[root.historyAutoKey] ?? "")
+        if (raw === "")
+            return
+        try {
+            const s = JSON.parse(raw)
+            if (!root.windowLeads && root.windowOverride !== (s.override === true))
+                root.windowOverride = s.override === true
+            if (String(s.target ?? "") !== "" && root.pushTargetId !== String(s.target))
+                root.pushTargetId = String(s.target)   // chosen in the other tab
+            const followToday = s.day === "today"
+            const day = followToday ? String(root.dayStartOf(Date.now())) : String(s.day ?? "all")
+            if (root.followToday !== followToday)
+                root.followToday = followToday
+            if (root.historyDay !== day)
+                root.historyDay = day
+            if (root.historyFromMin !== Number(s.from ?? 0))
+                root.historyFromMin = Number(s.from ?? 0)
+            if (root.historyToMin !== Number(s.to ?? -1))
+                root.historyToMin = Number(s.to ?? -1)
+        } catch (e) {
+            console.warn("ReferencePane: this tab's History time could not be read — " + e)
+        }
+    }
+    Connections {
+        target: SettingsService
+        enabled: root.historyAutoRestored
+        function onValueChanged(key) {
+            if (key === root.historyAutoKey)
+                root.adoptOwnWindow()
+        }
+    }
+
+    function openHistoryRow(row) {
+        if (!row)
+            return
+        const browse = root.browseSections.length > 0 ? String(root.browseSections[0]) : ""
+        if (browse !== "")
+            root.section = browse
+        root.openSermonRow(row)
+    }
+    // (The window arithmetic lives in HistoryWindow.js, tested on its own by tools/tests/history_window_test.mjs.)
+    function dayStartOf(ms) { return HistoryWindow.dayStartOf(ms) }
+    function dayEndOf(startMs) { return HistoryWindow.dayEndOf(startMs) }
+    function dayName(startMs) {
+        const today = root.dayStartOf(Date.now())
+        if (Number(startMs) === today)
+            return qsTr("Today")
+        if (Number(startMs) === root.dayStartOf(today - 12 * 3600 * 1000))
+            return qsTr("Yesterday")
+        const d = new Date(Number(startMs))
+        // (the year only when it is not this one, so the day picker's entries are not cut short)
+        return Qt.formatDate(d, d.getFullYear() === new Date().getFullYear() ? "ddd d MMM" : "ddd d MMM yyyy")
+    }
+    // How many History rows a day holds INSIDE the time window — the number the list will show when that
+    // day is picked (Today = the current service). A day's raw total would promise rows the window hides.
+    function windowCountOf(dayStart) {
+        const isToday = Number(dayStart) === root.dayStartOf(Date.now())
+        const range = HistoryWindow.range(isToday ? "today" : String(dayStart),
+                                          root.historyFromMin, root.historyToMin, Date.now())
+        let n = 0
+        for (const r of root.historyAllRows)
+            if (HistoryWindow.inRange(Number(r.usedAt), range))
+                ++n
+        return n
+    }
+    // THE HISTORY ROWS, whatever section is open — the auto push follows History while the reader is in
+    // Sermons (or another tab), so the day, the time window and the push must not depend on the list shown.
+    // Only built while something looks at it — the History section open, or Auto following it. In
+    // Sermons with Auto off, a go-live does not rebuild History, its day picker and its counts.
+    readonly property bool historyWanted: root.activeSection === "history" || root.autoPush
+    readonly property var historyAllRows: {
+        root.engineRevision
+        root.userRevision
+        root.sourceId
+        if (!root.historyWanted || !root.canPush || !root.adapter.sectionRows)
+            return []
+        return root.adapter.sectionRows("history") || []
+    }
+    // The History rows inside the chosen day and time window (all of them for "All dates").
+    function windowRows() {
+        if (root.effectiveDay === "all")
+            return root.historyAllRows
+        const range = root.dayRange()
+        return root.historyAllRows.filter((r) => Number(r.usedAt) >= range.from && Number(r.usedAt) < range.to)
+    }
+    // The days that have History, newest first: [{ start, name, count }].
+    readonly property var historyDays: {
+        const out = []
+        for (const row of root.historyAllRows) {
+            if (row.usedAt === undefined)
+                continue
+            const start = root.dayStartOf(row.usedAt)
+            const last = out.length > 0 ? out[out.length - 1] : null
+            if (last && last.start === start)
+                ++last.count
+            else
+                out.push({ start: start, name: root.dayName(start), count: 1 })
+        }
+        return out
+    }
+    // The chosen day, or "all" when it has no History any more.
+    readonly property string effectiveDay: {
+        if (root.followToday)
+            return "today"   // the current SERVICE (see serviceStart), not a calendar date
+        if (root.historyDay === "all")
+            return "all"
+        for (const d of root.historyDays)
+            if (String(d.start) === root.historyDay)
+                return root.historyDay
+        return "all"
+    }
+    readonly property string effectiveDayName: {
+        if (root.effectiveDay === "all")
+            return qsTr("All dates")
+        if (root.effectiveDay === "today")
+            return qsTr("Today")
+        return root.dayName(Number(root.effectiveDay))
+    }
+    // [from, to) of the chosen day in epoch ms; to = 0 means no end ("all dates").
+    // THE TIME FRAME within the chosen day: "00:00 – now", or "00:00 – 11:30", or "09:00 – 12:00". In
+    // minutes after midnight; `historyToMin` -1 = "now" (the end of the day — nothing is used later than
+    // now anyway). The list, its counts and Push all use the same window.
+    property int historyFromMin: 0
+    property int historyToMin: -1
+    function clockText(minutes) { return HistoryWindow.clockText(minutes) }
+    // Every half hour of the day, as SelectField options.
+    function timeOptions(withNow) {
+        const out = []
+        if (withNow)
+            out.push({ label: qsTr("Now"), value: "-1" })
+        for (let m = withNow ? 30 : 0; m < 24 * 60; m += 30)
+            out.push({ label: root.clockText(m), value: String(m) })
+        return out
+    }
+    // TODAY = THE CURRENT SERVICE: it began at the most recent "From" time, which can be yesterday — a
+    // 22:00 service is still the same service at 01:00. The next one begins when "From" comes round again.
+    function serviceStart(nowMs) { return HistoryWindow.serviceStart(nowMs, root.historyFromMin) }
+    function dayRange() {
+        return HistoryWindow.range(root.effectiveDay, root.historyFromMin, root.historyToMin, Date.now())
+    }
+    readonly property var sectionRows: root.dayFiltering ? root.windowRows() : root.allSectionRows
+    // A row's "when": the time for today's rows, the day for older ones.
+    function usedAtText(ms) {
+        const t = Number(ms)
+        if (!(t > 0))
+            return ""
+        return root.dayStartOf(t) === root.dayStartOf(Date.now())
+               ? Qt.formatTime(new Date(t), "h:mm ap") : Qt.formatDate(new Date(t), "d MMM")
+    }
     function sectionEmptyText() {
         if (root.adapter && root.adapter.sectionEmptyText)
             return root.adapter.sectionEmptyText(root.activeSection)
         if (root.activeSection === "history")
-            return qsTr("No sermons opened yet — a sermon you open or put on air lands here.")
+            return root.allSectionRows.length > 0
+                   ? (root.historyFromMin > 0 || root.historyToMin >= 0
+                      ? qsTr("Nothing was used on this day between %1 and %2.")
+                            .arg(root.clockText(root.historyFromMin))
+                            .arg(root.historyToMin < 0 ? qsTr("now") : root.clockText(root.historyToMin))
+                      : qsTr("Nothing was used on this day."))
+                   : qsTr("No sermons opened yet — a sermon you open or put on air lands here.")
         if (root.activeSection === "favourite")
             return qsTr("Nothing starred yet — star a paragraph with the ☆ beside its pencil, or a sermon with the ☆ beside its name.")
         if (root.activeSection === "frequent")
             return qsTr("Nothing used yet — the sermons you use most gather here.")
         return ""
     }
+    // ---- PUSHING HISTORY into a list variable (Functions · Variables) -----------------------------
+    // A tab whose adapter can hand over a History row as a list entry (historyEntry) lets its History
+    // be pushed into a LIST variable: the sermons switched on, each with the paragraphs picked. The entries (citation + the paragraphs read) are the tab's; where they go, and
+    // how a slide draws them, is the variable's (ListVariableService). Nothing here edits the record.
+    readonly property bool canPush: !!(root.adapter && root.adapter.historyEntry)
+    // A tab whose adapter knows its READ PARAGRAPHS (readParts / isPartReadIncluded /
+    // setPartReadIncluded) can turn one on or off from a History row itself: the run stays in
+    // the record — the reader did read it — only the paragraphs left ON go into a show.
+    readonly property bool canReadToggle: !!(root.adapter && root.adapter.readParts
+                                             && root.adapter.setPartReadIncluded
+                                             && root.adapter.isPartReadIncluded)
+    // Which History rows have their paragraph chips open (see the section delegate): a toggle
+    // re-publishes the record, the list's model is re-cut, and the row must re-open where it was.
+    property var readOpenRows: ({})
+    function toggleReadOpen(key) {
+        const want = String(key)
+        const next = Object.assign({}, root.readOpenRows)
+        if (next[want] === true)
+            delete next[want]
+        else
+            next[want] = true
+        root.readOpenRows = next
+    }
+    property var pushRow: null   // the History row the menu was opened on
+    // scope "one" = the clicked row; "day" = every sermon of the day chosen in the header.
+    // The right-click menu of one History row: push JUST that sermon (with its picked paragraphs).
+    function pushMenuModel(scope) {
+        const out = []
+        for (const v of root.pushTargets())
+            out.push({ id: scope + ":" + v.id, label: qsTr("Push to \u201C%1\u201D").arg(String(v.name)) })
+        return out
+    }
+    // REUSABLE VARIABLES: the same variable (and the dynamic show bound to it) is refilled every service
+    // instead of a new one being made — the header's Push makes it match the window (see pruneToWindow).
+    // A text variable that already HAS words is asked about first.
+    property var pendingPush: null     // { action, row } waiting on the replace-the-words question
+    function pushHistory(action, row, wordsConfirmed) {
+        if (!root.canPush)
+            return
+        const at = String(action).indexOf(":")
+        const scope = String(action).slice(0, at)
+        let listId = String(action).slice(at + 1)
+        // The sermons switched on (or the one clicked), each with exactly the paragraphs picked for it.
+        const rows = scope === "day" ? root.windowRows().filter((r) => root.sermonPicked(r.key)) : [row]
+        const entries = []
+        for (const r of rows) {
+            const entry = root.adapter.historyEntry(String(r.bookId), Number(r.chapter))
+            if (!entry || entry.key === undefined)
+                continue
+            entry.parts = root.partsTextOf(r)
+            entries.push(entry)
+        }
+        if (entries.length === 0) {
+            EventBus.notify(scope === "day" ? qsTr("No sermon is switched on to push.")
+                                            : qsTr("That sermon could not be found to push."), "info", qsTr("History"))
+            return
+        }
+        if (listId === "") {
+            EventBus.notify(qsTr("Choose a variable to push to. Variables are made in the Functions tab."),
+                            "info", qsTr("History"))
+            return
+        }
+        // A text variable becomes a list variable the moment something is pushed into it. One that holds
+        // typed words is asked about first (the words would be replaced), then pushed on the answer.
+        for (const v of FunctionsVariables.items) {
+            if (String(v.id) !== listId || FunctionsVariables.isList(v))
+                continue
+            if (!FunctionsVariables.isEmpty(v) && wordsConfirmed !== true) {
+                root.pendingPush = { action: scope + ":" + listId, row: row }
+                replaceWordsConfirm.variableName = String(v.name)
+                replaceWordsConfirm.words = String(v.text ?? "")
+                replaceWordsConfirm.open()
+                return
+            }
+            FunctionsVariables.makeList(listId, true)
+        }
+        root.pushTargetId = listId   // the next push goes where this one did
+        const moved = ListVariableService.push(listId, entries)
+        // The header's Push makes the variable match the window (this tab's entries outside it go); a
+        // single row pushed from its menu only adds that row.
+        if (scope === "day")
+            root.pruneToWindow(listId)
+        let name = listId
+        for (const v of FunctionsVariables.items)
+            if (v.id === listId)
+                name = String(v.name)
+        EventBus.notify(moved > 0
+                        ? qsTr("Pushed %n entries to \u201C%1\u201D.", "", moved).arg(name)
+                        : qsTr("\u201C%1\u201D already has that.").arg(name), "info", qsTr("History"))
+    }
+
+    // ---- A SLIDE SHOW FROM THE PARAGRAPHS LEFT ON ----------------------------------------------------
+    // "Make show": every sermon switched on in History contributes the paragraphs still ON for it (not the
+    // ones turned off), and the slides those make become ONE show in the Shows library, in its own
+    // category "Converted history" — a show like any other there, styled by the show template. Written to its own
+    // file, so whatever is open on the Edit canvas is untouched until the host opens this one by path.
+    property var showBuildJobs: ({})   // job token -> { path, name, summary, reopen }
+    readonly property bool canBuildShow: !!(root.adapter && root.adapter.slides) && root.dayFiltering
+    // ONE SHOW PER SERVICE, UPSERTED. Make show writes "Reads \u00b7 <the service's date>" in Converted history;
+    // pressed again (more read, a sermon switched off, the show edited in between) it UPDATES that show
+    // instead of making another:
+    //   * each slide carries which sermon / chapter it came from and which paragraphs (fill.historyKey /
+    //     historyParts \u2014 ShowConverter keeps them in the file),
+    //   * a sermon whose paragraphs are unchanged keeps its slides AS THEY ARE in the show (your edits stay),
+    //   * a sermon with more or other paragraphs gets fresh slides; a new sermon is added at the end; one
+    //     switched off goes,
+    //   * slides you added yourself stay where they were, and the other tab's slides are never touched.
+    // Nothing opens by itself (so an unsaved show on the Edit canvas is never interrupted): a notice says
+    // what changed and carries "Open".
+    function readsShowName() {
+        const day = root.effectiveDay
+        if (day === "all")
+            return qsTr("Reads \u00b7 All dates")
+        const start = day === "today" ? root.serviceStart(Date.now()) : Number(day)
+        return qsTr("Reads \u00b7 %1").arg(Qt.formatDate(new Date(start), "ddd d MMM yyyy"))
+    }
+    function buildShowFromReads() {
+        if (!root.canBuildShow)
+            return
+        const tab = String(root.adapter.contentType ?? "")
+        const groups = []
+        for (const row of root.sectionRows) {
+            if (row.number !== undefined || !root.sermonPicked(row.key))
+                continue
+            const numbers = root.pickedNumbersOf(row)
+            if (numbers.length === 0)
+                continue
+            const made = root.adapter.slides(root.sourceId, String(row.bookId), Number(row.chapter), numbers) || []
+            if (made.length === 0)
+                continue
+            const key = tab + ":" + String(row.bookId) + ":" + String(row.chapter)
+            const parts = HistoryWindow.partsLabel(numbers)
+            groups.push({ key: key, parts: parts, slides: made.map((s) => {
+                const tagged = Object.assign({}, s)
+                tagged.fill = Object.assign({}, s.fill || {}, { historyKey: key, historyParts: parts })
+                return tagged
+            }) })
+        }
+        if (groups.length === 0) {
+            EventBus.notify(qsTr("Nothing is switched on in History to make a show from."), "info", qsTr("History"))
+            return
+        }
+        // "Converted history": the Shows tab's fixed row under Unlabeled (VGRPresenterMainScreen's
+        // convertedCategory). A folder name in the library, kept untranslated so a language change does not
+        // start a second one beside the first.
+        const category = "Converted history"
+        if (ShowService.libraryCategories.indexOf(category) < 0)
+            ShowService.createLibraryCategory(category)
+        const name = root.readsShowName()
+        const existing = ShowService.libraryShowsIn(category).find((s) => String(s.name) === name)
+        if (!existing) {
+            const path = ShowService.newLibraryShowPath(category, name)
+            if (path === "") {
+                EventBus.notify(qsTr("The show could not be given a place in the library."), "warning", qsTr("History"))
+                return
+            }
+            const slides = []
+            for (const g of groups)
+                for (const s of g.slides)
+                    slides.push(s)
+            root.writeReadsShow({ name: name, slides: slides }, path, name,
+                                qsTr("made with %n sermon(s)", "", groups.length), false)
+            return
+        }
+        const path = String(existing.path)
+        // The show is open on the Edit canvas with changes not on disk yet: those go to the file first,
+        // and the update runs once they are there (it then reads the show WITH them).
+        if (ShowService.showPath === path && ShowService.showDirty) {
+            const token = ShowService.saveCurrentShow(path, true)
+            if (token > 0) {
+                const jobs = Object.assign({}, root.showBuildJobs)
+                jobs[token] = { kind: "saveThenUpsert" }
+                root.showBuildJobs = jobs
+                return
+            }
+        }
+        root.upsertReadsShow(path, name, groups)
+    }
+    function upsertReadsShow(path, name, groups) {
+        const peek = ShowService.peekShow(path)
+        if (!peek || !peek.ok || !peek.show) {
+            EventBus.notify(qsTr("\u201c%1\u201d could not be read to update it.").arg(name), "warning", qsTr("History"))
+            return
+        }
+        const tab = String(root.adapter.contentType ?? "")
+        const mine = (key) => String(key).indexOf(tab + ":") === 0
+        // The show as it is: its tagged groups in order, and the untagged slides (yours) after each.
+        const order = []
+        const tagged = {}
+        const after = { "": [] }
+        let current = ""
+        for (const s of (peek.show.slides || [])) {
+            const key = String((s.fill || {}).historyKey ?? "")
+            if (key !== "") {
+                if (!tagged[key]) {
+                    tagged[key] = { parts: String((s.fill || {}).historyParts ?? ""), slides: [] }
+                    order.push(key)
+                    after[key] = []
+                }
+                tagged[key].slides.push(s)
+                current = key
+            } else {
+                after[current].push(s)
+            }
+        }
+        const wanted = {}
+        for (const g of groups)
+            wanted[g.key] = g
+        let added = 0, updated = 0, removed = 0
+        const out = after[""].slice()
+        for (const key of order) {
+            if (mine(key)) {
+                const g = wanted[key]
+                if (!g) {
+                    ++removed                                   // switched off: its slides go, yours stay
+                } else if (g.parts === tagged[key].parts) {
+                    for (const s of tagged[key].slides) out.push(s)   // unchanged: kept as edited
+                } else {
+                    for (const s of g.slides) out.push(s)             // more / other paragraphs: fresh slides
+                    ++updated
+                }
+            } else {
+                for (const s of tagged[key].slides) out.push(s)       // the other tab's: never touched
+            }
+            for (const s of after[key]) out.push(s)
+        }
+        for (const g of groups) {
+            if (tagged[g.key])
+                continue
+            for (const s of g.slides) out.push(s)
+            ++added
+        }
+        if (added + updated + removed === 0) {
+            root.notifyReadsShow(path, qsTr("\u201c%1\u201d is already up to date.").arg(name))
+            return
+        }
+        const parts = []
+        if (added > 0) parts.push(qsTr("%n added", "", added))
+        if (updated > 0) parts.push(qsTr("%n updated", "", updated))
+        if (removed > 0) parts.push(qsTr("%n removed", "", removed))
+        root.writeReadsShow(Object.assign({}, peek.show, { slides: out }), path, name, parts.join(", "),
+                            ShowService.showPath === path)
+    }
+    function writeReadsShow(show, path, name, summary, reopen) {
+        const token = ShowService.writeShowFile(show, path)
+        if (!(token > 0)) {
+            EventBus.notify(qsTr("The show could not be built."), "warning", qsTr("History"))
+            return
+        }
+        const jobs = Object.assign({}, root.showBuildJobs)
+        jobs[token] = { kind: "write", path: path, name: name, summary: summary, reopen: reopen }
+        root.showBuildJobs = jobs
+    }
+    // Says what happened, with "Open" to put the show on the Edit canvas (through the usual unsaved guard).
+    function notifyReadsShow(path, text) {
+        const actionId = "history.readsShow.open." + Date.now()
+        NotificationCenter.registerAction(actionId, function () { root.dynamicShowBuilt(String(path)) })
+        EventBus.notify(text, "info", qsTr("History"), "history.readsShow", "",
+                        ({ id: actionId, label: qsTr("Open") }))
+    }
+    // The writes are document jobs (off the interface thread).
+    Connections {
+        target: ShowService
+        function onDocumentJobFinished(token, kind, ok, error, payload) {
+            void kind
+            void payload
+            const job = root.showBuildJobs[token]
+            if (job === undefined)
+                return
+            const jobs = Object.assign({}, root.showBuildJobs)
+            delete jobs[token]
+            root.showBuildJobs = jobs
+            if (!ok) {
+                EventBus.notify(qsTr("The show could not be built: %1").arg(String(error)), "error", qsTr("History"))
+                return
+            }
+            if (job.kind === "saveThenUpsert") {
+                root.buildShowFromReads()   // the open show's edits are on disk now: update from them
+                return
+            }
+            // The show open on the Edit canvas was the one updated: it is read again from its file.
+            if (job.reopen && ShowService.showPath === job.path)
+                ShowService.openShowFile(job.path)
+            root.notifyReadsShow(job.path, qsTr("\u201c%1\u201d in Converted history: %2.").arg(job.name).arg(job.summary))
+        }
+    }
+
     // The star behind Favourite. A tab whose adapter offers no record writes none.
     readonly property bool canFavourite: !!(root.adapter && root.adapter.setFavourite && root.adapter.isFavourite)
     function sermonIsFavourite(bookId, chapter) {
@@ -242,10 +1189,33 @@ Item {
         const n = Number(chapter)
         if (!(root.adapter && root.adapter.noteUsed) || id === "" || !(n > 0))
             return
-        Qt.callLater(function () {
+        root.queueRecordNote("use:" + id + ":" + n, function () {
             if (root.adapter && root.adapter.noteUsed)
                 root.adapter.noteUsed(id, n)
         })
+    }
+    // THE RECORD WAITS FOR THE SLIDE. A use or a read changes the tab's record, and every list that
+    // cites it (the rail's badges, History, its day picker, the stars) is asked again. Run inside the
+    // go-live — or on the very next turn of the event loop (Qt.callLater) — that work sits between the
+    // press and the frame that shows the new slide. So the notes are queued and written together once
+    // the output has drawn: one batch per burst of presses, the same note only once per batch.
+    property var pendingRecordNotes: ({})
+    function queueRecordNote(key, write) {
+        const next = root.pendingRecordNotes
+        next[key] = write                       // a later note of the same kind replaces the earlier one
+        root.pendingRecordNotes = next
+        if (!recordNotesTimer.running)
+            recordNotesTimer.start()            // not restarted: a long walk still writes as it goes
+    }
+    Timer {
+        id: recordNotesTimer
+        interval: 450
+        onTriggered: {
+            const notes = root.pendingRecordNotes
+            root.pendingRecordNotes = ({})
+            for (const key in notes)
+                notes[key]()
+        }
     }
     // The sermon on screen, used (opened by a click, or put on air).
     function noteChapterUsed() {
@@ -256,16 +1226,24 @@ Item {
     // been through there — a single paragraph, a jumpy "1, 15, 16", or a stretch 23–30 (the
     // tab keeps them as runs, so a stretch is one entry; see readparts). Deferred like
     // noteSermonUsed: the write re-publishes the rail, which must not land inside the pick.
+    // READ = WENT ON AIR. A pick alone is not a read: opening a sermon selects its first paragraph, and
+    // typing "253" passes through 2 and 25 on the way — all of which used to be recorded. Only a
+    // selection that is ON AIR (this tab's passage is the live one) is written; the on-air change below
+    // calls this again, so a double-click or a single-click-live records the moment it lands.
     function notePartsRead() {
         const ad = root.adapter
         if (!(ad && ad.notePartsRead) || !root.book || root.selected.length === 0)
+            return
+        const ref = root.lineStepOwnerRef !== "" ? root.lineStepOwnerRef : root.referenceText
+        if (!LiveOutputService.live || !(ad.liveIsOurs && (ad.liveIsOurs(ref) || ad.liveIsOurs(root.referenceText))))
             return
         const id = String(root.book.id)
         const n = Number(root.chapterNumber)
         if (id === "" || !(n > 0))
             return
         const numbers = root.selected.slice()
-        Qt.callLater(function () {
+        // (keyed by the selection too: a walk's steps are each a read, and each is kept)
+        root.queueRecordNote("read:" + id + ":" + n + ":" + numbers.join(","), function () {
             if (root.adapter && root.adapter.notePartsRead)
                 root.adapter.notePartsRead(id, n, numbers)
         })
@@ -373,13 +1351,16 @@ Item {
 
     // The wrapper bumps its adapter's userDataRevision when the service signals
     // a note/highlight landing; every per-row re-read hangs off userRevision.
+    // Coalesced: a batch of record notes (a use and a read) signals once per note, and each bump
+    // re-asks every binding below — one bump per event-loop turn is enough.
     Connections {
         target: root.adapter
-        function onUserDataRevisionChanged() {
-            root.userRevision++
-            if (root.notesOpen)
-                root.refreshNotesRows()
-        }
+        function onUserDataRevisionChanged() { Qt.callLater(root.bumpUserRevision) }
+    }
+    function bumpUserRevision() {
+        root.userRevision++
+        if (root.notesOpen)
+            root.refreshNotesRows()
     }
 
     readonly property var book: root.books.length > root.bookIndex ? root.books[root.bookIndex] : null
@@ -538,6 +1519,9 @@ Item {
     Connections {
         target: LiveOutputService
         function onReadingWordBudgetChanged() { keepSelectionTimer.restart() }
+        // The selection just went on air (a double-click, a single-click-live): that is a read.
+        function onOnAirChanged() { root.notePartsRead() }
+        function onLiveChanged() { root.notePartsRead() }
     }
     Timer {
         id: keepSelectionTimer
@@ -903,6 +1887,7 @@ Item {
         }
     }
     Component.onCompleted: {
+        root.restoreHistoryAuto()   // Auto comes back on as it was left (when settings are already in)
         root.noteSources()
         root.loadReading()
         root.syncSources()
@@ -3122,7 +4107,7 @@ Item {
         AppScrollBar {
             flickable: booksFlick
             anchors.top: parent.top; anchors.bottom: parent.bottom
-            anchors.topMargin: 2; anchors.bottomMargin: 2
+            anchors.topMargin: historyBar.visible ? historyBar.height + 2 : 2; anchors.bottomMargin: 2
             anchors.right: parent.right; anchors.rightMargin: 3
         }
         Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.border }
@@ -3273,13 +4258,274 @@ Item {
         id: sectionCol
         visible: root.hasSidebarRows && !root.showingSermons
         x: sidebar.width; y: 0
-        width: root.sectionColWidth; height: parent.height
+        width: root.fullWidthSection ? parent.width - x - previewCol.width : root.sectionColWidth
+        height: parent.height
         color: Theme.windowBg
+
+        // ---- the History header: WHEN on the left, WHERE it goes on the right ----
+        // One line of same-height, same-style controls; only Push wears the accent. A narrow pane
+        // wraps the right half onto a second line instead of letting the two halves collide.
+        // (The quick "Started now / Last 2 h / All day" buttons live in the app's top bar.)
+        Item {
+            id: historyBar
+            visible: root.dayFiltering
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.rightMargin: 1
+            readonly property int lineHeight: 44
+            readonly property int controlHeight: 30
+            readonly property bool wraps: filterGroup.width + sendGroup.width + 40 > width
+            height: visible ? (wraps ? lineHeight * 2 - 6 : lineHeight) : 0
+
+            // WHEN: the day, then the time window within it (Today = the current service).
+            Row {
+                id: filterGroup
+                x: 10
+                y: (historyBar.lineHeight - height) / 2
+                spacing: 6
+
+                SelectField {
+                    id: dayField
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 160
+                    showLabel: false
+                    boxHeight: historyBar.controlHeight
+                    menuMaxHeight: 320
+                    value: root.effectiveDayName
+                    options: {
+                        const out = [{ label: qsTr("All dates  ·  %1").arg(root.historyAllRows.length), value: "all" }]
+                        // Each day's count is what its list will show inside the From – To window.
+                        for (const d of root.historyDays)
+                            out.push({ label: qsTr("%1  ·  %2").arg(d.name).arg(root.windowCountOf(d.start)),
+                                       value: String(d.start) })
+                        return out
+                    }
+                    onValuePicked: (picked) => {
+                        // Picking TODAY means "the current service": it rolls over with the From time, also on a
+                        // later launch. (Through userSetWindow: in a following tab this is an override.)
+                        root.userSetWindow({ followToday: String(picked) === String(root.dayStartOf(Date.now())),
+                                             day: String(picked) })
+                    }
+                }
+
+                // THE TIME FRAME: From 00:00 – To Now (or a time). Only for one day, not "All dates".
+                SelectField {
+                    visible: root.effectiveDay !== "all"
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 84
+                    showLabel: false
+                    boxHeight: historyBar.controlHeight
+                    menuMaxHeight: 300
+                    options: root.timeOptions(false)
+                    value: root.clockText(root.historyFromMin)
+                    onValuePicked: (picked) => {
+                        const from = Number(picked)
+                        // On a fixed date a window that ends before it starts runs to now; for Today
+                        // (a service) an earlier end crosses midnight: 22:00 to 01:00.
+                        const to = !root.followToday && root.historyToMin >= 0 && root.historyToMin <= from
+                                   ? -1 : root.historyToMin
+                        root.userSetWindow({ from: from, to: to })
+                    }
+                }
+                Text {
+                    visible: root.effectiveDay !== "all"
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "–"
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textSm
+                }
+                SelectField {
+                    visible: root.effectiveDay !== "all"
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 84
+                    showLabel: false
+                    boxHeight: historyBar.controlHeight
+                    menuMaxHeight: 300
+                    options: root.timeOptions(true)
+                    value: root.historyToMin < 0 ? qsTr("Now") : root.clockText(root.historyToMin)
+                    onValuePicked: (picked) => {
+                        const to = Number(picked)
+                        root.userSetWindow({ to: !root.followToday && to >= 0 && to <= root.historyFromMin ? -1 : to })
+                    }
+                }
+            }
+
+            // WHERE: what goes (all / none, a show of it), the variable, Auto, Push — chained
+            // right to left from Push, all centred on this line (the second one when the bar wraps).
+            Item {
+                id: sendLine
+                y: historyBar.wraps ? historyBar.lineHeight - 6 : 0
+                width: parent.width
+                height: historyBar.lineHeight
+            }
+            Item {
+                id: sendGroup
+                visible: false
+                width: historyBar.width - allNoneButton.x
+                height: 1
+            }
+
+            // Select all / none of the day's sermons (a quiet text action, not a box).
+            Rectangle {
+                id: allNoneButton
+                anchors.right: showButton.left
+                anchors.rightMargin: 4
+                anchors.verticalCenter: sendLine.verticalCenter
+                height: historyBar.controlHeight
+                width: allNoneText.implicitWidth + 20
+                radius: Theme.radiusMd
+                color: "transparent"
+                HoverGlow { anchors.fill: parent; radius: Theme.radiusMd; hovered: allNoneHover.hovered; glowColor: Theme.hoverBg }
+                Text {
+                    id: allNoneText
+                    anchors.centerIn: parent
+                    text: root.pickedSermonCount() === root.sectionRows.length ? qsTr("Select none") : qsTr("Select all")
+                    color: allNoneHover.hovered ? Theme.textPrimary : Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textSm
+                }
+                PositionHoverArea {
+                    id: allNoneHover
+                    anchors.fill: parent
+                    checkAncestors: false
+                    showCursor: true
+                    onClicked: root.setAllSermonsPicked(root.pickedSermonCount() !== root.sectionRows.length)
+                }
+            }
+
+            // WHERE it goes: the shared SelectField (a scrolling drop-down) over the variables a push can go to.
+            SelectField {
+                id: targetField
+                anchors.right: autoRow.left
+                anchors.rightMargin: 14
+                anchors.verticalCenter: sendLine.verticalCenter
+                width: 220
+                showLabel: false
+                boxHeight: historyBar.controlHeight
+                menuMaxHeight: 300
+                placeholder: qsTr("Send to a variable")
+                // The chosen variable's own option label, so the list also tints it as the current one.
+                value: {
+                    if (!root.pushTarget)
+                        return ""
+                    for (const o of targetField.options)
+                        if (o.value === String(root.pushTarget.id))
+                            return o.label
+                    return String(root.pushTarget.name)
+                }
+                options: {
+                    void ListVariableService.revision
+                    const out = []
+                    for (const v of root.pushTargets()) {
+                        const held = FunctionsVariables.isList(v) ? ListVariableService.entryCount(String(v.id)) : 0
+                        out.push({ label: held > 0 ? qsTr("%1  \u00B7  %n entries", "", held).arg(String(v.name))
+                                                   : String(v.name),
+                                   value: String(v.id) })
+                    }
+                    return out
+                }
+                onValuePicked: (picked) => root.pushTargetId = picked
+            }
+
+            // AUTO: the variable keeps filling itself from this window (see setAutoPush / autoSync).
+            Row {
+                id: autoRow
+                anchors.right: pushDayButton.left
+                anchors.rightMargin: 14
+                anchors.verticalCenter: sendLine.verticalCenter
+                spacing: 6
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Auto")
+                    color: root.autoPush ? Theme.textPrimary : Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textSm
+                }
+                ToggleSwitch {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 36
+                    height: 20
+                    checked: root.autoPush
+                    onToggled: root.setAutoPush(!root.autoPush)
+                }
+            }
+
+            // Send the sermons switched on (and their picked paragraphs) to the target variable.
+            Rectangle {
+                id: pushDayButton
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                anchors.verticalCenter: sendLine.verticalCenter
+                height: historyBar.controlHeight
+                width: Math.max(72, pushDayText.implicitWidth + 28)
+                radius: Theme.radiusMd
+                color: Theme.accent
+                opacity: root.sectionRows.length > 0 && root.pickedSermonCount() > 0 ? 1 : 0.45
+                HoverGlow { anchors.fill: parent; radius: Theme.radiusMd; hovered: pushDayHover.hovered; glowColor: Qt.alpha(Theme.controlInk, 0.12) }
+                Text {
+                    id: pushDayText
+                    anchors.centerIn: parent
+                    text: qsTr("Push %1").arg(root.pickedSermonCount())
+                    color: Theme.controlInk
+                    font.weight: Font.DemiBold
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textSm
+                }
+                PositionHoverArea {
+                    id: pushDayHover
+                    anchors.fill: parent
+                    enabled: root.sectionRows.length > 0 && root.pickedSermonCount() > 0
+                    checkAncestors: false
+                    showCursor: true
+                    onClicked: root.pushToTarget()
+                }
+            }
+
+            // MAKE A SHOW of it: the sermons switched on, each with the paragraphs left ON, laid out
+            // by the tab's own slide splitting into one show in the Shows category "Converted history" that
+            // opens on the Edit canvas.
+            Rectangle {
+                id: showButton
+                anchors.right: targetField.left
+                anchors.rightMargin: 14
+                anchors.verticalCenter: sendLine.verticalCenter
+                height: historyBar.controlHeight
+                width: showButtonText.implicitWidth + 24
+                radius: Theme.radiusMd
+                color: "transparent"
+                border.width: 1
+                border.color: Theme.border
+                opacity: root.sectionRows.length > 0 && root.pickedSermonCount() > 0 ? 1 : 0.45
+                HoverGlow { anchors.fill: parent; radius: Theme.radiusMd; hovered: showHover.hovered; glowColor: Theme.hoverBg }
+                Text {
+                    id: showButtonText
+                    anchors.centerIn: parent
+                    text: qsTr("Make show")
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textSm
+                }
+                PositionHoverArea {
+                    id: showHover
+                    anchors.fill: parent
+                    enabled: root.sectionRows.length > 0 && root.pickedSermonCount() > 0
+                    checkAncestors: false
+                    showCursor: true
+                    onClicked: root.buildShowFromReads()
+                }
+            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.borderSubtle }
+        }
 
         Flickable {
             id: sectionFlick
             objectName: "selfTestSectionList-" + root.paneTag
-            anchors.fill: parent
+            anchors.top: historyBar.visible ? historyBar.bottom : parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
             clip: true
             contentHeight: sectionList.height + 8
             boundsBehavior: Flickable.StopAtBounds
@@ -3289,8 +4535,38 @@ Item {
                 x: 4; y: 4; width: parent.width - 10
                 spacing: 2
 
+                // History (full width): a choice per sermon, with its paragraphs underneath.
                 Repeater {
-                    model: root.sectionRows
+                    model: root.fullWidthSection ? root.sectionRows : []
+
+                    delegate: HistoryRow {
+                        id: historyRow
+                        required property var modelData
+                        row: modelData
+                        verses: !!root.adapter && String(root.adapter.contentType ?? "") === "scripture"
+                        width: sectionList.width
+                        current: root.book !== null && String(root.book.id) === String(modelData.bookId)
+                                 && Number(root.chapterNumber) === Number(modelData.chapter)
+                        picked: root.sermonPicked(modelData.key)
+                        expanded: root.historyExpandedKey === String(modelData.key)
+                        whenText: root.usedAtText(modelData.usedAt)
+                        partsText: root.partsTextOf(modelData)
+                        excludedCount: root.excludedCountOf(modelData)
+                        paragraphs: historyRow.expanded ? root.paragraphsOf(modelData) : []
+                        onPickToggled: root.setSermonPicked(modelData.key, !historyRow.picked)
+                        onExpandToggled: root.historyExpandedKey = historyRow.expanded ? "" : String(modelData.key)
+                        onPartToggled: (number) => root.togglePart(modelData, number)
+                        onOpenRequested: root.openHistoryRow(modelData)
+                        onContextRequested: (x, y) => {
+                            root.pushRow = modelData
+                            pushMenu.model = root.pushMenuModel("one")
+                            pushMenu.openAt(historyRow, x, y, root)
+                        }
+                    }
+                }
+
+                Repeater {
+                    model: root.fullWidthSection ? [] : root.sectionRows
 
                     delegate: Item {
                         id: sermonRow
@@ -3300,6 +4576,53 @@ Item {
                                                         && Number(root.chapterNumber) === Number(modelData.chapter)
                         // A STARRED PARAGRAPH (carries `number`) vs a sermon row.
                         readonly property bool isPart: modelData.number !== undefined
+                        // The paragraphs the reader has been through in this sermon ("1, 2, 3-10") —
+                        // History shows them under the citation, with how many are left OUT of a show.
+                        readonly property string readLabel: {
+                            root.userRevision
+                            if (isPart || root.activeSection !== "history"
+                                    || !(root.adapter && root.adapter.readPartsLabel))
+                                return ""
+                            return String(root.adapter.readPartsLabel(String(modelData.bookId),
+                                                                      Number(modelData.chapter)) || "")
+                        }
+                        // THE READ RUNS, from the tab's own record ([{ first, last, included,
+                        // includedCount, excludedCount }]). Only rows inside a run can be switched.
+                        readonly property var readRuns: {
+                            root.userRevision
+                            if (sermonRow.isPart || root.activeSection !== "history" || !root.canReadToggle)
+                                return []
+                            return root.adapter.readParts(String(sermonRow.modelData.bookId),
+                                                          Number(sermonRow.modelData.chapter)) || []
+                        }
+                        // EVERY paragraph of every run, one chip each: a run 23-30 is opened out so
+                        // turning OFF the one in the middle is possible (and visible) at all.
+                        readonly property var readNumbers: {
+                            const out = []
+                            for (const run of sermonRow.readRuns) {
+                                const first = Number(run.first)
+                                const last = Number(run.last)
+                                if (!(first > 0) || !(last >= first))
+                                    continue
+                                for (let n = first; n <= last; ++n)
+                                    out.push(n)
+                            }
+                            return out
+                        }
+                        readonly property int readOffCount: {
+                            let off = 0
+                            for (const run of sermonRow.readRuns)
+                                off += Number(run.excludedCount ?? 0)
+                            return off
+                        }
+                        // Opened out on a click of the \u201cParagraphs read\u201d line (not on the row
+                        // itself: a click there opens the sermon). NEITHER the row nor this delegate
+                        // owns that state: switching one paragraph re-publishes the record and the
+                        // list's model is re-cut, so the open rows are kept on the pane, keyed by
+                        // the row's own key, and the row re-opens where it was.
+                        readonly property bool readOpen: root.readOpenRows[sermonRow.readKey] === true
+                        readonly property string readKey: String(modelData.bookId) + ":" + String(modelData.chapter)
+                        readonly property bool hasSub: isPart || readLabel !== ""
                         readonly property bool fav: {
                             root.userRevision
                             if (isPart)
@@ -3307,7 +4630,8 @@ Item {
                             return root.canFavourite
                                    && root.sermonIsFavourite(modelData.bookId, modelData.chapter)
                         }
-                        width: sectionList.width; height: isPart ? 46 : 32
+                        width: sectionList.width
+                        height: hasSub ? (sermonRow.readOpen ? 46 + readEditor.height + 4 : 46) : 32
 
                         Rectangle {
                             anchors.fill: parent; anchors.margins: 2; radius: 4
@@ -3316,29 +4640,137 @@ Item {
                         }
                         Text {
                             x: 10
-                            y: sermonRow.isPart ? 6 : (parent.height - height) / 2
-                            width: parent.width - 10 - (starButton.visible ? 32 : 12)
+                            y: sermonRow.hasSub ? 6 : (parent.height - height) / 2
+                            width: parent.width - 10 - (starButton.visible ? 32 : 12) - (whenText.visible ? whenText.width + 8 : 0)
                             text: String(sermonRow.modelData.citation)
                             color: sermonRow.current ? Theme.textPrimary : root.textDim
                             elide: Text.ElideRight
                             font.family: Theme.fontFamily; font.pixelSize: 15
                         }
-                        // A starred paragraph shows the start of its own words under the citation.
+                        // History rows say WHEN they were used: the time today, the day before that.
                         Text {
-                            visible: sermonRow.isPart
+                            id: whenText
+                            visible: root.activeSection === "history" && sermonRow.modelData.usedAt !== undefined
+                            anchors.right: parent.right
+                            anchors.rightMargin: starButton.visible ? 32 : 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: root.usedAtText(sermonRow.modelData.usedAt)
+                            color: Theme.textMuted
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                        }
+                        // A starred paragraph shows the start of its own words under the citation; a History
+                        // row shows the paragraphs read, and how many of them are left out of a show.
+                        Text {
+                            id: readLineText
+                            visible: sermonRow.hasSub
                             x: 10; y: 26
                             width: parent.width - 10 - 32
-                            text: sermonRow.isPart ? String(sermonRow.modelData.text || "") : ""
-                            color: Theme.textMuted
+                            text: sermonRow.isPart ? String(sermonRow.modelData.text || "")
+                                                   : qsTr("Paragraphs read: %1").arg(sermonRow.readLabel)
+                                                     + (sermonRow.readOffCount > 0
+                                                        ? " \u00b7 " + qsTr("%n off", "", sermonRow.readOffCount)
+                                                        : "")
+                            color: sermonRow.readNumbers.length > 0 ? root.textDim : Theme.textMuted
                             elide: Text.ElideRight
                             font.family: Theme.fontFamily; font.pixelSize: 12
+                        }
+                        // The whole \u201cParagraphs read\u201d line opens the paragraph chips out (a click
+                        // on the row's own line still opens the sermon). Only rows with reads get it.
+                        PositionHoverArea {
+                            z: 3
+                            visible: sermonRow.hasSub && !sermonRow.isPart && sermonRow.readNumbers.length > 0
+                            x: 0; y: 22
+                            width: parent.width - 32
+                            height: 24
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.toggleReadOpen(sermonRow.readKey)
+                        }
+                        // ONE CHIP PER READ PARAGRAPH: solid and legible when it goes on air, struck
+                        // through when it does not. A run is opened out here for exactly this — the
+                        // one in the middle of 23-30 is a paragraph of its own.
+                        Item {
+                            id: readEditor
+                            visible: sermonRow.readOpen && sermonRow.readNumbers.length > 0
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.topMargin: 44
+                            height: readFlow.height + 4
+
+                            Flow {
+                                id: readFlow
+                                x: 10
+                                width: parent.width - 20
+                                spacing: 4
+
+                                Repeater {
+                                    model: sermonRow.readNumbers
+
+                                    delegate: Rectangle {
+                                        id: readChip
+                                        required property var modelData
+                                        readonly property int number: Number(modelData)
+                                        readonly property bool on: {
+                                            root.userRevision
+                                            return root.adapter.isPartReadIncluded(
+                                                       String(sermonRow.modelData.bookId),
+                                                       Number(sermonRow.modelData.chapter), readChip.number)
+                                        }
+
+                                        z: 3
+                                        width: Math.max(26, readChipText.implicitWidth + 12)
+                                        height: 20
+                                        radius: 4
+                                        color: readChipHover.hovered ? Theme.hoverBg
+                                               : (readChip.on ? Qt.alpha(Theme.chip, 0.45) : "transparent")
+                                        border.width: 1
+                                        border.color: readChip.on ? Qt.alpha(Theme.borderSubtle, 0.9)
+                                                                  : Qt.alpha(Theme.borderSubtle, 0.45)
+
+                                        Text {
+                                            id: readChipText
+                                            anchors.centerIn: parent
+                                            text: String(readChip.modelData)
+                                            color: readChip.on ? Theme.textSecondary : Theme.textMuted
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: 11
+                                            font.strikeout: !readChip.on
+                                        }
+                                        HoverHandler {
+                                            id: readChipHover
+                                            cursorShape: Qt.PointingHandCursor
+                                        }
+                                        TapHandler {
+                                            onTapped: root.adapter.setPartReadIncluded(
+                                                          String(sermonRow.modelData.bookId),
+                                                          Number(sermonRow.modelData.chapter),
+                                                          readChip.number, !readChip.on)
+                                        }
+                                    }
+                                }
+                            }
                         }
                         PositionHoverArea {
                             id: sermonHover
                             anchors.fill: parent
                             checkAncestors: false
                             onClicked: sermonRow.isPart ? root.openFavouritePart(sermonRow.modelData)
-                                                        : root.openSermonRow(sermonRow.modelData)
+                                                        : (root.activeSection === "history"
+                                                           ? root.openHistoryRow(sermonRow.modelData)
+                                                           : root.openSermonRow(sermonRow.modelData))
+                        }
+                        // Right-click a History row: push it (or all of today) into a list variable.
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: root.canPush && root.activeSection === "history" && !sermonRow.isPart
+                            acceptedButtons: Qt.RightButton
+                            cursorShape: Qt.ArrowCursor
+                            onClicked: (mouse) => {
+                                root.pushRow = sermonRow.modelData
+                                pushMenu.model = root.pushMenuModel("one")
+                                pushMenu.openAt(sermonRow, mouse.x, mouse.y, root)
+                            }
                         }
                         Item {
                             id: starButton
@@ -3380,8 +4812,7 @@ Item {
 
                 Text {
                     visible: root.sectionRows.length === 0
-                    height: visible ? implicitHeight : 0
-                    y: 8
+                    topPadding: 8       // (a Column places its children: an invisible one takes no room)
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
@@ -3403,6 +4834,7 @@ Item {
     // ---- Verses (or the search results) ---------------------------------------------------------------------------------------
     Rectangle {
         id: versesCol
+        visible: !root.fullWidthSection
         x: root.showingSermons ? (chaptersCol.x + chaptersCol.width)
                                : (sectionCol.x + sectionCol.width)
         y: 0
@@ -4901,6 +6333,42 @@ Item {
         // WHILE A SEARCH IS UP Enter takes the walked result (and leaves the search);
         // otherwise it stages the pick as it always has.
         onActivated: root.searchMode ? root.takeMatch() : root.playPicked()
+    }
+
+    // Pushing into a text variable that holds typed words: ask before the words are replaced.
+    ConfirmDialog {
+        id: replaceWordsConfirm
+        property string variableName: ""
+        property string words: ""
+        title: qsTr("Replace “%1”?").arg(replaceWordsConfirm.variableName)
+        message: qsTr("It holds “%1”. Pushing makes it a list of the pushed entries instead — those words are replaced.")
+                     .arg(replaceWordsConfirm.words)
+        confirmLabel: qsTr("Replace")
+        onConfirmed: {
+            const pending = root.pendingPush
+            root.pendingPush = null
+            replaceWordsConfirm.close()
+            if (pending)
+                root.pushHistory(pending.action, pending.row, true)
+        }
+        onDismissed: {
+            root.pendingPush = null
+            replaceWordsConfirm.close()
+        }
+    }
+
+    // The push menu (a History row's right-click, or the header's Push button): the app's own drop-down.
+    MenuCatcher { menu: pushMenu }
+    DropdownPanel {
+        id: pushMenu
+        z: 50
+        visible: false
+        fitContentWidth: true
+        onItemActivated: (label, item) => {
+            pushMenu.visible = false
+            if (item && item.id !== undefined)
+                root.pushHistory(String(item.id), root.pushRow)
+        }
     }
 
     onVisibleChanged: {

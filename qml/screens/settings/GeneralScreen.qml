@@ -1136,7 +1136,12 @@ Item {
         // Rows are listed on a worker and arrive on allBackupsListed (the
         // screen's Connections below), so this only asks.
         function reload() { SettingsService.requestAllBackups() }
-        onShownChanged: if (backupsBrowser.shown) backupsBrowser.reload()
+        onShownChanged: {
+            if (backupsBrowser.shown)
+                backupsBrowser.reload()
+            else
+                backupPicks.clear()   // a closed browser keeps no selection
+        }
 
         function restore(row) {
             if (!row)
@@ -1181,7 +1186,17 @@ Item {
             SettingsService.deleteBackup(row.path)
         }
 
+        // ---- MULTI-SELECTION of backups (box drag on blank space, Ctrl+click, Shift+click) -------------
+        SelectionModel { id: backupPicks; name: qsTr("Selected backups") }
+        onRowsChanged: backupPicks.keepOnly(backupsBrowser.rows.map((r) => String(r.path)))
+        MarqueeSelect {
+            flickable: backupsBrowser.contentFlickable
+            selection: backupPicks
+            container: backupsCol
+        }
+
         Column {
+            id: backupsCol
             width: parent.width
             spacing: Theme.space2
 
@@ -1200,6 +1215,12 @@ Item {
                 delegate: Rectangle {
                     id: backupItem
                     required property var modelData
+                    SelectableRow {
+                        selection: backupPicks
+                        key: String(backupItem.modelData.path)
+                        orderedKeys: () => backupsBrowser.rows.map((r) => String(r.path))
+                        radius: Theme.radiusSm
+                    }
                     width: parent.width
                     height: 46
                     radius: Theme.radiusSm
@@ -1362,6 +1383,40 @@ Item {
             ShowService.removeDuplicateShows()
         }
         onDismissed: pending = false
+    }
+
+    // The backups' bulk bar floats over the browser card; Delete asks first (it cannot be undone).
+    SelectionBar {
+        selection: backupPicks
+        parent: backupsBrowser.contentFlickable ? backupsBrowser.contentFlickable.parent : null
+        anchors.horizontalCenter: parent ? parent.horizontalCenter : undefined
+        anchors.bottom: parent ? parent.bottom : undefined
+        anchors.bottomMargin: 70
+        z: 100
+        actions: [{ id: "delete", label: qsTr("Delete"), danger: true }]
+        onTriggered: (id) => {
+            if (id !== "delete")
+                return
+            bulkBackupConfirm.rows = backupsBrowser.rows.filter((r) => backupPicks.isSelected(String(r.path)))
+            bulkBackupConfirm.open()
+        }
+    }
+    ConfirmDialog {
+        id: bulkBackupConfirm
+        property var rows: []
+        title: qsTr("Delete %n backup(s)?", "", bulkBackupConfirm.rows.length)
+        message: qsTr("The saved copies will be removed. This cannot be undone.")
+        confirmLabel: qsTr("Delete")
+        cancelLabel: qsTr("Cancel")
+        confirmVariant: "danger"
+        onConfirmed: {
+            for (const r of bulkBackupConfirm.rows)
+                backupsBrowser.remove(r)
+            backupPicks.clear()
+            bulkBackupConfirm.rows = []
+            bulkBackupConfirm.close()
+        }
+        onDismissed: bulkBackupConfirm.close()
     }
 
     // Delete is destructive — confirm before removing the copy. Driven off

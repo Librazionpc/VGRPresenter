@@ -716,7 +716,9 @@ Item {
                     // moving it must not recompose the slide (see LiveOutputService::walkReference).
                     readonly property bool walksLabel: String(el.modelData.bind ?? "") === "ref" && root.walkLabel !== ""
                     readonly property string ownText: fitText.walksLabel ? root.walkLabel
-                        : (el.modelData.text ?? "") !== "" ? el.modelData.text
+                        // A {variable_<id>} draws the variable's words (a list variable: its entries that
+                        // are on), exactly as the canvas and the outputs do — never the raw token.
+                        : (el.modelData.text ?? "") !== "" ? MetadataFields.resolveVariables(el.modelData.text)
                         : ((root.showBindPlaceholders && (el.modelData.bind ?? "") !== "") ? "{" + el.modelData.bind + "}" : "")
                     text: TextFormatService.applyList(ownText, el.meta.list ?? "")
                     color: el.meta.color ?? "#f2f4fa"

@@ -289,6 +289,7 @@ Item {
 
                         delegate: Rectangle {
                             id: presetRow
+                            SelectableRow { selection: presetPicks; key: presetRow.presetId; orderedKeys: () => root.presetKeys() }
                             required property int index
                             required property string presetId
                             required property string name
@@ -424,6 +425,79 @@ Item {
                 }
             }
         }
+        MarqueeSelect {
+            flickable: flick
+            selection: presetPicks
+            container: presetsCol
+        }
+    }
+
+    // ---- MULTI-SELECTION of presets (box drag on blank space, Ctrl+click, Shift+click) ----------------
+    SelectionModel { id: presetPicks; name: qsTr("Selected presets") }
+    function presetKeys() {
+        const out = []
+        for (let i = 0; i < presetRepeater.count; ++i) {
+            const row = presetRepeater.itemAt(i)
+            if (row) out.push(String(row.presetId))
+        }
+        return out
+    }
+    // The picked presets' rows, bottom first (removing by row must not shift the rows still to go).
+    function pickedPresetRows() {
+        const rows = []
+        for (let i = 0; i < presetRepeater.count; ++i) {
+            const row = presetRepeater.itemAt(i)
+            if (row && presetPicks.isSelected(String(row.presetId)))
+                rows.push({ index: i, presetId: String(row.presetId) })
+        }
+        return rows.sort((a, b) => b.index - a.index)
+    }
+    Connections {
+        target: PresetListModel
+        function onRowsInserted() { presetPicks.clear() }
+        function onRowsRemoved() { presetPicks.keepOnly(root.presetKeys()) }
+        function onModelReset() { presetPicks.keepOnly(root.presetKeys()) }
+    }
+    SelectionBar {
+        selection: presetPicks
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 16
+        actions: [
+            { id: "duplicate", label: qsTr("Duplicate") },
+            { id: "delete", label: qsTr("Delete"), danger: true }
+        ]
+        onTriggered: (id) => {
+            const rows = root.pickedPresetRows()
+            if (id === "duplicate") {
+                for (const r of rows)
+                    PresetListModel.duplicatePreset(r.index)
+                presetPicks.clear()
+            } else if (id === "delete") {
+                let users = 0
+                for (const r of rows)
+                    users += PresetListModel.usageCount(r.presetId)
+                bulkPresetConfirm.rows = rows
+                bulkPresetConfirm.message = users > 0
+                    ? qsTr("%n output(s) on Routing use these presets. They stay on the canvas with no preset, and will not record or stream until you pick another.", "", users)
+                    : qsTr("No output uses them.")
+                bulkPresetConfirm.open()
+            }
+        }
+    }
+    ConfirmDialog {
+        id: bulkPresetConfirm
+        property var rows: []
+        title: qsTr("Delete %n preset(s)?", "", bulkPresetConfirm.rows.length)
+        confirmLabel: qsTr("Delete")
+        onConfirmed: {
+            for (const r of bulkPresetConfirm.rows)   // bottom first
+                PresetListModel.removePreset(r.index)
+            presetPicks.clear()
+            bulkPresetConfirm.rows = []
+            bulkPresetConfirm.close()
+        }
+        onDismissed: bulkPresetConfirm.close()
     }
 
     // The header's own ground — without it a scrolled card would show straight

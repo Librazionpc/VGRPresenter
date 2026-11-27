@@ -48,6 +48,33 @@ void TestVariablesDrawOnAir() {
 }
 
 // ---------------------------------------------------------------------------
+// A LIST variable draws its derived words, honours the switch, and moves the revision
+// ---------------------------------------------------------------------------
+void TestVariablesListTexts() {
+    p::BookValues v;
+    p::SetVariables({ { "L1", "", true }, { "L2", "", false } });
+    const std::uint64_t before = p::VariableRevision();
+
+    CHECK(p::SetListTexts({ { "L1", "47-1100X [1, 3-5]\n53-0217 [2]" }, { "L2", "hidden" } }));
+    CHECK(p::VariableRevision() > before);
+    CHECK(p::FillTokens("{variable_L1}", v) == "47-1100X [1, 3-5]\n53-0217 [2]");
+    CHECK(p::FillTokens("{variable_L2}", v).empty());   // the settings layer's switch still rules
+
+    // The same texts again are not a change (the outputs must not repaint for nothing).
+    const std::uint64_t same = p::VariableRevision();
+    CHECK(!p::SetListTexts({ { "L1", "47-1100X [1, 3-5]\n53-0217 [2]" }, { "L2", "hidden" } }));
+    CHECK(p::VariableRevision() == same);
+
+    // A list with no words yet draws nothing, and an id the settings layer lacks stays unknown.
+    CHECK(p::SetListTexts({}));
+    CHECK(p::FillTokens("{variable_L1}", v).empty());
+    bool found = true;
+    CHECK(p::VariableText("ghost", &found).empty() && !found);
+
+    p::SetVariables({});
+}
+
+// ---------------------------------------------------------------------------
 // The slide ALREADY ON AIR draws the edited variable, without being re-picked
 // ---------------------------------------------------------------------------
 // A scene's text is fixed when the scene is BUILT, and the built scene is cached by

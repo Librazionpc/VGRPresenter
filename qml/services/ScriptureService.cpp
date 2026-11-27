@@ -8,6 +8,7 @@
 #include "services/DesignLibraryService.h"
 #include "services/EngineBridge.h"
 #include "services/EngineWorker.h"
+#include "services/ListVariableService.h"
 #include "services/SearchService.h"
 #include "services/SettingsService.h"
 #include "services/SlideBuilder.h"
@@ -187,7 +188,8 @@ ScriptureService::ScriptureService(QObject *parent) : QObject(parent)
     // this tab's own file: The Table's record is a different store and neither may overwrite
     // the other. The rows it cites are the open Bible's chapters (see buildChapterRows).
     record_.attach(this, QStringLiteral("scripture_reader.json"),
-                   [this]() { emit readerChanged(); });
+                   [this]() { emit readerChanged(); },
+                   [this]() { reads_.adopt(); });
     // THE WORDS OR THE BLOCKS MOVED: the cut was made from something that is no longer
     // there, and its KEY cannot see that — a Bible is reinstalled under the same id, a
     // template is edited in place. So the cut goes here, by SOURCE (this is not a rule on
@@ -1443,6 +1445,63 @@ QVariantList ScriptureService::recentChapters(const QString &bibleId) const
 {
     prepareChapterRecord(bibleId);
     return record_.recent();
+}
+
+QVariantMap ScriptureService::historyEntry(const QString &bibleId, const QString &bookId, int chapter) const
+{
+    prepareChapterRecord(bibleId);
+    const QVariantMap row = record_.rowWithUse(::chapterKey(bookId, chapter));
+    return row.isEmpty() ? QVariantMap()
+                         : listvar::entry(QStringLiteral("scripture"), row,
+                                          reads_.includedLabel(::chapterKey(bookId, chapter)));
+}
+
+// ---- the verses that went on air (the shared ReadLog, keyed like the rest of this record) ----
+void ScriptureService::notePartsRead(const QString &bookId, int chapter, const QVariantList &numbers)
+{
+    if (bookId.isEmpty() || chapter <= 0)
+        return;
+    if (reads_.note(::chapterKey(bookId, chapter), numbers))
+        emit readerChanged();
+}
+
+QVariantList ScriptureService::readParts(const QString &bookId, int chapter) const
+{
+    record_.load();
+    return reads_.rows(::chapterKey(bookId, chapter));
+}
+
+QString ScriptureService::readPartsLabel(const QString &bookId, int chapter) const
+{
+    record_.load();
+    return reads_.label(::chapterKey(bookId, chapter));
+}
+
+bool ScriptureService::isPartRead(const QString &bookId, int chapter, int number) const
+{
+    record_.load();
+    return reads_.contains(::chapterKey(bookId, chapter), number);
+}
+
+QVariantList ScriptureService::readIncludedNumbers(const QString &bookId, int chapter) const
+{
+    record_.load();
+    return reads_.includedNumbers(::chapterKey(bookId, chapter));
+}
+
+bool ScriptureService::setPartReadIncluded(const QString &bookId, int chapter, int number, bool on)
+{
+    if (bookId.isEmpty() || chapter <= 0 || number <= 0)
+        return false;
+    if (reads_.setIncluded(::chapterKey(bookId, chapter), number, on))
+        emit readerChanged();
+    return true;
+}
+
+bool ScriptureService::isPartReadIncluded(const QString &bookId, int chapter, int number) const
+{
+    record_.load();
+    return reads_.isIncluded(::chapterKey(bookId, chapter), number);
 }
 
 QVariantList ScriptureService::favouriteChapters(const QString &bibleId) const

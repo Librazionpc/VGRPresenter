@@ -1,6 +1,7 @@
 #include "services/CallTrace.h"
 #include "services/TheTableService.h"
 #include "services/FavouriteParts.h"
+#include "services/ListVariableService.h"
 
 #include "services/DesignLibraryService.h"
 #include "services/EngineBridge.h"
@@ -202,8 +203,7 @@ TheTableService::TheTableService(QObject *parent)
     record_.attach(this, QStringLiteral("the_table_reader.json"),
                    [this]() { emit userDataChanged(); },
                    [this]() { adoptSermonParts();
-                              adoptSermonReads();
-                              adoptSermonReadOff(); });
+                              reads_.adopt(); });
     // A sermon whose SPLIT is no longer the right one is cut again, in the background: the
     // paragraph continuations the list shows ARE that cut's rows. Two things make it wrong
     // — a key that moved (a template, an option), or the words under it (an import landed,
@@ -867,6 +867,18 @@ int TheTableService::recentSermonCount() const
     return recentSermons().size();
 }
 
+// A sermon's History row as a list entry. The paragraphs named are the ones read AND still included
+// (a paragraph switched off in the rail does not go on air, so it is not listed either).
+QVariantMap TheTableService::historyEntry(const QString &bookId, int chapter) const
+{
+    prepareSermonRecord();
+    const QVariantMap row = record_.rowWithUse(sermonKey(bookId, chapter));
+    if (row.isEmpty())
+        return {};
+    return listvar::entry(QStringLiteral("table"), row,
+                          reads_.includedLabel(sermonKey(bookId, chapter)));
+}
+
 int TheTableService::favouriteSermonCount() const
 {
     return favouriteSermons().size();
@@ -968,154 +980,52 @@ bool TheTableService::setPartFavourite(const QString &bookId, int chapter, int n
 // "1, 15, 16", and picking up where they left off merges into the run already there.
 // THIS TAB's own state, carried in the record file under "read" next to the starred pieces.
 
-// The file's runs, folded in on the first read: reads only ever add, so a sermon in both
-// places keeps the union — a pick that landed during the read is not lost.
-void TheTableService::adoptSermonReads()
-{
-    readparts::adopt(readRuns_, record_.extra(QStringLiteral("read")).toObject());
-}
-
-// The record's file: the runs go in under their own key, then the record writes it.
-void TheTableService::saveSermonReads() const
-{
-    record_.setExtra(QStringLiteral("read"), readparts::toJson(readRuns_));
-    record_.save();
-}
-
-// A pick, a walk step, a whole stretch — the same call. Nothing is written (and nothing is
-// re-published) when these paragraphs are already in the record: walking back over 23–30 does
-// not rewrite the file on every step.
+// What went on air, per sermon — the shared ReadLog (one implementation with Scripture's verses).
 void TheTableService::notePartsRead(const QString &bookId, int chapter, const QVariantList &numbers)
 {
-    if (bookId.isEmpty() || chapter <= 0 || numbers.isEmpty())
+    if (bookId.isEmpty() || chapter <= 0)
         return;
-    record_.load();
-    const QString unit = sermonKey(bookId, chapter);
-    const QVariantList before = readRuns_.value(unit);
-    const QVariantList after = readparts::added(before, numbers);
-    if (after == before)
-        return;
-    readRuns_.insert(unit, after);
-    saveSermonReads();
-    emit userDataChanged();
+    if (reads_.note(sermonKey(bookId, chapter), numbers))
+        emit userDataChanged();
 }
 
 QVariantList TheTableService::readParts(const QString &bookId, int chapter) const
 {
     prepareSermonRecord();
-    const QString unit = sermonKey(bookId, chapter);
-    const QSet<int> excluded = readOff_.value(unit);
-    QVariantList rows = readparts::rows(readRuns_.value(unit));
-    for (QVariant &v : rows) {
-        QVariantMap row = v.toMap();
-        const int first = row.value(QStringLiteral("first")).toInt();
-        const int last = row.value(QStringLiteral("last")).toInt();
-        int includedCount = 0;
-        for (int n = first; n <= last; ++n)
-            if (!excluded.contains(n))
-                ++includedCount;
-        // Per-paragraph, not per-run: a 23-30 run with 25 turned off is neither fully in nor
-        // fully out, and the rail must not pretend otherwise.
-        row.insert(QStringLiteral("included"), includedCount == (last - first + 1));
-        row.insert(QStringLiteral("includedCount"), includedCount);
-        row.insert(QStringLiteral("excludedCount"), (last - first + 1) - includedCount);
-        v = row;
-    }
-    return rows;
+    return reads_.rows(sermonKey(bookId, chapter));
 }
 
 QVariantList TheTableService::readIncludedNumbers(const QString &bookId, int chapter) const
 {
     prepareSermonRecord();
-    const QString unit = sermonKey(bookId, chapter);
-    const QSet<int> excluded = readOff_.value(unit);
-    QVariantList numbers;
-    for (const QVariant &v : readRuns_.value(unit)) {
-        const QVariantList run = v.toList();
-        if (run.size() < 2)
-            continue;
-        for (int n = run.at(0).toInt(); n <= run.at(1).toInt(); ++n)
-            if (n > 0 && !excluded.contains(n) && !numbers.contains(n))
-                numbers.append(n);
-    }
-    std::sort(numbers.begin(), numbers.end());
-    return numbers;
+    return reads_.includedNumbers(sermonKey(bookId, chapter));
 }
 
 QString TheTableService::readPartsLabel(const QString &bookId, int chapter) const
 {
     prepareSermonRecord();
-    return readparts::label(readRuns_.value(sermonKey(bookId, chapter)));
+    return reads_.label(sermonKey(bookId, chapter));
 }
 
 bool TheTableService::isPartRead(const QString &bookId, int chapter, int number) const
 {
     record_.load();
-    return readparts::contains(readRuns_.value(sermonKey(bookId, chapter)), number);
+    return reads_.contains(sermonKey(bookId, chapter), number);
 }
 
-// The file's excluded paragraphs, folded in on the first read: a toggle made during the read
-// is not lost, and neither is anything the file already had.
-void TheTableService::adoptSermonReadOff()
-{
-    const QJsonObject stored = record_.extra(QStringLiteral("readOff")).toObject();
-    for (auto it = stored.constBegin(); it != stored.constEnd(); ++it) {
-        QSet<int> excluded = readOff_.value(it.key());
-        for (const QJsonValue &v : it.value().toArray())
-            excluded.insert(v.toInt());
-        if (!excluded.isEmpty())
-            readOff_.insert(it.key(), excluded);
-    }
-}
-
-void TheTableService::saveSermonReadOff() const
-{
-    QJsonObject out;
-    for (auto it = readOff_.constBegin(); it != readOff_.constEnd(); ++it) {
-        QJsonArray arr;
-        for (int n : it.value())
-            arr.append(n);
-        if (!arr.isEmpty())
-            out.insert(it.key(), arr);
-    }
-    record_.setExtra(QStringLiteral("readOff"), out);
-    record_.save();
-}
-
-// Turning a read paragraph off does NOT erase it from the runs — the reader did read it; it only
-// stops it going on air when the show is built. Turning it back on removes the exclusion.
 bool TheTableService::setPartReadIncluded(const QString &bookId, int chapter, int number, bool on)
 {
     if (bookId.isEmpty() || chapter <= 0 || number <= 0)
         return false;
-    record_.load();
-    const QString unit = sermonKey(bookId, chapter);
-    QSet<int> excluded = readOff_.value(unit);
-    const bool wasExcluded = excluded.contains(number);
-    if (on && wasExcluded) {
-        excluded.remove(number);
-        if (excluded.isEmpty())
-            readOff_.remove(unit);
-        else
-            readOff_.insert(unit, excluded);
-        saveSermonReadOff();
+    if (reads_.setIncluded(sermonKey(bookId, chapter), number, on))
         emit userDataChanged();
-        return true;
-    }
-    if (!on && !wasExcluded) {
-        excluded.insert(number);
-        readOff_.insert(unit, excluded);
-        saveSermonReadOff();
-        emit userDataChanged();
-        return true;
-    }
     return true;
 }
 
 bool TheTableService::isPartReadIncluded(const QString &bookId, int chapter, int number) const
 {
     record_.load();
-    return !readOff_.value(sermonKey(bookId, chapter)).contains(number);
+    return reads_.isIncluded(sermonKey(bookId, chapter), number);
 }
 
 // One use of a sermon: it was opened, or it went on air.

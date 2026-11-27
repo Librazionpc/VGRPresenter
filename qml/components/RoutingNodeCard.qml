@@ -79,6 +79,16 @@ Rectangle {
         onDoubleTapped: root.activated(root.nodeKey)
     }
 
+    // The canvas's multi-selection (Routing's box drag, Ctrl / Shift + click): null = this card takes no part.
+    property var selection: null
+    property var selectionOrder: null   // every node key, in order (Shift+click's range)
+    SelectableRow {
+        selection: root.selection
+        key: root.nodeKey
+        orderedKeys: root.selectionOrder
+        radius: root.radius
+    }
+
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.RightButton

@@ -271,8 +271,12 @@ void ReaderRecord::ensureLists() const
             return a.uses > b.uses;
         return a.last != b.last ? a.last > b.last : a.at < b.at;
     });
-    for (const Ranked &r : recent)
-        recent_.append(rows_.at(r.at));
+    // History rows carry WHEN they were last used, so a tab can group and filter them by day.
+    for (const Ranked &r : recent) {
+        QVariantMap row = rows_.at(r.at).toMap();
+        row.insert(QStringLiteral("usedAt"), r.last);
+        recent_.append(row);
+    }
     for (const Ranked &r : frequent)
         frequent_.append(rows_.at(r.at));
     for (const QString &key : favourites_) {
@@ -299,6 +303,15 @@ const QVariantList &ReaderRecord::frequent() const
 {
     ensureLists();
     return frequent_;
+}
+
+QVariantMap ReaderRecord::rowWithUse(const QString &key) const
+{
+    ensureLists();
+    QVariantMap row = byKey_.value(key);
+    if (!row.isEmpty())
+        row.insert(QStringLiteral("usedAt"), lastUsed_.value(key));
+    return row;
 }
 
 void ReaderRecord::setExtra(const QString &key, const QJsonValue &value)

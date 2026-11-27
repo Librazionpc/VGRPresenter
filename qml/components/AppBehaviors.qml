@@ -312,16 +312,56 @@ Item {
 
     // ---- autosave ------------------------------------------------------------------------------------------------
 
+    // AUTOSAVE ON = every edit is kept. A show is written a few seconds after an edit settles, again on the
+    // "Autosave every" interval (a safety net), and the moment the Edit screen is left — only when it changed.
+    // It never asks where to put one: a new show goes to the library in its category (see autosaveNow).
+    readonly property bool autosaveOn: root.values["startup.autosave"] === true
+    // A NEW show (no file yet) is written the first time it has something on it — into the category it was
+    // made for (New dynamic show -> Dynamic shows), numbered when the name is taken; an empty one never is.
+    property bool autosaveInFlight: false
+    function autosaveNow() {
+        if (!root.autosaveOn || !ShowService.hasShow || root.session.designMode || !ShowService.showDirty)
+            return
+        if (ShowService.showPath === "") {
+            if (root.autosaveInFlight || root.session.showIsEmpty())
+                return
+            root.autosaveInFlight = true
+            root.session.saveQuietly(function (ok) {
+                root.autosaveInFlight = false
+                if (!ok)
+                    EventBus.notify(qsTr("The new show could not be saved yet — it will be tried again."),
+                                    "warning", qsTr("Autosave"), "autosave.newShow")
+            })
+            return
+        }
+        root.session.flushAll()
+        ShowService.saveCurrentShow("", true)
+    }
     Timer {
         interval: Math.max(10, Number(root.values["startup.autosaveSeconds"] ?? 60)) * 1000
         repeat: true
-        running: root.values["startup.autosave"] === true && ShowService.hasShow && !root.session.designMode
-        onTriggered: {
-            // Only a show that already has a file (autosave never asks where to put one), and only when it changed.
-            if (ShowService.showPath === "" || !ShowService.showDirty)
-                return
-            root.session.flushAll()
-            ShowService.saveCurrentShow("", true)
+        running: root.autosaveOn && ShowService.hasShow && !root.session.designMode
+        onTriggered: root.autosaveNow()
+    }
+    // A few seconds after an edit marks the show changed.
+    Timer {
+        id: idleAutosave
+        interval: 3000
+        onTriggered: root.autosaveNow()
+    }
+    Connections {
+        target: ShowService
+        function onShowChanged() {
+            if (root.autosaveOn && ShowService.showDirty)
+                idleAutosave.restart()
+        }
+    }
+    // Leaving the Edit screen (Back, or another tab) writes what is pending.
+    Connections {
+        target: root.window
+        function onCurrentViewChanged() {
+            if (root.window.currentView !== "edit")
+                root.autosaveNow()
         }
     }
 

@@ -239,7 +239,6 @@ ApplicationWindow {
     }
 
     property string settingsSection: "general"
-    property int pendingScreenEdit: -1
     // The Hotkeys scope Settings pushes while it is open (Esc closes it) — see
     // the settingsScrim's onVisibleChanged and qml/settings/Hotkeys.qml.
     property int settingsHotkeyScope: 0
@@ -308,6 +307,11 @@ ApplicationWindow {
         // Esc on this screen: the “…” menu first (put it away), then the centre
         // page's Close — see the window's cancel binding above.
         onNewShowRequested: newShowDialog.open()
+        // New dynamic show: an empty canvas, filed in its category once it has something on it.
+        onEmptyShowRequested: (name, category) => {
+            editScreen.newShow(name, category)
+            window.currentView = "edit"
+        }
         // Row click in the shows library: open that .vgr (unsaved-changes
         // guarded) and go to the Edit screen.
         onOpenShowRequested: (path) => {
@@ -356,6 +360,7 @@ ApplicationWindow {
         visible: window.currentView === "edit"
         // Done in the overlay / template editor: back to the library it came from.
         onDesignClosed: window.currentView = "show"
+        onShowClosed: window.currentView = "show"
     }
 
     // What the Settings > General switches do to the running app: start-up (minimized, last show), autosave, backups,
@@ -761,7 +766,6 @@ ApplicationWindow {
                         case "smart": return smartConfigScreenComponent
                         case "recording": return recordingScreenComponent
                         case "plugins": return pluginsScreenComponent
-                        case "outputs": return outputsScreenComponent
                         case "styles": return stylesScreenComponent
                         case "lookfeel": return lookFeelScreenComponent
                         case "av": return audioVideoScreenComponent
@@ -796,18 +800,6 @@ ApplicationWindow {
     }
 
     Component {
-        id: outputsScreenComponent
-        OutputsScreen {
-            objectName: "outputsScreen"
-            // Routing's "Edit screen" hop: the row it wants opened, -1 = none.
-            editRequestRow: window.pendingScreenEdit
-            // Cleared once the page has opened it, so returning here later does
-            // not pop the same editor again.
-            onEditRequestConsumed: window.pendingScreenEdit = -1
-        }
-    }
-
-    Component {
         id: stylesScreenComponent
         StylesScreen {}
     }
@@ -827,22 +819,13 @@ ApplicationWindow {
         RoutingScreen {
             objectName: "routingScreen"
             onSectionRequested: (key) => window.settingsSection = key
-            onScreenEditRequested: (row) => {
-                window.pendingScreenEdit = row
-                window.settingsSection = "outputs"
-            }
         }
     }
 
     Component {
         id: placeholderComponent
         PlaceholderScreen {
-            title: {
-                switch (window.settingsSection) {
-                case "outputs": return "Screens"
-                default: return window.settingsSection
-                }
-            }
+            title: window.settingsSection
         }
     }
 
@@ -883,7 +866,7 @@ ApplicationWindow {
             window.currentView = "edit"
         }
         onEmptyShowRequested: (name, category) => {
-            editScreen.newShow()
+            editScreen.newShow(name, category)
             window.currentView = "edit"
         }
     }

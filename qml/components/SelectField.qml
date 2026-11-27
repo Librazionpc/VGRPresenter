@@ -16,6 +16,8 @@ Item {
     // Panel height cap — a long list (real device enumeration) scrolls
     // instead of running off-screen. 0 = size to content.
     property int menuMaxHeight: 240
+    // The box's height: 36 in forms; a toolbar sets it to its own control height.
+    property int boxHeight: 36
 
     signal valuePicked(string value)
 
@@ -39,7 +41,7 @@ Item {
             id: box
             objectName: root.objectName === "" ? "" : root.objectName + "_box"
             width: parent.width
-            height: 36
+            height: root.boxHeight
             radius: Theme.radiusMd
             color: Theme.inset
             border.width: 1
