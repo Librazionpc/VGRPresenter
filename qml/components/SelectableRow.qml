@@ -39,13 +39,27 @@ Item {
         border.color: Theme.accent
     }
 
+    // ONLY CTRL / SHIFT CLICKS ARE ITS OWN. A handler that accepted every modifier — no modifier included —
+    // sat over the whole card and took part in every PLAIN click too, so the card's own buttons stopped
+    // answering (Settings · Routing's on/off icon did not switch an output back on). One handler per
+    // modifier combination, so a plain click never reaches this layer at all.
+    function selectionClick(mods) {
+        if (root.selection)
+            root.selection.clickWith(root.key, mods, root.orderedKeys ? root.orderedKeys() : [])
+    }
     TapHandler {
         acceptedButtons: Qt.LeftButton
-        acceptedModifiers: Qt.KeyboardModifierMask
-        onTapped: {
-            const mods = point.modifiers
-            if (mods & (Qt.ControlModifier | Qt.ShiftModifier))
-                root.selection.clickWith(root.key, mods, root.orderedKeys ? root.orderedKeys() : [])
-        }
+        acceptedModifiers: Qt.ControlModifier
+        onTapped: root.selectionClick(point.modifiers)
+    }
+    TapHandler {
+        acceptedButtons: Qt.LeftButton
+        acceptedModifiers: Qt.ShiftModifier
+        onTapped: root.selectionClick(point.modifiers)
+    }
+    TapHandler {
+        acceptedButtons: Qt.LeftButton
+        acceptedModifiers: Qt.ControlModifier | Qt.ShiftModifier
+        onTapped: root.selectionClick(point.modifiers)
     }
 }

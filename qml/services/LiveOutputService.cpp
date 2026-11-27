@@ -204,6 +204,8 @@ void LiveOutputService::goLive()
     // Before anything goes on air: if this roster asks for more pixels than this machine carried last
     // session, say so now — a warning the user can act on, never a block.
     warnIfNdiLoadExceedsSustained();
+    // First, before anything is composed: the output windows drop what they were holding (see goLivePressed).
+    emit goLivePressed();
     g_pressTimeline.arm();
     qInfo("PRESS TIMELINE: press | live=%d stagedSlides=%d mediaOnAir=%d mediaIsVideo=%d "
           "mediaState='%s' mediaRev=%d input='%s' overlays=%d ndiSending=%d '%s'",

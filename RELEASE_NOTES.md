@@ -4,12 +4,44 @@
 
 ## What Is New
 
+- **History.** The Table and Scripture each keep a History of what you used: every sermon or chapter, with the
+  paragraphs or verses that actually went on air. Pick a day, or narrow it to a time (for example 10:00 to now), and
+  the list shows just that service. Switch off anything you don't want to keep. Press **Service started now** at the
+  top of the window when a service begins, and both tabs count from that moment.
+- **Variables.** Send your History to a variable in one click, or switch on **Auto** and it fills itself as you go
+  through the service, adding only what is new or changed. The variable you chose is remembered, even after you
+  rename it. Put a variable on a slide and it always shows its latest words.
+- **Turn your History into a slide show.** **Make show** builds a show from what you read, one slide per passage. It
+  is kept in a fixed **Converted history** category under Unlabeled, and pressing it again updates that same show
+  instead of making a new copy — your own edits stay.
+- **Dynamic shows.** Under Functions, design a show freely on the Edit canvas and it goes on air exactly as you placed
+  it, with live variables and clocks. Each one shows a live picture of its first slide, so you can see what it holds
+  at a glance.
 - **Centre preview.** Hover the preview in Scripture or The Table and press Play: the passage opens big in the middle
   of the window, filling it. Press Close to put the start page back. Each tab remembers whether you left it open, and a
   fresh start still shows the start page until you pick something.
 
 ## Improvements
 
+- **Going on air from Scripture and The Table is quicker.** The slide appears first; the record of what you read
+  is kept a moment later, so it never slows the press.
+- **Select many things at once.** Drag a box over empty space, or Ctrl/Shift-click, to pick several shows, overlays,
+  templates, dynamic shows or variables — and in Settings, styles, routing, audio and video, recording presets and
+  backups. Then move, duplicate or delete them together.
+- **No more "Unsaved changes" questions during a service.** With autosave on, opening another show simply saves the
+  one you were on. A new show is saved by itself as soon as it has something on it, and an empty one is never saved.
+- **Rename a show from the Edit screen.** Double-click its name at the top. The file is renamed too, and if that name
+  is already taken a number is added rather than replacing anything.
+- **The Edit screen names the real template** the show uses, instead of always saying "Worship".
+- **Deleting a category asks what to do with its shows:** keep them (they move to Unlabeled) or delete them too.
+- **The Shows list on the left scrolls as one,** All, Unlabeled and Converted history included.
+- **Outputs are set up in one place: Settings · Routing.** The separate Outputs page is gone.
+- **Switching an output off really turns it off.** It leaves the monitor wall on the main screen and stops working
+  until you switch it back on, when it returns showing what is on air. It no longer just sits there dimmed.
+- **The on/off button on each output in Routing lights up when you point at it,** so it is clear you can click it.
+- **Only one copy of the app runs.** Opening it again just brings the open one to the front.
+- **The start-up screen no longer stays in front of everything.** Click another app and VGRPresenter keeps loading in
+  the background, and it opens on the desktop you started it from.
 - **Timed shows can play from the selected preview slide.** Picking a timed slide in Show Center starts its NEXT TIMER in the monitor preview without requiring Go Live, and playback continues from the picked slide when it is taken live.
 - **Functions variables are easier to reach.** The New variable button floats over the list like New show and New overlay, while the list can scroll underneath it.
 - **Searching The Table is fast now.** The sermon library no longer re-creates a lowercase copy of every
@@ -28,6 +60,15 @@
 
 ## Fixes
 
+- **The HDMI screen never shows an old picture after Go Live.** Pressing Go Live clears what the screen was holding
+  and shows the new picture, and a screen you closed without going off air comes back.
+- **Dragging a box to select cards works in Settings · Routing.** Clicking a wire still shows what it connects.
+- **Dynamic shows show their content.** Their pictures in Functions were blank, and on air a style's template could
+  take their place — they now show exactly what you placed.
+- **The day picker in History counts what you will actually see** for that day and time.
+- **The show name in the Edit screen no longer runs under the Slide / Text edit buttons.**
+- **Screens that did not refresh now do:** the warning when an output's picture stalls, the monitor wall when outputs
+  are added or removed, Settings · Routing, and the group and action lists after you change them.
 - **A single click in the Shows list stays in the centre preview.** It opens the show in Show Center without staging its first slide to the monitor preview or sending it on air.
 - **One press of ‹ › in Scroll mode is one line.** A press that arrives while the passage's line table is still being
   measured (a fresh pick, or the text window being re-cut near the end of a passage) was answered "owed" and held, but
@@ -47,7 +88,7 @@
 
 ## Windows downloads
 
-- **VGRPresenter-Setup-0.1.3.exe** (recommended installer).
+- **VGRPresenter-Setup-0.1.4.exe** (recommended installer).
 - **VGRPresenter-win64.zip** (portable version; unzip it and open the app).
 
 Requires Windows 10 or newer.

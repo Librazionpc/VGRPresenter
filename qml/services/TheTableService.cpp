@@ -204,6 +204,7 @@ TheTableService::TheTableService(QObject *parent)
                    [this]() { emit userDataChanged(); },
                    [this]() { adoptSermonParts();
                               reads_.adopt(); });
+    record_.onUsed([this](bool newEntry) { emit usesChanged(newEntry); });
     // A sermon whose SPLIT is no longer the right one is cut again, in the background: the
     // paragraph continuations the list shows ARE that cut's rows. Two things make it wrong
     // — a key that moved (a template, an option), or the words under it (an import landed,
@@ -986,7 +987,7 @@ void TheTableService::notePartsRead(const QString &bookId, int chapter, const QV
     if (bookId.isEmpty() || chapter <= 0)
         return;
     if (reads_.note(sermonKey(bookId, chapter), numbers))
-        emit userDataChanged();
+        emit readsChanged();
 }
 
 QVariantList TheTableService::readParts(const QString &bookId, int chapter) const
@@ -1018,7 +1019,7 @@ bool TheTableService::setPartReadIncluded(const QString &bookId, int chapter, in
     if (bookId.isEmpty() || chapter <= 0 || number <= 0)
         return false;
     if (reads_.setIncluded(sermonKey(bookId, chapter), number, on))
-        emit userDataChanged();
+        emit readsChanged();
     return true;
 }
 

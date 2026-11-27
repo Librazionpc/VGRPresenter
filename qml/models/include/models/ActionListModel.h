@@ -74,10 +74,16 @@ public:
     // row's icon/name) — {} when effectId is "" or unknown.
     Q_INVOKABLE QVariantMap catalogEntry(const QString &effectId) const;
 
+    // What a binding that reads the roster through an invokable depends on: `Deps.on(ActionListModel.rosterRevision)`.
+    // (Reading the SIGNAL — `void ActionListModel.rosterChanged` — never was a dependency: a signal is not a property.)
+    Q_PROPERTY(int rosterRevision READ rosterRevision NOTIFY rosterChanged)
+    int rosterRevision() const { return m_rosterRevision; }
+
 signals:
     void rosterChanged();
 
 private:
+    int m_rosterRevision = 0;   // counted on every rosterChanged (connected first, so a binding reads the new value)
     void save();
     void reloadFromStore();
 

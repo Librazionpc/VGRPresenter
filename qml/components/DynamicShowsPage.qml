@@ -21,7 +21,7 @@ Item {
 
     // The shows in the category, re-read whenever the library changes.
     readonly property var items: {
-        void ShowService.libraryShows
+        Deps.on(ShowService.libraryShows)
         return ShowService.libraryShowsIn(root.category)
     }
     property string selectedPath: ""
@@ -61,19 +61,6 @@ Item {
                     // The multi-selection reads this card's key (MarqueeSelect walks the Flow for it).
                     readonly property string selectionKey: card.path
                     readonly property bool picked: { void showPicks.map; return showPicks.isSelected(card.path) }
-                    // The show's first slide, as authored (a dynamic show is never templated).
-                    readonly property var peeked: {
-                        ShowService.peekRevision
-                        return ShowService.peekShow(card.path)
-                    }
-                    readonly property var slide: {
-                        const slides = peeked && peeked.ok && peeked.show ? (peeked.show.slides ?? []) : []
-                        return slides.length > 0 ? slides[0] : null
-                    }
-                    // Only a slide with a clock or timer needs a ticking `now`.
-                    readonly property bool hasLiveContent: !!card.slide
-                        && (card.slide.blocks ?? []).some((b) => b.kind === "clock" || b.kind === "timer")
-                    LiveClock { id: ticker; running: card.hasLiveContent }
 
                     width: 220
                     height: thumb.height + nameRow.height + 10
@@ -87,23 +74,16 @@ Item {
                         Behavior on border.color { ColorAnimation { duration: Theme.hoverFade } }
                     }
 
-                    // The live thumbnail.
-                    Rectangle {
+                    // The live thumbnail: the show's first slide, drawn the way the Show page and the outputs draw it.
+                    ShowSlideThumb {
                         id: thumb
                         x: 5; y: 5
                         width: parent.width - 10
-                        height: StageGrid.heightForWidth(width)
                         radius: 4
-                        clip: true
-                        color: "#000"
-                        DesignPreview {
-                            width: parent.width
-                            showBindPlaceholders: false
-                            blocks: card.slide ? (card.slide.blocks ?? []) : []
-                            background: card.slide ? (card.slide.background ?? "transparent") : "transparent"
-                            showCheckerboard: !card.slide || String(card.slide.background ?? "transparent") === "transparent"
-                            now: ticker.now
-                        }
+                        path: card.path
+                        // A dynamic show goes on air exactly as drawn: no template takes its slide over.
+                        asDrawn: true
+                        category: root.category
                     }
 
                     Item {

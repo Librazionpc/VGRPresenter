@@ -12,7 +12,22 @@ Item {
     property string disabledTitle: qsTr("Enable output")
     property string enabledDetail: qsTr("Click to stop this output")
     property string disabledDetail: qsTr("Click to resume this output")
+    property real radius: Theme.radiusSm   // the glow follows the host's corner (a Routing card's chip)
     signal clicked()
+
+    // IT LOOKS CLICKABLE: the app's hover glow (a tint of the icon's colour and an accent edge) under the
+    // icon while the pointer is on it — the same cue every other button gives.
+    HoverHandler {
+        id: hover
+        cursorShape: Qt.PointingHandCursor
+    }
+    HoverGlow {
+        anchors.fill: parent
+        radius: root.radius
+        hovered: hover.hovered
+        glowColor: Qt.alpha(root.checked ? root.iconColor : Theme.textMuted, 0.22)
+        edge: true
+    }
 
     IconGlyph {
         anchors.centerIn: parent

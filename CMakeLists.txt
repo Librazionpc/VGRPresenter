@@ -718,6 +718,10 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/ScreenHelp
 # library card, a thumbnail and a monitor tile cannot disagree about where a block
 # lands. The engine's half is in DesignLibrary.hpp (kStageWidth/kStageHeight).
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/StageGrid.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
+# A binding's dependency on a value it does not otherwise use (a revision counter): `Deps.on(x)`. A bare
+# `void x` read is DROPPED when qmlcachegen compiles the binding — see qml/settings/Deps.qml and
+# tools/check_aot_bare_reads.mjs.
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/Deps.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/MetadataFields.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 # The Functions pane's variables — one list, one owner of every edit (see FunctionsVariables.qml).
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/FunctionsVariables.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
@@ -822,7 +826,7 @@ qt_add_resources(appVGRPresenterUI "appfonts"
     FILES "${APP_FONT_REGULAR}" "${APP_FONT_ITALIC}" "${APP_FONT_LICENSE}")
 
 target_link_libraries(appVGRPresenterUI
-    PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::QuickShapes Qt6::QuickEffects Qt6::Multimedia engine_core
+    PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::QuickShapes Qt6::QuickEffects Qt6::Multimedia Qt6::Network engine_core
 )
 
 # The generated qmltyperegistrations.cpp does `#if __has_include(<SlideListModel.h>)`
@@ -1125,6 +1129,12 @@ if(BPS_ENABLE_SETTINGS_KEYS_CHECK)
         COMMAND "${BPS_NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/history_window_test.mjs"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     set_tests_properties(history_window PROPERTIES LABELS "history" TIMEOUT 60)
+    # A binding's dependency read dropped by qmlcachegen (or a signal read as one) — `ctest -R aot_bare_reads`.
+    # Reads the compiler's own .aotstats, so it runs after a build (see qml/settings/Deps.qml).
+    add_test(NAME aot_bare_reads
+        COMMAND "${BPS_NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_aot_bare_reads.mjs"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_tests_properties(aot_bare_reads PROPERTIES LABELS "qml" TIMEOUT 60)
 endif()
 
 # ============================================================================

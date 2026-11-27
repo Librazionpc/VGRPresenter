@@ -53,17 +53,60 @@ Window {
     Connections {
         target: LiveOutputService
         function onLiveChanged() {
-            if (!LiveOutputService.live)
+            if (!LiveOutputService.live) {
+                root.forgetPicture()   // going off air: nothing of this session is kept for the next show of the window
                 return
+            }
             root.dismissed = false
             if (root.visible)
                 root.requestActivate()
         }
+        // EVERY GO LIVE PRESS STARTS THIS SCREEN OVER — also while already live, and also for a window that was
+        // closed (Esc / double-click) without going off air. The HDMI screen used to sit on what it held from
+        // before (the last slide composed, the provider's last engine frame) until something new happened to
+        // replace it. Now the old picture is dropped at the press and the screen shows NOTHING until the new
+        // one is there: a fresh composition, or an engine frame made after the press.
+        function onGoLivePressed() {
+            root.dismissed = false
+            root.frameRevAtPress = LiveOutputService.frameRev
+            root.forgetPicture()
+            root.awaitingNewPicture = true
+            freshPictureCap.restart()
+        }
+        function onOnAirChanged() { root.awaitingNewPicture = false }
+        function onFrameRevChanged() {
+            if (LiveOutputService.frameRev > root.frameRevAtPress)
+                root.awaitingNewPicture = false
+        }
+    }
+    // The engine frame counter at the last press: a frame from before it is not shown (LiveFrameImage below).
+    property int frameRevAtPress: -1
+    property bool awaitingNewPicture: false
+    function forgetPicture() {
+        root.slideMemo.key = ""
+        root.slideMemo.value = ({})
+        root.onAirSlide = ({})
+    }
+    // Never blank for long: a press that changes nothing on air (already live with the same program) still
+    // shows its picture again after this beat.
+    Timer {
+        id: freshPictureCap
+        interval: 400
+        onTriggered: {
+            root.awaitingNewPicture = false
+            root.refreshOnAirSlide()
+        }
+    }
+    // While the new picture is on its way the window draws nothing at all — never the old one.
+    Binding {
+        target: root.contentItem
+        property: "opacity"
+        value: root.awaitingNewPicture ? 0 : 1
     }
 
     readonly property var displayInfo: {
-        void root.outputScreenName
-        void OutputListModel.screensRevision
+        Deps.on(root.outputScreenName)
+        Deps.on(OutputListModel.screensRevision)
         return root.outputScreenName !== "" ? OutputListModel.displayFor(root.outputIndex) : ({})
     }
     readonly property bool hasDisplay: root.displayInfo.width !== undefined
@@ -72,9 +115,9 @@ Window {
     // outputs on two differently named screens opened two windows over each other on the one monitor (the lower third
     // drawn on top of Main Output). The earlier output keeps the area; this one stays closed and says why.
     readonly property int mirroredByRow: {
-        void root.outputScreenName
-        void root.outputEnabled
-        void OutputListModel.screensRevision
+        Deps.on(root.outputScreenName)
+        Deps.on(root.outputEnabled)
+        Deps.on(OutputListModel.screensRevision)
         return root.outputEnabled && root.hasDisplay ? OutputListModel.mirroredBy(root.outputIndex) : -1
     }
     property int mirrorNoticeFor: -2
@@ -404,7 +447,9 @@ Window {
         // session goes live, and for an output that composes nothing it holds an empty frame whose alpha
         // the image path flattens — so GO LIVE painted this window flat black over the checkerboard that
         // says the output is empty. frameClear already knows there is nothing here; keep the layer off it.
+        // (and never a frame from before the last GO LIVE press: the provider still holds the old one)
         visible: !root.blacked && root.hasFrame && !root.frameClear
+                 && LiveOutputService.frameRev > root.frameRevAtPress
                  && (root.engineComposed
                      || (root.framePriority && !root.mediaOnAir && !root.inputTaken)
                      || (!root.hasSlidePreview && !root.mediaOnAir && !root.inputTaken))

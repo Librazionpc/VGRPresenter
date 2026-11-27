@@ -190,6 +190,7 @@ ScriptureService::ScriptureService(QObject *parent) : QObject(parent)
     record_.attach(this, QStringLiteral("scripture_reader.json"),
                    [this]() { emit readerChanged(); },
                    [this]() { reads_.adopt(); });
+    record_.onUsed([this](bool newEntry) { emit usesChanged(newEntry); });
     // THE WORDS OR THE BLOCKS MOVED: the cut was made from something that is no longer
     // there, and its KEY cannot see that — a Bible is reinstalled under the same id, a
     // template is edited in place. So the cut goes here, by SOURCE (this is not a rule on
@@ -1462,7 +1463,7 @@ void ScriptureService::notePartsRead(const QString &bookId, int chapter, const Q
     if (bookId.isEmpty() || chapter <= 0)
         return;
     if (reads_.note(::chapterKey(bookId, chapter), numbers))
-        emit readerChanged();
+        emit readsChanged();
 }
 
 QVariantList ScriptureService::readParts(const QString &bookId, int chapter) const
@@ -1494,7 +1495,7 @@ bool ScriptureService::setPartReadIncluded(const QString &bookId, int chapter, i
     if (bookId.isEmpty() || chapter <= 0 || number <= 0)
         return false;
     if (reads_.setIncluded(::chapterKey(bookId, chapter), number, on))
-        emit readerChanged();
+        emit readsChanged();
     return true;
 }
 

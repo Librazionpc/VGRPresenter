@@ -32,7 +32,7 @@ Item {
 
     readonly property bool isDynamic: root.active && root.category === "Dynamic shows"
     readonly property string outputStyleTemplateId: {
-        root.styleRevision
+        Deps.on(root.styleRevision)   // (a bare read is dropped when this compiles — Deps.qml)
         return OutputListModel.activeStyleTemplateId("shows")
     }
     function categoryTemplatePick(category, picks) {
@@ -55,7 +55,7 @@ Item {
         return String(SettingsService.values["shows.defaultTemplate"] ?? "")
     }
     readonly property string outputCategoryTemplateId: {
-        root.styleRevision
+        Deps.on(root.styleRevision)
         return root.active ? OutputListModel.activeStyleShowCategoryTemplateId(root.category) : ""
     }
     // (Not a show: no category template of the output style, the rest as for a show — as ShowCenter always had it.)

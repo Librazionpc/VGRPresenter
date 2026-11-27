@@ -83,7 +83,7 @@ Item {
     }
     readonly property bool screensShown: false
     readonly property var outputRows: {
-        root.modelsRev
+        Deps.on(root.modelsRev)   // (a bare read is dropped when this compiles — Deps.qml)
         return RoutingService.rows
     }
     readonly property var screenRows: {
@@ -1022,7 +1022,7 @@ Item {
     // still is one frame, so nothing travels and the flow overlay below stays off (the plain on-air
     // dash stays). mediaRev bumps per decoded frame, so this reads the player itself.
     readonly property bool mediaPushing: {
-        void LiveOutputService.mediaRev
+        Deps.on(LiveOutputService.mediaRev)
         return LiveOutputService.mediaOnAir === true
                && LiveOutputService.mediaIsVideo === true
                && LiveOutputService.mediaState === "playing"
@@ -2110,6 +2110,7 @@ Item {
 
         Flickable {
             id: flick
+            objectName: "routingFlick"
             anchors.fill: parent
             anchors.margins: 1
             anchors.topMargin: Theme.space4
@@ -2394,12 +2395,8 @@ Item {
                     onClicked: (mouse) => root.removeWireAt(mouse.x, mouse.y)
                 }
 
-                TapHandler {
-                    acceptedButtons: Qt.LeftButton
-                    enabled: !root.dragging
-                    onTapped: (eventPoint) => root.showWireAt(eventPoint.position.x,
-                                                              eventPoint.position.y)
-                }
+                // (A left click on a wire — showWireAt — comes from the box selection's blankClicked below: a
+                // TapHandler here claimed every press on the board, and box-drag selection never started.)
 
                 DropdownPanel {
                     id: busAddMenu
@@ -2916,6 +2913,9 @@ Item {
                 selection: routePicks
                 container: board
                 enabled: !root.dragging   // a wire being drawn owns the pointer
+                // A plain click on the canvas: the wire under it shows what it connects (the board sits at
+                // the content's origin, so these are board coordinates too).
+                onBlankClicked: (x, y) => root.showWireAt(x, y)
             }
         }
 
@@ -2951,6 +2951,7 @@ Item {
     // every column; each action does what that column's own card menu does. Rows are acted on bottom
     // first, so removing one never renumbers one still to go.
     SelectionModel { id: routePicks; name: qsTr("Selected routing cards") }
+    readonly property int pickedCount: routePicks.count   // (read by the VGR_ROUTEMARQUEE_TEST self-test)
     function routeKeys() {
         const out = []
         for (const b of root.busRows) out.push(root.keyForBus(b.row))

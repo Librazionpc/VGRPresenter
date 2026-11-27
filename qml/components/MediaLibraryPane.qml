@@ -152,15 +152,18 @@ Item {
                 return root.gridItems[i].name
         return ""
     }
+    // MEDIA IS WORKED ONE ITEM AT A TIME: no multi-selection here. The shared rule (SelectionModel with
+    // `allowed` off) answers a Ctrl / Shift click — nothing is picked, and the operator is told why, naming
+    // this tab. (Ctrl / Shift used to build a pick set here.)
+    SelectionModel {
+        id: mediaSelection
+        name: ""
+        allowed: false
+        place: qsTr("Media")
+    }
     function tileClicked(path, modifiers, item) {
-        if (modifiers & Qt.ControlModifier) {
-            root.togglePick(path)
+        if (mediaSelection.clickWith(path, modifiers, []))
             return
-        }
-        if (modifiers & Qt.ShiftModifier) {
-            root.extendPickTo(path)
-            return
-        }
         root.clearPicks()
         root.pickAnchor = path
         root.itemActivated(item)

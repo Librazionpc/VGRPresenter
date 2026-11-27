@@ -174,11 +174,14 @@ void ReaderRecord::noteUsed(const QString &key, qint64 nowMs)
     if (key.isEmpty())
         return;
     load();
+    const bool newEntry = !uses_.contains(key) && !lastUsed_.contains(key);
     uses_.insert(key, uses_.value(key) + 1);
     lastUsed_.insert(key, nowMs);
     invalidateLists();
     save();
-    if (changed_)
+    if (used_)
+        used_(newEntry);
+    else if (changed_)
         changed_();
 }
 

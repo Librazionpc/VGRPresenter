@@ -52,13 +52,13 @@ QtObject {
     function bump() { if (root) root.rev++ }
 
     readonly property var bus: {
-        void root.rev
+        Deps.on(root.rev)
         return root.busRow >= 0 ? BusListModel.getBus(root.busRow) : ({})
     }
     readonly property string busName: root.bus.name !== undefined ? String(root.bus.name) : ""
     // The row being read, bus or source — the one object both modes describe.
     readonly property var sourceRowData: {
-        void root.rev
+        Deps.on(root.rev)
         if (!root.sourceMode)
             return ({})
         return root.sourceKind === "audio"
@@ -76,7 +76,7 @@ QtObject {
     readonly property int busId: root.bus.id !== undefined ? root.bus.id : 0
 
     readonly property int videoSourceIndex: {
-        void root.rev
+        Deps.on(root.rev)
         if (root.sourceMode)
             return root.sourceKind === "video" ? root.sourceRow : -1
         if (root.busRow < 0 || root.busType === "audio")
@@ -92,14 +92,14 @@ QtObject {
         ? String(root.videoSource.kind) : ""
 
     readonly property bool previewing: {
-        void root.rev
-        void LiveOutputService.inputRev
+        Deps.on(root.rev)
+        Deps.on(LiveOutputService.inputRev)
         return root.videoLabel !== "" && LiveOutputService.cardPreviews.indexOf(root.videoLabel) >= 0
     }
 
     readonly property bool producing: {
-        void root.rev
-        void LiveOutputService.inputRev
+        Deps.on(root.rev)
+        Deps.on(LiveOutputService.inputRev)
         return root.videoLabel !== "" && LiveOutputService.inputProducing(root.videoLabel)
     }
     readonly property bool showingFeed: root.sourceMode ? root.producing : root.previewing
@@ -110,9 +110,9 @@ QtObject {
 
     // ---- the light ---------------------------------------------------------
     readonly property string status: {
-        void root.rev
+        Deps.on(root.rev)
         void root.tick
-        void LiveOutputService.inputRev
+        Deps.on(LiveOutputService.inputRev)
         if (root.sourceMode) {
             const audio = root.sourceKind === "audio"
             const label = audio
@@ -177,7 +177,7 @@ QtObject {
     // The row a STABLE bus id names, or -1 — what a canvas item carries in its
     // meta (ids survive renames and row moves; rows do not).
     function rowForBusId(id) {
-        void root.rev
+        Deps.on(root.rev)
         const n = BusListModel.rowCount()
         for (let i = 0; i < n; ++i) {
             const b = BusListModel.getBus(i)

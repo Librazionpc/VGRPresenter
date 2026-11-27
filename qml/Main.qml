@@ -599,7 +599,7 @@ ApplicationWindow {
         && (window.activeFocusItem instanceof TextInput || window.activeFocusItem instanceof TextEdit)
     Repeater {
         model: {
-            void GroupListModel.rosterChanged
+            Deps.on(GroupListModel.rosterRevision)
             const map = GroupListModel.shortcutMap()
             return Object.keys(map).map((key) => ({ key: key, name: map[key] }))
         }
@@ -648,7 +648,7 @@ ApplicationWindow {
     }
     Repeater {
         model: {
-            void ActionListModel.rosterChanged
+            Deps.on(ActionListModel.rosterRevision)
             const map = ActionListModel.shortcutMap()   // shortcut -> action id
             return Object.keys(map).map((key) => ({ key: key, actionId: map[key] }))
         }
@@ -657,7 +657,7 @@ ApplicationWindow {
             sequence: modelData.key
             context: Qt.ApplicationShortcut
             readonly property var action: {
-                void ActionListModel.rosterChanged
+                Deps.on(ActionListModel.rosterRevision)
                 const row = ActionListModel.rowForId(modelData.actionId)
                 return row >= 0 ? ActionListModel.getAction(row) : null
             }
@@ -3787,6 +3787,127 @@ ApplicationWindow {
                 selfTestSearchProbe.stop()
                 SelfTest.quit()
             }
+        }
+    }
+    // ---- THUMBNAIL PROBE (VGR_SELFTEST=1 VGR_THUMB_TEST=1) -------------------------------------------
+    // Draws every Dynamic shows thumbnail (ShowSlideThumb, as DynamicShowsPage does) on top of the window,
+    // logs what each was handed — the stored blocks, the composed blocks, each text block's words as drawn —
+    // photographs it to build/thumb_<n>.png and quits. The check that a show's picture is really drawn.
+    Item {
+        id: thumbProbeHost
+        z: 100000
+        x: 20; y: 20
+        width: 440; height: 260
+        visible: typeof SelfTestThumbs !== "undefined" && SelfTestThumbs
+        property var paths: []
+        property int at: -1
+        property int waited: 0
+        ShowSlideThumb {
+            id: thumbProbe
+            width: 440
+            asDrawn: true
+            category: "Dynamic shows"
+            path: thumbProbeHost.at >= 0 && thumbProbeHost.at < thumbProbeHost.paths.length
+                  ? thumbProbeHost.paths[thumbProbeHost.at] : ""
+        }
+    }
+    Loader {
+        id: thumbProbePage
+        property bool photographed: false
+        z: 100001
+        x: 20; y: 300
+        width: 900; height: 320
+        // Built AT START, like the Functions tab's own page (it exists before the engine has booted).
+        active: typeof SelfTestThumbs !== "undefined" && SelfTestThumbs
+        sourceComponent: Rectangle {
+            color: Theme.panelBg
+            DynamicShowsPage { anchors.fill: parent }
+        }
+    }
+    function thumbProbeReport() {
+        const n = thumbProbeHost.at
+        const tag = "thumb " + n + " " + thumbProbe.path
+        EngineBridge.log("info", "SelfTestThumbs", tag + " pending=" + thumbProbe.pending + " empty=" + thumbProbe.empty
+                         + " peekOk=" + (thumbProbe.peeked ? thumbProbe.peeked.ok : "none")
+                         + " peekError=" + (thumbProbe.peeked ? String(thumbProbe.peeked.error ?? "") : ""))
+        const src = thumbProbe.source
+        for (const b of (src ? (src.blocks ?? []) : []))
+            EngineBridge.log("info", "SelfTestThumbs", tag + " stored " + b.kind + " at " + b.x + "," + b.y + " " + b.width + "x" + b.height
+                             + " text=" + JSON.stringify(String(b.text ?? "")))
+        const c = thumbProbe.composed
+        EngineBridge.log("info", "SelfTestThumbs", tag + " composed background=" + (c ? c.background : "-")
+                         + " frameTransparent=" + (c ? c.frameTransparent : "-") + " refused=" + (c ? c.refusedByStyle : "-")
+                         + " blocks=" + (c ? (c.blocks ?? []).length : 0))
+        for (const b of (c ? (c.blocks ?? []) : []))
+            EngineBridge.log("info", "SelfTestThumbs", tag + " drawn " + b.kind + " at " + b.x + "," + b.y + " " + b.width + "x" + b.height
+                             + " fontSize=" + (b.meta ? b.meta.fontSize : "-") + " color=" + (b.meta ? b.meta.color : "-")
+                             + " text=" + JSON.stringify(String(b.text ?? ""))
+                             + " resolved=" + JSON.stringify(MetadataFields.resolveVariables(String(b.text ?? ""))))
+        thumbProbe.grabToImage(function (result) {
+            const file = "thumb_" + n + ".png"
+            EngineBridge.log("info", "SelfTestThumbs", tag + " picture " + file + " saved=" + result.saveToFile(file))
+        })
+    }
+    Timer {
+        id: selfTestThumbs
+        running: typeof SelfTestThumbs !== "undefined" && SelfTestThumbs
+        interval: 1500
+        repeat: true
+        onTriggered: {
+            if (thumbProbeHost.at < 0) {
+                // Wait for the engine and the library, then take the Dynamic shows category.
+                const paths = ShowService.libraryShowsIn("Dynamic shows").map((s) => String(s.path))
+                if (paths.length === 0 && ++thumbProbeHost.waited < 20)
+                    return
+                EngineBridge.log("info", "SelfTestThumbs", "dynamic shows: " + paths.length)
+                if (paths.length === 0) {
+                    selfTestThumbs.stop()
+                    SelfTest.quit()
+                    return
+                }
+                thumbProbeHost.paths = paths
+                thumbProbeHost.at = 0
+                return
+            }
+            if (thumbProbe.pending)
+                return                   // the read is still in flight
+            if (thumbProbeHost.waited >= 0) {
+                window.thumbProbeReport()
+                thumbProbeHost.waited = -1   // photographed; the next tick moves on
+                return
+            }
+            thumbProbeHost.waited = 0
+            if (thumbProbeHost.at + 1 < thumbProbeHost.paths.length) {
+                thumbProbeHost.at++
+                return
+            }
+            // Then the real page, as the Functions tab hosts it: photographed whole (thumb_page.png).
+            if (!thumbProbePage.active) {
+                thumbProbePage.active = true
+                return
+            }
+            if (!thumbProbePage.photographed) {
+                thumbProbePage.photographed = true
+                // Every thumbnail the page holds, as it stands.
+                const walk = (item) => {
+                    for (const child of item.children) {
+                        if (child.objectName === "showSlideThumb")
+                            EngineBridge.log("info", "SelfTestThumbs", "page card path=" + child.path
+                                             + " pending=" + child.pending + " empty=" + child.empty
+                                             + " peek=" + JSON.stringify(child.peeked ? { ok: child.peeked.ok, pending: child.peeked.pending, error: child.peeked.error } : null)
+                                             + " source=" + !!child.source + " composedBlocks=" + (child.composed ? (child.composed.blocks ?? []).length : -1)
+                                             + " size=" + child.width + "x" + child.height + " visible=" + child.visible)
+                        walk(child)
+                    }
+                }
+                walk(thumbProbePage.item)
+                thumbProbePage.item.grabToImage(function (result) {
+                    EngineBridge.log("info", "SelfTestThumbs", "page picture thumb_page.png saved=" + result.saveToFile("thumb_page.png"))
+                })
+                return
+            }
+            selfTestThumbs.stop()
+            SelfTest.quit()
         }
     }
     Timer {
@@ -7115,6 +7236,132 @@ ApplicationWindow {
                              + "\" note=\"" + note + "\"")
         }
         return found
+    }
+    // ---- ROUTING BOX-SELECT PROBE (VGR_SELFTEST=1 VGR_ROUTEMARQUEE_TEST=1) ----------------------------
+    // Opens Settings · Routing and drags the REAL mouse from the board's bottom-right corner to its top-left
+    // (blank canvas there, so the box should start), photographs mid-drag (build/route_marquee.png) and
+    // logs how many cards the box picked.
+    property int rmPhase: 0
+    property int rmToggleRow: -1
+    property var rmFrom: null
+    property var rmTo: null
+    Timer {
+        id: selfTestRouteMarquee
+        running: typeof SelfTestRouteMarquee !== "undefined" && SelfTestRouteMarquee
+        interval: 700
+        repeat: true
+        property int tries: 0
+        onTriggered: {
+            if (window.rmPhase === 0) {
+                window.openSettings("routing")
+                window.rmPhase = 1
+                return
+            }
+            const screen = SelfTest.findItem("routingScreen")
+            const flick = SelfTest.findItem("routingFlick")
+            if (window.rmPhase === 1) {
+                if ((!screen || !flick || flick.width < 50) && ++selfTestRouteMarquee.tries < 30)
+                    return
+                if (!flick) {
+                    console.log("[SELFTEST-ROUTEMARQUEE] result board=missing")
+                    selfTestRouteMarquee.stop()
+                    SelfTest.quit()
+                    return
+                }
+                SelfTest.activate()
+                // From the empty canvas under the buses column, up and across the style cards.
+                window.rmFrom = flick.mapToItem(null, 40, flick.height - 24)
+                window.rmTo = flick.mapToItem(null, flick.width * 0.62, 90)
+                console.log("[SELFTEST-ROUTEMARQUEE] board " + flick.width.toFixed(0) + "x" + flick.height.toFixed(0)
+                            + " content " + flick.contentWidth.toFixed(0) + "x" + flick.contentHeight.toFixed(0)
+                            + " from " + window.rmFrom.x.toFixed(0) + "," + window.rmFrom.y.toFixed(0)
+                            + " cursorThere=" + SelfTest.cursorAt(window.rmFrom.x, window.rmFrom.y)
+                            + " picked=" + screen.pickedCount)
+                // What is under the press point, from the window down (topmost child at each level).
+                let node = screen
+                const chain = []
+                // (like Qt's delivery: the topmost VISIBLE AND ENABLED child that contains the point; later
+                // siblings win ties)
+                const topAt = (item) => {
+                    let best = null
+                    for (const c of item.children) {
+                        if (!c.visible || !c.enabled)
+                            continue
+                        const q = c.mapFromItem(null, window.rmFrom.x, window.rmFrom.y)
+                        if (q.x < 0 || q.y < 0 || q.x >= c.width || q.y >= c.height)
+                            continue
+                        if (!best || c.z >= best.z)
+                            best = c
+                    }
+                    return best
+                }
+                for (let depth = 0; node && depth < 40; ++depth) {
+                    chain.push(String(node).replace(/\(0x[0-9a-f]+\)/, "") + (node.objectName ? "#" + node.objectName : "")
+                               + (node.z ? " z" + node.z : ""))
+                    node = topAt(node)
+                }
+                console.log("[SELFTEST-ROUTEMARQUEE] under press: " + chain.join(" > "))
+                SelfTest.move(window.rmFrom.x, window.rmFrom.y)
+                SelfTest.press(window.rmFrom.x, window.rmFrom.y)
+                window.rmPhase = 2
+                return
+            }
+            if (window.rmPhase === 2) {
+                // In steps, like a hand: a single jump is not a drag to every handler.
+                for (let i = 1; i <= 10; ++i)
+                    SelfTest.move(window.rmFrom.x + (window.rmTo.x - window.rmFrom.x) * i / 10,
+                                  window.rmFrom.y + (window.rmTo.y - window.rmFrom.y) * i / 10)
+                window.rmPhase = 3
+                return
+            }
+            if (window.rmPhase === 3) {
+                SelfTest.grab("routingScreen", "route_marquee.png")
+                console.log("[SELFTEST-ROUTEMARQUEE] mid-drag picked=" + screen.pickedCount
+                            + " contentY=" + flick.contentY.toFixed(0) + " contentX=" + flick.contentX.toFixed(0)
+                            + " moving=" + flick.moving)
+                window.rmPhase = 4   // (the picture renders asynchronously: release on the next beat)
+                return
+            }
+            if (window.rmPhase === 4) {
+                SelfTest.release(window.rmTo.x, window.rmTo.y)
+                window.rmPhase = 5
+                return
+            }
+            if (window.rmPhase === 5) {
+                console.log("[SELFTEST-ROUTEMARQUEE] result picked=" + screen.pickedCount
+                            + " contentY=" + flick.contentY.toFixed(0) + " contentX=" + flick.contentX.toFixed(0))
+                // THE ON/OFF ICON ANSWERS A PLAIN CLICK: an output that is off is clicked on, then off again.
+                window.rmToggleRow = -1
+                for (let r = 0; r < OutputListModel.rowCount(); ++r) {
+                    const o = OutputListModel.getOutput(r)
+                    if (o && o.isEnabled !== true && SelfTest.findItem("routingEnableToggle_out:" + r)) {
+                        window.rmToggleRow = r
+                        break
+                    }
+                }
+                if (window.rmToggleRow < 0) {
+                    console.log("[SELFTEST-ROUTEMARQUEE] toggle skipped=no output is off")
+                    selfTestRouteMarquee.stop()
+                    SelfTest.quit()
+                    return
+                }
+                SelfTest.clickItem("routingEnableToggle_out:" + window.rmToggleRow)
+                window.rmPhase = 6
+                return
+            }
+            if (window.rmPhase === 6) {
+                const on = OutputListModel.getOutput(window.rmToggleRow).isEnabled === true
+                console.log("[SELFTEST-ROUTEMARQUEE] toggle row=" + window.rmToggleRow + " clickedOn=" + on)
+                if (on)
+                    SelfTest.clickItem("routingEnableToggle_out:" + window.rmToggleRow)   // put it back
+                window.rmPhase = 7
+                return
+            }
+            console.log("[SELFTEST-ROUTEMARQUEE] toggle row=" + window.rmToggleRow
+                        + " restoredOff=" + (OutputListModel.getOutput(window.rmToggleRow).isEnabled !== true))
+            selfTestRouteMarquee.stop()
+            SelfTest.quit()
+        }
     }
     Timer {
         id: selfTestOutsStart

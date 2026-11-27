@@ -856,6 +856,9 @@ Rectangle {
                         visible: media_tab_bar.currentPane === "overlays"
                         service: OverlayLibraryService
                         noun: "overlay"
+                        // Overlays are worked one at a time: no multi-selection here (the shared rule says so).
+                        multiSelect: false
+                        tabName: qsTr("Overlays")
                         stateKey: "session.overlaysReading"
                         onDesignActivated: (id, name) => vGRPresenter_Main_Screen.centerItem = { type: "overlay", ref: id, name: name }
                         onDesignOpened: (id, name) => {
@@ -1130,10 +1133,28 @@ Rectangle {
 
                         height: parent.height
 
-                        Column {
+                        // ---- ONE SCROLL FOR THE WHOLE RAIL -----------------
+                        // All, Unlabeled, Converted history, the CATEGORIES header and the categories scroll
+                        // together (only "New category" stays put at the bottom). The fixed rows used to sit
+                        // above a scroller of the categories alone.
+                        Flickable {
+                            id: catScroll
+
                             x: 8
                             y: 8
                             width: parent.width - 16
+                            height: Math.max(0, parent.height - y - 48)
+
+                            clip: true
+                            contentWidth: width
+                            contentHeight: railColumn.height
+                            boundsBehavior: Flickable.StopAtBounds
+
+                            onMovementStarted: media_table.closeCatMenu()
+
+                          Column {
+                            id: railColumn
+                            width: parent.width
                             spacing: 2
 
                             SidebarRow {
@@ -1177,24 +1198,8 @@ Rectangle {
                                     font.family: Theme.fontFamily; font.pixelSize: 12; font.bold: true
                                 }
                             }
-                        }
 
-                        // ---- Scrollable category rows --------------------
-                        Flickable {
-                            id: catScroll
-
-                            x: 8
-                            y: 160   // below All, Unlabeled, Converted history and the CATEGORIES header
-                            width: parent.width - 16
-                            height: Math.max(0, parent.height - y - 48)
-
-                            clip: true
-                            contentWidth: width
-                            contentHeight: catRows.height
-                            boundsBehavior: Flickable.StopAtBounds
-
-                            onMovementStarted: media_table.closeCatMenu()
-
+                            // ---- the category rows ----
                             Column {
                                 id: catRows
                                 width: parent.width
@@ -1291,13 +1296,14 @@ Rectangle {
                                     }
                                 }
                             }
+                          }
                         }
 
                         AppScrollBar {
                             flickable: catScroll
 
                             x: parent.width - 12
-                            y: 120
+                            y: 8
                             height: Math.max(0, parent.height - y - 48)
                         }
 

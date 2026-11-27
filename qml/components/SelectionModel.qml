@@ -24,6 +24,20 @@ QtObject {
     // What the Esc scope is called in the hotkey list ("" = no Esc handling).
     property string name: "Selection"
 
+    // ---- A LIST THAT DOES NOT TAKE A MULTI-SELECTION ------------------------------------------------
+    // Some lists are worked one item at a time (Overlays, Media: an item is taken on air, not batched), so
+    // picking several would leave the operator with a selection nothing acts on. There `allowed` is false:
+    // a Ctrl / Shift click or a box drag picks NOTHING and says so once, naming the tab (`place`).
+    // Decided here, once, for every list — a page only sets the two properties.
+    property bool allowed: true
+    property string place: ""      // the tab's name in the notice ("Overlays", "Media")
+    function refuse() {
+        EventBus.notify(root.place !== ""
+                            ? qsTr("Selecting several items isn't available in %1 — work with one at a time.").arg(root.place)
+                            : qsTr("Selecting several items isn't available here — work with one at a time."),
+                        "info", root.place !== "" ? root.place : qsTr("Selection"), "selection.refused." + root.place)
+    }
+
     signal changed()
 
     function _store(list) {
@@ -70,6 +84,14 @@ QtObject {
     // the selection, remembering the row as the anchor of a later Shift+click.
     function clickWith(key, modifiers, ordered) {
         const k = String(key)
+        if (!root.allowed) {
+            // A Ctrl / Shift click here picks nothing; it is told why (and handled: the list does nothing else).
+            if (modifiers & (Qt.ShiftModifier | Qt.ControlModifier)) {
+                root.refuse()
+                return true
+            }
+            return false
+        }
         if (modifiers & Qt.ShiftModifier) {
             root.selectRange(ordered, k, (modifiers & Qt.ControlModifier) !== 0)
             return true

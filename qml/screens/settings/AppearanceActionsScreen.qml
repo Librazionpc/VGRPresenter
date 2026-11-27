@@ -60,7 +60,7 @@ Item {
                         id: previewRow
                         spacing: 6
                         readonly property var entries: {
-                            void GroupListModel.rosterChanged
+                            Deps.on(GroupListModel.rosterRevision)
                             return GroupListModel.previewEntries(8)
                         }
                         Repeater {
@@ -157,7 +157,7 @@ Item {
                         id: actionsPreviewRow
                         spacing: 6
                         readonly property var entries: {
-                            void ActionListModel.rosterChanged
+                            Deps.on(ActionListModel.rosterRevision)
                             const out = []
                             for (let i = 0; i < ActionListModel.rowCount() && i < 8; ++i)
                                 out.push(ActionListModel.getAction(i))

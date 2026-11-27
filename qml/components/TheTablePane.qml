@@ -113,6 +113,10 @@ ReferencePane {
         signal changed()
         signal searchCached(string text)
         property int userDataRevision: 0
+        // A go-live's own changes (the service's usesChanged / readsChanged): only what they move re-reads.
+        property int useRevision: 0      // History / Frequently used order
+        property int railRevision: 0     // the rail's counts (a sermon used for the first time)
+        property int readRevision: 0     // History's read labels and switches
     }
 
     // Service -> adapter: the pane's own Connections re-syncs it.
@@ -120,6 +124,12 @@ ReferencePane {
         target: TheTableService
         function onChanged() { pane.adapter.changed() }
         function onUserDataChanged() { pane.adapter.userDataRevision++ }
+        function onUsesChanged(newEntry) {
+            pane.adapter.useRevision++
+            if (newEntry)
+                pane.adapter.railRevision++
+        }
+        function onReadsChanged() { pane.adapter.readRevision++ }
         // The async pill search's answer (searchAsync's token guard lives in
         // the pane — applySearchResults drops stale tokens).
         function onSearchResultsReady(token, rows) { pane.applySearchResults(token, rows) }

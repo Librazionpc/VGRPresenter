@@ -1389,7 +1389,7 @@ Item {
                 }
 
                 height: {
-                    root.modelsRev
+                    Deps.on(root.modelsRev)   // (a bare read is dropped when this compiles — Deps.qml)
                     // Each column spans with its own row height; the board
                     // must fit the tallest.
                     return Math.max(board.headerH + AudioInputListModel.rowCount() * (board.rowH + board.rowGap),
@@ -2104,7 +2104,7 @@ Text {
                                 readonly property bool thumbLive:
                                     frameImg.status === Image.Ready && frameImg.sourceSize.width > 1
                                 readonly property string tapFailure: {
-                                    void vidThumb.thumbNonce
+                                    Deps.on(vidThumb.thumbNonce)
                                     if (!vidThumb.liveCam || vidThumb.thumbLive)
                                         return ""
                                     return EngineBridge.previewFailure(vidRow.sublabel)

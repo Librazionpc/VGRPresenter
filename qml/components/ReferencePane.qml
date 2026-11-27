@@ -118,6 +118,7 @@ Item {
     readonly property var sidebarRows: {
         root.engineRevision
         root.userRevision
+        root.railRevision      // (a go-live moves the counts only when the passage is new to the record)
         root.sourceId          // (a section's counts are cited from the open source)
         return (root.adapter && root.adapter.sidebarRows) ? root.adapter.sidebarRows() : []
     }
@@ -152,6 +153,9 @@ Item {
         root.sourceId          // (the rows are cited from the open source)
         if (!root.adapter || !root.hasSidebarRows || !root.adapter.sectionRows)
             return []
+        // A use re-orders History and Frequently used only — Favourite and the browse pair stay put.
+        if (root.activeSection === "history" || root.activeSection === "frequent")
+            void root.useRevision
         return root.adapter.sectionRows(root.activeSection) || []
     }
 
@@ -225,6 +229,7 @@ Item {
     function excludedCountOf(row) {
         void root.pickRevision
         void root.userRevision
+        void root.readRevision
         const ad = root.adapter
         if (!(ad && ad.readParts))
             return 0
@@ -285,6 +290,7 @@ Item {
     // `picked` is what would be pushed, `excluded` the read ones left off a show.
     function paragraphsOf(row) {
         void root.pickRevision
+        void root.readRevision
         const ad = root.adapter
         if (!(ad && ad.chapter))
             return []
@@ -727,6 +733,7 @@ Item {
     readonly property var historyAllRows: {
         root.engineRevision
         root.userRevision
+        root.useRevision
         root.sourceId
         if (!root.historyWanted || !root.canPush || !root.adapter.sectionRows)
             return []
@@ -1361,6 +1368,29 @@ Item {
         root.userRevision++
         if (root.notesOpen)
             root.refreshNotesRows()
+    }
+    // A GO-LIVE moves only these (the service's usesChanged / readsChanged — kept apart from userRevision
+    // so a go-live does not re-ask the stars, the notes and highlights, or the rail's badges):
+    //   useRevision  — a passage used: the order of History / Frequently used (and History by day);
+    //   railRevision — a passage used for the FIRST time: the rail's counts;
+    //   readRevision — paragraphs / verses read or switched: History's read labels, chips and Auto.
+    // userRevision (the record landing, a star, a note) still re-asks everything, these included.
+    property int useRevision: 0
+    property int railRevision: 0
+    property int readRevision: 0
+    Connections {
+        target: root.adapter
+        ignoreUnknownSignals: true
+        function onUseRevisionChanged() { Qt.callLater(root.bumpUseRevision) }
+        function onRailRevisionChanged() { Qt.callLater(root.bumpRailRevision) }
+        function onReadRevisionChanged() { Qt.callLater(root.bumpReadRevision) }
+    }
+    function bumpUseRevision() { root.useRevision++ }
+    function bumpRailRevision() { root.railRevision++ }
+    function bumpReadRevision() {
+        root.readRevision++
+        if (root.autoPush)
+            autoSyncTimer.restart()   // a paragraph read changes what the variable names
     }
 
     readonly property var book: root.books.length > root.bookIndex ? root.books[root.bookIndex] : null
@@ -4580,6 +4610,7 @@ Item {
                         // History shows them under the citation, with how many are left OUT of a show.
                         readonly property string readLabel: {
                             root.userRevision
+                            root.readRevision
                             if (isPart || root.activeSection !== "history"
                                     || !(root.adapter && root.adapter.readPartsLabel))
                                 return ""
@@ -4590,6 +4621,7 @@ Item {
                         // includedCount, excludedCount }]). Only rows inside a run can be switched.
                         readonly property var readRuns: {
                             root.userRevision
+                            root.readRevision
                             if (sermonRow.isPart || root.activeSection !== "history" || !root.canReadToggle)
                                 return []
                             return root.adapter.readParts(String(sermonRow.modelData.bookId),
@@ -4713,6 +4745,7 @@ Item {
                                         readonly property int number: Number(modelData)
                                         readonly property bool on: {
                                             root.userRevision
+                                            root.readRevision
                                             return root.adapter.isPartReadIncluded(
                                                        String(sermonRow.modelData.bookId),
                                                        Number(sermonRow.modelData.chapter), readChip.number)

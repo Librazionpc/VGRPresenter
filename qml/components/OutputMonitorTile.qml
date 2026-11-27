@@ -43,6 +43,10 @@ Rectangle {
     property bool onAirSlideBusy: false
     property bool onAirSlidePending: false
     function refreshOnAirSlide() {
+        // AN OUTPUT THAT IS OFF IS PAUSED: its tile is off the wall and composes nothing (onIsEnabledChanged
+        // catches it up the moment it is switched back on).
+        if (!root.isEnabled)
+            return
         if (root.onAirSlideBusy) {
             root.onAirSlidePending = true
             return
@@ -611,18 +615,6 @@ Rectangle {
             visible: !root.engineComposed && root.overlaysOn
         }
 
-        // THE LAST PICTURE OF AN OUTPUT THAT IS SWITCHED OFF. Everything under this is hidden while
-        // the output is off, so the tile shows exactly what it showed the moment it was disabled
-        // and nothing more reaches it (see freezeThen, which takes the photograph first).
-        Image {
-            id: frozenImage
-            anchors.fill: parent
-            z: 30
-            cache: false
-            fillMode: Image.Stretch
-            visible: !root.isEnabled && source.toString() !== ""
-        }
-
         // A touch of glass over the frame: a faint light along the top, a soft shade toward the
         // foot and a hairline edge, so the picture reads as a lit screen set in the card rather
         // than a flat rectangle. No input handling — everything under it stays clickable.
@@ -649,26 +641,8 @@ Rectangle {
         // the active output.)
     }
 
-    // PHOTOGRAPH THE TILE, THEN RUN `done` — the wall calls this before it switches the output off.
-    // The photograph is taken from the scene graph on the next frame, so the output must still be
-    // on when it is taken; `done` runs once the picture exists (or at once if it cannot be taken,
-    // and the tile then falls back to its empty-frame look).
-    property var frozenResult: null
-    function freezeThen(done) {
-        previewPane.grabToImage(function (result) {
-            if (result && result.url && result.url.toString() !== "") {
-                root.frozenResult = result      // keeps the image alive while the tile shows it
-                frozenImage.source = result.url
-            }
-            done()
-        })
-    }
-    onIsEnabledChanged: {
-        if (root.isEnabled) {
-            frozenImage.source = ""
-            root.frozenResult = null
-        }
-    }
+    // Switched back on: catch up with what is on air now (nothing was composed while it was off).
+    onIsEnabledChanged: if (root.isEnabled) root.refreshOnAirSlide()
 
     // ---- Program-mix meter (FreeShow's own output-preview design) ---------
     component MeterBar: Item {
@@ -876,7 +850,7 @@ Rectangle {
     }
 
     readonly property bool feedStalled: {
-        void LiveOutputService.feedHealthRev
+        Deps.on(LiveOutputService.feedHealthRev)
         return LiveOutputService.live && root.isEnabled
             && LiveOutputService.outputFeedStalled(root.name)
     }

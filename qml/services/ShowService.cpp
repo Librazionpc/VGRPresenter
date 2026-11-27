@@ -252,6 +252,16 @@ ShowService::ShowService(QObject *parent)
 
     connect(&EngineBridge::instance(), &EngineBridge::bootedChanged,
             this, &ShowService::refreshLibrary);
+    // A PEEK ASKED BEFORE THE ENGINE WAS UP is answered "pending" and NOT queued (peekOffThread needs the
+    // engine), so nothing would ever answer it: a page built at start (the Functions tab's Dynamic shows
+    // grid) kept its thumbnails blank for the whole run. Once the engine is up, every pending caller is
+    // told to ask again — its binding re-reads peekShow, which now queues the read.
+    connect(&EngineBridge::instance(), &EngineBridge::bootedChanged, this, [this]() {
+        if (!EngineBridge::instance().booted())
+            return;
+        ++peekRevision_;
+        emit peekRevisionChanged();
+    });
     if (EngineBridge::instance().booted())   // boot already ran (tests, reload)
         refreshLibrary();
 }

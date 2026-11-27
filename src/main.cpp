@@ -20,6 +20,10 @@
 #include <QTimer>
 #include <QDir>
 #include <QFileInfo>
+#include <QLockFile>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <memory>
 
 #include <cstdio>
 #include <atomic>
@@ -33,6 +37,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <shobjidl.h>   // IVirtualDesktopManager: the app opens on the virtual desktop it was launched on
 #endif
 
 #include "services/CallTrace.h"
@@ -359,17 +364,23 @@ public:
             const int windowHeight = qMax(1, qRound(kSplashHeight * scale));
             const int x = area.left + (area.right - area.left - windowWidth) / 2;
             const int y = area.top + (area.bottom - area.top - windowHeight) / 2;
-            HWND hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kSplashClass,
+            // AN ORDINARY APP WINDOW, NOT A TOPMOST TOOL WINDOW. It used to be WS_EX_TOPMOST | WS_EX_TOOLWINDOW:
+            // it sat above everything the operator clicked while the app loaded, and — a tool window being
+            // invisible to Windows' virtual-desktop manager — it showed on EVERY virtual desktop. Now it is a
+            // taskbar window: click something else and the app keeps loading behind it, and it stays on the
+            // desktop it was launched on (the main window opens there too — see moveToLaunchDesktop).
+            HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, kSplashClass,
                 L"VGR Presenter", WS_POPUP, x, y, windowWidth, windowHeight,
                 nullptr, nullptr, wc.hInstance, nullptr);
             if (hwnd) {
-                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                ShowWindow(hwnd, SW_SHOW);
                 UpdateWindow(hwnd);
                 SetTimer(hwnd, kSplashTimer, 30, nullptr);
             }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 threadId_ = GetCurrentThreadId();
+                hwnd_ = hwnd;
                 ready_ = true;
             }
             readyChanged_.notify_one();
@@ -417,15 +428,61 @@ public:
 #endif
     }
 
+#ifdef Q_OS_WIN
+    // The splash's own window (null once closed, or if it could not be made): where the app was launched.
+    HWND hwnd()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return hwnd_ && IsWindow(hwnd_) ? hwnd_ : nullptr;
+    }
+#endif
+
 private:
 #ifdef Q_OS_WIN
     std::thread worker_;
     std::mutex mutex_;
     std::condition_variable readyChanged_;
     DWORD threadId_ = 0;
+    HWND hwnd_ = nullptr;
     bool ready_ = false;
 #endif
 };
+
+#ifdef Q_OS_WIN
+// ---- THE VIRTUAL DESKTOP THE APP WAS LAUNCHED ON -----------------------------------------------------
+// Windows puts a NEW window on whichever virtual desktop is showing when it is created. Launch the app on
+// desktop 1, switch to desktop 2 while it boots, and the main window used to land on desktop 2. The splash
+// was created at launch, so its desktop IS the launch desktop: the main window is moved there before it is
+// shown (IVirtualDesktopManager — the documented API; it moves only this process's own windows).
+const CLSID kClsidVirtualDesktopManager = { 0xaa509086, 0x5ca9, 0x4c25, { 0x8f, 0x95, 0x58, 0x9d, 0x3c, 0x07, 0xb4, 0x8a } };
+const IID kIidVirtualDesktopManager = { 0xa5cd92ff, 0x29be, 0x454c, { 0x8d, 0x04, 0xd8, 0x28, 0x79, 0xfb, 0x3f, 0x1b } };
+
+void moveToLaunchDesktop(HWND launchWindow, HWND window)
+{
+    if (!launchWindow || !window)
+        return;
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IVirtualDesktopManager *desktops = nullptr;
+    if (SUCCEEDED(CoCreateInstance(kClsidVirtualDesktopManager, nullptr, CLSCTX_ALL, kIidVirtualDesktopManager,
+                                   reinterpret_cast<void **>(&desktops))) && desktops) {
+        GUID launchDesktop{};
+        GUID current{};
+        if (SUCCEEDED(desktops->GetWindowDesktopId(launchWindow, &launchDesktop))
+                && launchDesktop != GUID{}
+                && (FAILED(desktops->GetWindowDesktopId(window, &current)) || current != launchDesktop)) {
+            const HRESULT moved = desktops->MoveWindowToDesktop(window, launchDesktop);
+            EngineBridge::write(SUCCEEDED(moved) ? QStringLiteral("info") : QStringLiteral("warning"),
+                                QStringLiteral("StartupTrace"),
+                                SUCCEEDED(moved) ? QStringLiteral("main window moved to the virtual desktop the app was launched on")
+                                                 : QStringLiteral("main window could not be moved to the launch desktop (0x%1)")
+                                                       .arg(static_cast<quint32>(moved), 8, 16, QLatin1Char('0')));
+        }
+        desktops->Release();
+    }
+    if (SUCCEEDED(com))
+        CoUninitialize();
+}
+#endif
 
 static QElapsedTimer gExitClock;
 
@@ -522,6 +579,151 @@ void selectProfile()
     }
 #endif
 }
+
+// ---- ONE RUNNING COPY ------------------------------------------------------------------------------
+// Two copies of the app would write the same settings, shows and records over each other, open the
+// same cameras / NDI names / outputs twice, and put two "GO LIVE" buttons on the operator's screen. So
+// only one runs: a lock file held for the life of the process. A second launch (a double-click on the
+// icon while the app is already open) finds it taken, brings the running copy's window to the front,
+// and quits before it loads anything.
+//
+// Qt removes a lock left behind by a copy that crashed (its process is gone), so a crash never locks the
+// operator out. Self-tests (VGR_SELFTEST) are exempt: they are launched beside an open app on purpose.
+#ifdef Q_OS_WIN
+// The running copy is found by its EXECUTABLE'S NAME (this copy's own), not by a pid written somewhere.
+QString processExeName(DWORD pid)
+{
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process)
+        return {};
+    wchar_t path[MAX_PATH] = {0};
+    DWORD size = MAX_PATH;
+    const bool ok = QueryFullProcessImageNameW(process, 0, path, &size) != 0;
+    CloseHandle(process);
+    return ok ? QFileInfo(QString::fromWCharArray(path, int(size))).fileName().toLower() : QString();
+}
+
+BOOL CALLBACK raiseRunningCopy(HWND hwnd, LPARAM lParam)
+{
+    const QString &exeName = *reinterpret_cast<const QString *>(lParam);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    // Its main window (or its splash while it is still loading): top-level, visible, not owned by another
+    // window (a tool tip, a menu) — and not this copy's own.
+    if (pid == GetCurrentProcessId() || !IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) != nullptr
+            || processExeName(pid) != exeName)
+        return TRUE;
+    if (IsIconic(hwnd))
+        ShowWindow(hwnd, SW_RESTORE);
+    SetForegroundWindow(hwnd);
+    return FALSE;   // found: stop looking
+}
+
+void bringRunningCopyForward()
+{
+    const QString exeName = processExeName(GetCurrentProcessId());
+    if (!exeName.isEmpty())
+        EnumWindows(raiseRunningCopy, reinterpret_cast<LPARAM>(&exeName));
+}
+
+// Held for the whole run. Windows releases a named mutex the instant its process ends — a crash included —
+// so it can never be left behind and can never be mistaken for stale while its owner runs. (A QLockFile was
+// tried first: its staleness check judged a RUNNING copy's lock stale and a second copy took it over.)
+HANDLE g_instanceMutex = nullptr;
+#else
+// Elsewhere: a lock file, never stale by age (the default 30 s would hand the lock to a second copy while
+// the first still runs); a crashed holder's lock is released when its process is gone.
+std::unique_ptr<QLockFile> g_instanceLock;
+#endif
+
+// ---- "COME TO THE FRONT", ON EVERY OS ----------------------------------------------------------------
+// The running copy listens on a local socket (a named pipe on Windows, a socket file elsewhere — Qt's
+// QLocalServer); a second launch sends it one line and quits, and the running copy raises its own window.
+// (Windows also raises it directly — raiseRunningCopy — which works even while the copy is still booting.)
+QString instanceChannelName()
+{
+    QString user = qEnvironmentVariable("USERNAME");
+    if (user.isEmpty())
+        user = qEnvironmentVariable("USER");
+    return QStringLiteral("VGRPresenter.SingleInstance.") + user;
+}
+
+void askRunningCopyToRaise()
+{
+#ifdef Q_OS_WIN
+    // This launch is the foreground process (the operator just started it): let the running copy take
+    // the foreground, which Windows would otherwise refuse a background process.
+    AllowSetForegroundWindow(ASFW_ANY);
+#endif
+    QLocalSocket socket;
+    socket.connectToServer(instanceChannelName());
+    if (!socket.waitForConnected(500))
+        return;   // still booting (it listens once its window is up): nothing more to do
+    socket.write("raise\n");
+    socket.waitForBytesWritten(500);
+    socket.disconnectFromServer();
+}
+
+// Started once the main window exists; lives as long as the app.
+void listenForSecondLaunch(QGuiApplication &app, QWindow *window)
+{
+    if (qEnvironmentVariableIsSet("VGR_SELFTEST") || !window)
+        return;
+    auto *server = new QLocalServer(&app);
+    // Only the copy holding the instance lock gets here, so a channel left by a crashed copy is safe to clear.
+    QLocalServer::removeServer(instanceChannelName());
+    if (!server->listen(instanceChannelName())) {
+        EngineBridge::write(QStringLiteral("warning"), QStringLiteral("SingleInstance"),
+                            QStringLiteral("a second launch cannot ask this copy to come forward: ") + server->errorString());
+        return;
+    }
+    QPointer<QWindow> target(window);
+    QObject::connect(server, &QLocalServer::newConnection, server, [server, target]() {
+        while (QLocalSocket *peer = server->nextPendingConnection()) {
+            QObject::connect(peer, &QLocalSocket::disconnected, peer, &QObject::deleteLater);
+            if (!target)
+                continue;
+            if (target->windowState() & Qt::WindowMinimized)
+                target->showNormal();
+            target->show();
+            target->raise();
+            target->requestActivate();
+            EngineBridge::write(QStringLiteral("info"), QStringLiteral("SingleInstance"),
+                                QStringLiteral("the app was launched again: this copy came to the front instead"));
+        }
+    });
+}
+
+// True when this copy may run. False when another copy is already running (it has been brought forward).
+bool claimSingleInstance()
+{
+    if (qEnvironmentVariableIsSet("VGR_SELFTEST"))
+        return true;
+#ifdef Q_OS_WIN
+    // "Local\": one per signed-in user session.
+    g_instanceMutex = CreateMutexW(nullptr, FALSE, L"Local\\VGRPresenter.SingleInstance");
+    if (!g_instanceMutex)
+        return true;   // could not be made at all: do not refuse to start over it
+    if (GetLastError() != ERROR_ALREADY_EXISTS)
+        return true;
+    CloseHandle(g_instanceMutex);
+    g_instanceMutex = nullptr;
+    std::fprintf(stderr, "VGRPresenter is already running: bringing it to the front.\n");
+    askRunningCopyToRaise();
+    bringRunningCopyForward();
+    return false;
+#else
+    const QString lockPath = QDir(QDir::tempPath()).filePath(QStringLiteral("VGRPresenter.instance.lock"));
+    g_instanceLock = std::make_unique<QLockFile>(lockPath);
+    g_instanceLock->setStaleLockTime(0);
+    if (g_instanceLock->tryLock(0) || g_instanceLock->error() != QLockFile::LockFailedError)
+        return true;
+    std::fprintf(stderr, "VGRPresenter is already running: bringing it to the front.\n");
+    g_instanceLock.reset();
+    askRunningCopyToRaise();
+    return false;
+#endif
+}
 } // namespace
 
 #ifdef Q_OS_WIN
@@ -552,6 +754,9 @@ int main(int argc, char *argv[])
         QLoggingCategory::setFilterRules(QStringLiteral("qt.qpa.fonts.warning=false"));
 
     GuardedApplication app(argc, argv);
+    // ONE RUNNING COPY: before anything is loaded, opened or written (see claimSingleInstance).
+    if (!claimSingleInstance())
+        return 0;
     // The application now exists, so the mode can be settled for good (a debug-logging flag file next to the exe turns
     // deployment mode off): the log floor follows it.
     bps::Logger::Instance().SetLevelFloor(deployment::enabled() ? bps::LogLevel::Warning : bps::LogLevel::Trace);
@@ -763,9 +968,31 @@ int main(int argc, char *argv[])
         QObject::connect(rootWindow, &QQuickWindow::frameSwapped, &app,
                          [closeSplash] { closeSplash("first frame published"); },
                          Qt::QueuedConnection);
+        // THE APP LOADS IN THE BACKGROUND IF THE OPERATOR MOVED ON. It takes the focus only when the operator
+        // is still looking at the splash; clicked into another app meanwhile (or another virtual desktop),
+        // the window opens behind what they are doing instead of snatching the keyboard.
+        bool operatorWaiting = true;
+#ifdef Q_OS_WIN
+        const HWND splashWindow = bootSplash.hwnd();
+        const HWND mainWindow = reinterpret_cast<HWND>(rootWindow->winId());   // (creates the native window)
+        const HWND foreground = GetForegroundWindow();
+        operatorWaiting = !splashWindow || !foreground || foreground == splashWindow;
+        // ...and it opens on the virtual desktop it was LAUNCHED on, not whichever one is showing now.
+        moveToLaunchDesktop(splashWindow, mainWindow);
+#endif
         rootWindow->show();
-        rootWindow->raise();
-        rootWindow->requestActivate();
+        if (operatorWaiting) {
+            rootWindow->raise();
+            rootWindow->requestActivate();
+        } else {
+#ifdef Q_OS_WIN
+            // Just under the window the operator is using: there when they come back, not in their way.
+            SetWindowPos(mainWindow, foreground, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+#endif
+            EngineBridge::write(QStringLiteral("info"), QStringLiteral("StartupTrace"),
+                                QStringLiteral("the operator moved to another window while loading: opened without taking the focus"));
+        }
+        listenForSecondLaunch(app, rootWindow);
         // A "never paints" guard, NOT the normal path: normally frameSwapped
         // closes the splash. 600 ms is above a slow first frame on the GPU, so
         // the cap can only win when the scene really is not painting — it must
@@ -933,6 +1160,18 @@ int main(int argc, char *argv[])
         QStringLiteral("SelfTestSearchProbe"),
         qEnvironmentVariableIsSet("VGR_SEARCH_PROBE") && qEnvironmentVariableIsSet("VGR_SELFTEST")
             ? qEnvironmentVariable("VGR_SEARCH_PROBE") : QString());
+    // The thumbnail probe: draws every Dynamic shows thumbnail, logs what it was handed, photographs it
+    // (build/thumb_<n>.png) and quits.
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestThumbs"),
+        QVariant(qEnvironmentVariableIsSet("VGR_THUMB_TEST")
+                 && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // The Routing box-select probe: drags the real mouse across Settings · Routing's board and reports how
+    // many cards the box picked.
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestRouteMarquee"),
+        QVariant(qEnvironmentVariableIsSet("VGR_ROUTEMARQUEE_TEST")
+                 && qEnvironmentVariableIsSet("VGR_SELFTEST")));
     engine.rootContext()->setContextProperty(
         QStringLiteral("SelfTestOutputsLayout"),
         QVariant(qEnvironmentVariableIsSet("VGR_OUTS_TEST")

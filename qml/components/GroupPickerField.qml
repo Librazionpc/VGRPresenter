@@ -15,7 +15,7 @@ Item {
     implicitHeight: 32
 
     readonly property var selectedGroupData: {
-        void GroupListModel.rosterChanged
+        Deps.on(GroupListModel.rosterRevision)
         for (let i = 0; i < GroupListModel.rowCount(); ++i) {
             const group = GroupListModel.getGroup(i)
             if (group.name === root.selectedGroup)
@@ -24,7 +24,7 @@ Item {
         return null
     }
     readonly property var menuModel: {
-        void GroupListModel.rosterChanged
+        Deps.on(GroupListModel.rosterRevision)
         const menu = []
         for (let i = 0; i < GroupListModel.rowCount(); ++i) {
             const group = GroupListModel.getGroup(i)

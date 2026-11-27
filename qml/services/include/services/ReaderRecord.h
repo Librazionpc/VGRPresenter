@@ -52,6 +52,12 @@ public:
     // before that first `changed` (the owner folds its own extra state in there).
     void attach(QObject *owner, const QString &fileName, Changed changed, Changed loaded = Changed());
     bool attached() const { return !fileName_.isEmpty(); }
+    // A USE is told apart from every other change: it happens on EVERY go-live, and all it moves is the
+    // History / Frequently used order — the stars, the notes and (unless the key is new to the record) the
+    // rail's counts stay as they were. With this set, noteUsed calls it instead of `changed`;
+    // `newEntry` is true when the key had never been used (only then do the counts move).
+    using Used = std::function<void(bool newEntry)>;
+    void onUsed(Used used) { used_ = std::move(used); }
 
     // At most one read, ever. Safe to call from any query; a read asked for before the
     // engine is up is not remembered as done, so the next ask tries again.
@@ -109,6 +115,7 @@ private:
     QString fileName_;
     Changed changed_;
     Changed loadedHook_;
+    Used used_;
 
     mutable bool requested_ = false;
     mutable bool loaded_ = false;

@@ -496,6 +496,10 @@ public:
 
 signals:
     void liveChanged();
+    // GO LIVE WAS PRESSED — every press, also while already live (liveChanged does not fire then). The output
+    // windows start over on it: back up if they were dismissed, and nothing from before the press is drawn
+    // (the old slide, the provider's last engine frame) — the screen never holds a stale picture.
+    void goLivePressed();
     void frameRevChanged();
     void onAirChanged();
     // Any of the feed-health properties above changed (a stall started or

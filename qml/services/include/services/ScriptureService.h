@@ -191,10 +191,15 @@ signals:
     // from "no rows" — so a caller that used it re-asks on this signal. A caller
     // that can wait uses searchAsync (token-guarded) and never needs it.
     void searchCached(const QString &text);
-    // The reader's record landed (the first read), or a chapter was starred / used:
+    // The reader's record landed (the first read), or a chapter was starred:
     // the rail re-reads its lists and its counts. No setting is written for these, so
     // this is the only thing that moves the badges.
     void readerChanged();
+    // A GO-LIVE's own changes, apart from readerChanged so they refresh only what they move: a chapter
+    // used (History / Frequently used order; the rail's counts only when `newEntry`), and the verses
+    // read or switched in History (History's read labels and switches).
+    void usesChanged(bool newEntry);
+    void readsChanged();
 
 private:
     // ---- THE PUBLISHED CORPUS READS -----------------------------------------

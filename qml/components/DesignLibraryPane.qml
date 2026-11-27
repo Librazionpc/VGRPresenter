@@ -12,6 +12,10 @@ Item {
     property var service: null
     // The noun in the UI's strings ("overlay", "template").
     property string noun: "overlay"
+    // Whether this tab takes a multi-selection (box drag, Ctrl / Shift click). Overlays do not — an overlay is
+    // taken on air one at a time; the shared SelectionModel then picks nothing and says so, naming `tabName`.
+    property bool multiSelect: true
+    property string tabName: ""
 
     // The dock tab bar's search: only designs whose name matches (the engine's search).
     property string filter: ""
@@ -143,7 +147,12 @@ Item {
 
     // ---- MULTI-SELECTION (box drag on blank space, Ctrl+click, Shift+click) ------------------------------
     // The shared SelectionModel / MarqueeSelect / SelectionBar; keys are the designs' ids.
-    SelectionModel { id: designPicks; name: qsTr("Selected %1s").arg(root.noun) }
+    SelectionModel {
+        id: designPicks
+        name: qsTr("Selected %1s").arg(root.noun)
+        allowed: root.multiSelect
+        place: root.tabName
+    }
     function pickedDesigns() { return root.gridItems.filter((d) => designPicks.isSelected(String(d.id))) }
     function runBulk(id, button) {
         const picked = root.pickedDesigns()

@@ -177,6 +177,11 @@ signals:
     void chapterReady(int token, const QString &bookId, int chapter, const QVariantList &rows);
     void previewChapterReady(int token, const QString &bookId, int chapter, const QVariantList &rows);
     void userDataChanged();
+    // A GO-LIVE's own changes, apart from userDataChanged so they refresh only what they move: a sermon
+    // used (History / Frequently used order; the rail's counts only when `newEntry`), and the paragraphs
+    // read or switched in History (History's read labels and switches).
+    void usesChanged(bool newEntry);
+    void readsChanged();
 
 private:
     std::atomic<int> latestSearchToken_{0};   // searchAsync: only the newest emits

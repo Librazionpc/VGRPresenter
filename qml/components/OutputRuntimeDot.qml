@@ -11,7 +11,7 @@ HoverDetail {
     // outputFeedStalled() is an invokable — opaque to QML's dependency tracking —
     // so the revision is read to make this re-evaluate when the stall set moves.
     readonly property bool stalled: {
-        void LiveOutputService.feedHealthRev
+        Deps.on(LiveOutputService.feedHealthRev)   // (a bare read is dropped when this compiles — Deps.qml)
         return LiveOutputService.live && LiveOutputService.outputFeedStalled(root.outputName)
     }
     // The state in the app's words; also what the self-tests and the tile-facts

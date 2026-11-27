@@ -3913,7 +3913,7 @@ Rectangle {
         property string slideId: ""
         visible: false
         model: {
-            void GroupListModel.rosterChanged
+            Deps.on(GroupListModel.rosterRevision)
             const rows = []
             for (let i = 0; i < GroupListModel.rowCount(); ++i)
                 rows.push({ label: GroupListModel.getGroup(i).name })

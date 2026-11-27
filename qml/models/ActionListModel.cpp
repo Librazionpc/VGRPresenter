@@ -32,6 +32,8 @@ ActionListModel::ActionListModel(QObject *parent)
                "a second ActionListModel was constructed — instance() would "
                "silently rebind and every C++ reader would hold the wrong one");
     s_instance = this;
+    // FIRST connection, so the count has moved before any binding re-reads rosterRevision on this signal.
+    connect(this, &ActionListModel::rosterChanged, this, [this]() { ++m_rosterRevision; });
 
     connect(&EngineBridge::instance(), &EngineBridge::bootedChanged, this, [this] {
         if (EngineBridge::instance().booted())

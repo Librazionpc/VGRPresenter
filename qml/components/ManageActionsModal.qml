@@ -47,7 +47,7 @@ ModalCard {
     // false = the eye is CLOSED and only the common triggers are listed (the
     // default); true reveals the long tail. Same shape as the catalog's eye.
     property bool showAllTriggers: false
-    readonly property var triggerChoices: { void ActionListModel.rosterChanged; return ActionListModel.triggerEntries() }
+    readonly property var triggerChoices: { Deps.on(ActionListModel.rosterRevision); return ActionListModel.triggerEntries() }
     // The icons an action may wear. Every name here is one of IconGlyph's
     // own glyphs, so the grid can never offer a blank swatch.
     property var iconChoices: ["flag", "star", "play", "pause", "stop", "trash",
@@ -58,7 +58,7 @@ ModalCard {
                                "bible", "shows", "media"]
 
     function actionAt(row) {
-        void ActionListModel.rosterChanged
+        Deps.on(ActionListModel.rosterRevision)
         return row >= 0 ? ActionListModel.getAction(row) : ({})
     }
     function currentIcon() {
@@ -98,7 +98,7 @@ ModalCard {
         view = "editor"
     }
     function filteredCatalog() {
-        void ActionListModel.rosterChanged
+        Deps.on(ActionListModel.rosterRevision)
         const entries = ActionListModel.catalogEntries()
         const query = catalogSearch.trim().toLowerCase()
         const out = []
@@ -131,7 +131,7 @@ ModalCard {
         return entry.name || ""
     }
     function usedElsewhere(triggerId) {
-        void ActionListModel.rosterChanged
+        Deps.on(ActionListModel.rosterRevision)
         for (let i = 0; i < ActionListModel.rowCount(); ++i) {
             if (i === root.editingRow) continue
             const a = ActionListModel.getAction(i)

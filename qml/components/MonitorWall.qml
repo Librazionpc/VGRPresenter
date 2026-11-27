@@ -94,17 +94,9 @@ Item {
     function goTo(page) {
         wall.goTo(page)
     }
+    // TURNING AN OUTPUT OFF TURNS IT OFF — it is not a mute. Its tile leaves the wall (the wall shows only the
+    // outputs that are on) and stops working; switched back on (here or in Settings · Routing) it comes back.
     function setOutputEnabled(index, enabled) {
-        // TURNING AN OUTPUT OFF KEEPS ITS TILE, FROZEN ON THE LAST PICTURE. The tile is photographed
-        // first and the output is switched off once the photograph exists: switching first would
-        // clear the tile's layers in the same frame the photograph is taken.
-        if (!enabled) {
-            const tile = tileRepeater.itemAt(index)
-            if (tile && OutputListModel.getOutput(index).isEnabled === true && tile.freezeThen) {
-                tile.freezeThen(function () { root.commitOutputEnabled(index, false) })
-                return true
-            }
-        }
         return root.commitOutputEnabled(index, enabled)
     }
     function commitOutputEnabled(index, enabled) {
@@ -132,12 +124,21 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 0
 
-        // EVERY OUTPUT HAS A TILE, switched off or not: an output that is off stays on the wall,
-        // dimmed on its last picture, so it can be switched back on from its name plate.
-        readonly property int count: {
-            root._wallRev
-            return OutputListModel.rowCount()
+        // ONLY THE OUTPUTS THAT ARE ON HAVE A TILE. An output switched off (Settings · Routing, or the
+        // switch on its name plate) leaves the wall and the rest close up; switched on, it comes back in
+        // its roster place. (It used to stay, dimmed on its last picture — which read as a mute.)
+        readonly property var enabledRows: {
+            Deps.on(root._wallRev)   // (a bare read is dropped when this compiles — Deps.qml)
+            const rows = []
+            const n = OutputListModel.rowCount()
+            for (let i = 0; i < n; ++i) {
+                const output = OutputListModel.getOutput(i)
+                if (output && output.isEnabled === true)
+                    rows.push(i)
+            }
+            return rows
         }
+        readonly property int count: enabledRows.length
         // Keep the same tile grid on every paged view; a sparse last page should
         // not enlarge its tiles or shorten the wall. An odd count therefore leaves
         // its last slot EMPTY — every tile keeps the width of its column.
@@ -150,10 +151,9 @@ Item {
         function itemsOnPage(page) {
             return Math.max(0, Math.min(perPage, count - page * perPage))
         }
-        // A tile's place on the wall: its roster row (disabled outputs keep theirs).
+        // A tile's place on the wall: its position among the outputs that are on; -1 for one that is off.
         function enabledIndex(row) {
-            root._wallRev
-            return OutputListModel.getOutput(row) ? row : -1
+            return wall.enabledRows.indexOf(row)
         }
         // A page that carries ONE output gives it the whole page: full width, and the
         // height of a four-tile page, so paging to a fifth output fills the wall

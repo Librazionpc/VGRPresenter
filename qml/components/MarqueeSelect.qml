@@ -19,6 +19,10 @@ Item {
 
     required property Flickable flickable
     required property SelectionModel selection
+    // A plain click on blank space (no drag, no Ctrl / Shift), in the content's coordinates. A surface that
+    // also answers clicks on its background takes them from HERE: a TapHandler of its own on the same area
+    // claims every press, and the box never starts (Settings · Routing's "click a wire" did exactly that).
+    signal blankClicked(real x, real y)
     // Views: the item count and the key of item i.
     property int count: 0
     property var keyAt: null
@@ -119,16 +123,27 @@ Item {
                                      Math.max(startX, endX), Math.max(startY, endY))
             root.selection.set(area.base.concat(hits))
         }
+        property bool refusedThisDrag: false
         onPressed: (mouse) => {
             startX = endX = mouse.x
             startY = endY = mouse.y
             dragging = false
+            refusedThisDrag = false
             base = (mouse.modifiers & Qt.ControlModifier) ? root.selection.keys.slice() : []
         }
         onPositionChanged: (mouse) => {
             endX = Math.max(0, Math.min(root.width, mouse.x))
             endY = Math.max(0, Math.min(root.height, mouse.y))
             lastViewY = mouse.y - root.flickable.contentY
+            // A LIST THAT TAKES NO MULTI-SELECTION (SelectionModel.allowed false): no box, nothing picked —
+            // the drag is told why, once (SelectionModel.refuse names the tab).
+            if (!root.selection.allowed) {
+                if (!refusedThisDrag && Math.abs(endX - startX) + Math.abs(endY - startY) >= 6) {
+                    refusedThisDrag = true
+                    root.selection.refuse()
+                }
+                return
+            }
             if (!dragging && Math.abs(endX - startX) + Math.abs(endY - startY) >= 6) {
                 dragging = true
                 AppCursor.push(Qt.CrossCursor, root, AppCursor.priorityPressed)
@@ -139,8 +154,10 @@ Item {
         onReleased: (mouse) => {
             // A plain click on blank space clears; a Ctrl / Shift click there belongs to the row's own
             // selection click (a row without a mouse area of its own lets the press through to here too).
-            if (!dragging && !(mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
+            if (!dragging && !(mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
                 root.selection.clear()
+                root.blankClicked(mouse.x, mouse.y)
+            }
             finish()
         }
         onCanceled: finish()

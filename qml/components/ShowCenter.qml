@@ -320,6 +320,15 @@ Item {
     function renderSlide(slide, forStage) {
         if (!slide || !root.show)
             return slide
+        // A DYNAMIC SHOW GOES ON AIR EXACTLY AS DRAWN. The engine's composer hands every show slide to the
+        // output style's Shows template unless the slide says it is its own design (`templateOverride` —
+        // SlideComposer.cpp), and a free-placed block ({variable_…}, a clock) has no box in a template to
+        // land in: the outputs drew the template, empty. Every path here — the grid, the list, the staged
+        // set, a take — goes through this one answer, and the flag rides along in the slide's meta, so the
+        // monitor tiles that compose the on-air slide again keep it too.
+        if (root.isDynamic)
+            return Object.assign({}, slide, { showCategory: String(root.item?.category ?? ""),
+                                              templateOverride: true })
         if (forStage)
             return Object.assign({}, slide, { showCategory: String(root.item?.category ?? "") })
         const designId = root.showTemplateId
@@ -1392,7 +1401,7 @@ Item {
         // While the file is on air, use the compositor's effective fit;
         // otherwise use this file's optional override.
         readonly property string storedFit: {
-            void mediaView.fitPulse
+            Deps.on(mediaView.fitPulse)
             return MediaLibraryService.itemFit(mediaView.filePath)
         }
         readonly property string shownFit: mediaView.onAir ? LiveOutputService.mediaFit

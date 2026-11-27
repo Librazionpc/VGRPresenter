@@ -76,7 +76,19 @@ Rectangle {
 
     TapHandler {
         acceptedButtons: Qt.LeftButton
-        onDoubleTapped: root.activated(root.nodeKey)
+        // NOT ON THE CARD'S OWN BUTTONS: two quick clicks on the on/off icon (or the O / M gates, or the action
+        // pill) switch something off and on again — they must not also open the card's editor (the card's
+        // double-tap saw those clicks too).
+        onDoubleTapped: (eventPoint) => {
+            for (const button of [chip, gateRow, actionPill]) {
+                if (!button || !button.visible)
+                    continue
+                const p = button.mapFromItem(root, eventPoint.position.x, eventPoint.position.y)
+                if (p.x >= 0 && p.y >= 0 && p.x < button.width && p.y < button.height)
+                    return
+            }
+            root.activated(root.nodeKey)
+        }
     }
 
     // The canvas's multi-selection (Routing's box drag, Ctrl / Shift + click): null = this card takes no part.
@@ -130,6 +142,7 @@ Rectangle {
             }
 
             StateIconButton {
+                objectName: "routingEnableToggle_" + root.nodeKey   // (the VGR_ROUTEMARQUEE_TEST probe clicks it)
                 anchors.fill: parent
                 visible: root.enableToggle
                 iconName: root.iconName
