@@ -286,17 +286,28 @@ int AddStageBlocks(rendering::RenderEngine& engine, const std::string& sceneId,
                 static_cast<float>(3.0 * size.height / kBlockStageH);   // the canvas solver's own 3px floor, output-scaled
             // (A solved scroll size means NO auto-fit at all, grow-to-fit included: Scroll takes
             // the budget's size as given, as the monitor surfaces do.)
+            // THE FITTED SIZE AND ITS LINE SPACING GO TOGETHER. BisectFittedSize measures every size it tries
+            // with the line spacing scaled to that size; only the SIZE used to be applied, so the lines kept
+            // the spacing of the template's starting size — the block the fit measured was not the block
+            // drawn. A show's chorus on the Lower Third NDI ran out of its box top and bottom (its template
+            // starts at 27.7 with a 0.8 line height) while every monitor, which re-derives the spacing from
+            // the final size, fitted it.
+            const auto applyFit = [&styleComp](float fitted) {
+                const float startSize = std::max(0.001f, styleComp->style.size);
+                styleComp->style.lineSpacing *= fitted / startSize;
+                styleComp->style.size = fitted;
+            };
             if (isFlowBlock && (!growToFit || readingFontPx > 0.0f)) {
             } else if (growToFit) {
-                styleComp->style.size = BisectFittedSize(
+                applyFit(BisectFittedSize(
                     block.text, styleComp->style, text->Bounds(),
                     rendering::RenderEngine::Instance().Fonts(), minPx,
-                    static_cast<float>(400.0 * size.height / kBlockStageH));
+                    static_cast<float>(400.0 * size.height / kBlockStageH)));
             } else {
-                styleComp->style.size = BisectFittedSize(
+                applyFit(BisectFittedSize(
                     block.text, styleComp->style, text->Bounds(),
                     rendering::RenderEngine::Instance().Fonts(), minPx,
-                    styleComp->style.size);
+                    styleComp->style.size));
             }
             text->AddComponent(styleComp);
             text->SetLayer(std::string(layer));

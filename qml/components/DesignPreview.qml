@@ -480,23 +480,19 @@ Item {
                 readonly property bool budgetFitOn: LiveOutputService.readingBudgetFitActive === true
                 readonly property int scrollBudget: (el.readingBlock && root.animateLineSteps)
                                                     ? Math.max(3, Number(LiveOutputService.readingWordBudget ?? 40)) : 0
+                // THE WORDS A SCROLL COLUMN IS SIZED ON — the SERVICE's one answer (LiveOutputService.readingFitProbe),
+                // the same words its own column size is solved for. This used to be a second copy of the rule built
+                // here from the reading tabs' max-words budget, and a show's slide (whose page IS the slide) was
+                // sized on that budget instead of its own words: bigger in Scroll than in Slide, cut top and bottom.
                 readonly property string scrollProbe: {
                     if (el.scrollBudget <= 0)
                         return ""
-                    // A word with the break that FOLLOWS it (a paragraph's new line
-                    // included), so the probe takes the lines the real page takes.
-                    const source = el.budgetFitOn ? String(LiveOutputService.readingFlowText ?? "")
-                                                  : String(fitText.text ?? "")
-                    const words = source.match(/\S+\s*/g) || []
-                    if (words.length === 0)
-                        return ""
-                    const probe = []
-                    for (let i = 0; i < el.scrollBudget; ++i)
-                        probe.push(words[i % words.length])
-                    return probe.join("").trim()
+                    Deps.on(LiveOutputService.readingWordBudget, LiveOutputService.readingStageSerial)
+                    const shared = String(LiveOutputService.readingFitProbe ?? "")
+                    return shared !== "" ? shared : String(fitText.text ?? "").trim()
                 }
                 readonly property var fitInputs: [
-                    fitText.text, el.width, el.height, el.fitMode, el.scrollBudget,
+                    fitText.text, el.width, el.height, el.fitMode, el.scrollProbe,
                     el.meta.fontSize ?? 16, el.meta.fontFamily ?? "",
                     el.meta.fontWeight ?? "", el.meta.bold === true, el.meta.italic === true,
                     el.meta.textCase ?? "none", el.meta.underline === true,

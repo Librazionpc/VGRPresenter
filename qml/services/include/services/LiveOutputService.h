@@ -317,6 +317,10 @@ public:
     Q_INVOKABLE bool lineStep(int direction);
     // ---- WHAT THE FLOW IS (the surfaces that DRAW it read these) -----------
     Q_PROPERTY(QString readingFlowText READ readingFlowText NOTIFY readingScrollChanged)
+    // THE WORDS SCROLL MODE FITS (readingFitProbeText): the one rule for every surface — Scripture and The Table
+    // fit their MAX WORDS PER SLIDE from the pick; any other slide (a show's) fits its own page's words, as
+    // Slide mode does. (Re-read with readingWordBudget and readingStageSerial too: a binding depends on all three.)
+    Q_PROPERTY(QString readingFitProbe READ readingFitProbe NOTIFY readingScrollChanged)
     Q_PROPERTY(int readingStageSerial READ readingStageSerial NOTIFY readingStageChanged)
     Q_PROPERTY(int readingWordBudget READ readingWordBudget WRITE setReadingWordBudget
                NOTIFY readingWordBudgetChanged)
@@ -460,6 +464,8 @@ public:
     Q_INVOKABLE void noteReadingFit(const QString &styleId, qreal size,
                                     qreal boxWidth, qreal boxHeight, qreal pad);
     Q_INVOKABLE qreal scrollColumnSize(const QString &styleId, const QVariantMap &block);
+    QString readingFitProbe() const;
+    QString readingFitProbeText(int *budgetOut = nullptr, int *pickOut = nullptr) const;
     // The character starts of that style's run lines — the table the two functions
     // above read. Exposed for the walk's own diagnostic (and cheap: cached).
     Q_INVOKABLE QVariantList readingRunLineStarts(const QString &styleId) const;

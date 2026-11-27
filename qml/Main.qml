@@ -7237,6 +7237,155 @@ ApplicationWindow {
         }
         return found
     }
+    // ---- SHOW TEXT FIT PROBE (VGR_SELFTEST=1 VGR_SHOWFIT_TEST=1 [VGR_SHOWFIT_NAME="3 THEY COME"]) ---------
+    // Opens the show on the Show page as a click in the Shows list does, logs each slide's composed text boxes
+    // (box size, font size, auto-size, the words) and photographs the page (build/showfit.png).
+    property int sfPhase: 0
+    property real sfHoldUntil: 0
+    Timer {
+        id: selfTestShowFit
+        running: typeof SelfTestShowFit !== "undefined" && SelfTestShowFit !== ""
+        interval: 1500
+        repeat: true
+        property int tries: 0
+        onTriggered: {
+            const name = String(SelfTestShowFit)
+            if (window.sfPhase === 0) {
+                const hit = ShowService.libraryShows.find((s) => String(s.name) === name)
+                if (!hit) {
+                    if (++selfTestShowFit.tries < 30)
+                        return
+                    console.log("[SELFTEST-SHOWFIT] result show=missing name=" + name)
+                    selfTestShowFit.stop()
+                    SelfTest.quit()
+                    return
+                }
+                showScreen.showShowOnCenterPage(String(hit.path), String(hit.name), String(hit.category ?? ""))
+                console.log("[SELFTEST-SHOWFIT] opened " + hit.path + " category=" + hit.category)
+                window.sfPhase = 1
+                return
+            }
+            const center = SelfTest.findItem("selfTestShowCenter")
+            if (window.sfPhase === 1) {
+                if (!center || !center.show) {
+                    if (++selfTestShowFit.tries < 40)
+                        return
+                }
+                const slides = center ? (center.slides ?? []) : []
+                console.log("[SELFTEST-SHOWFIT] slides=" + slides.length + " template=" + (center ? center.showTemplateId : "-")
+                            + " dynamic=" + (center ? center.isDynamic : "-"))
+                for (let i = 0; i < Math.min(3, slides.length); ++i) {
+                    const composed = LiveOutputService.previewWithActiveStyle(center.renderSlide(slides[i]))
+                    for (const b of (composed.blocks ?? []))
+                        if (String(b.kind) === "text")
+                            console.log("[SELFTEST-SHOWFIT] slide " + i + " box " + Number(b.width).toFixed(0) + "x" + Number(b.height).toFixed(0)
+                                        + " at " + Number(b.x).toFixed(0) + "," + Number(b.y).toFixed(0)
+                                        + " fontSize=" + (b.meta ? b.meta.fontSize : "-") + " autoSize=" + (b.meta ? b.meta.autoSize : "-")
+                                        + " family=" + (b.meta ? b.meta.fontFamily : "-") + " lineGap=" + (b.meta ? b.meta.lineGap : "-")
+                                        + " lineHeight=" + (b.meta ? b.meta.lineHeight : "-") + " padding=" + (b.style ? b.style.padding : "-")
+                                        + " lines=" + String(b.text ?? "").split("\n").length
+                                        + " text=" + JSON.stringify(String(b.text ?? "").slice(0, 60)))
+                }
+                window.sfPhase = 2
+                return
+            }
+            if (window.sfPhase === 2) {
+                SelfTest.grab("selfTestShowCenter", "showfit.png")
+                // ON AIR: the slide as GO LIVE sends it (renderSlide(..., true)), composed per output with that
+                // output's own style — what each monitor tile and output screen draws.
+                const slide = (center.slides ?? [])[1]
+                const rows = []
+                for (let r = 0; r < OutputListModel.rowCount(); ++r) {
+                    const o = OutputListModel.getOutput(r)
+                    if (!o || !slide)
+                        continue
+                    const composed = LiveOutputService.previewWithStyle(center.renderSlide(slide, true), String(o.styleId ?? ""))
+                    rows.push({ name: String(o.name), composed: composed })
+                    for (const b of (composed.blocks ?? []))
+                        if (String(b.kind) === "text")
+                            console.log("[SELFTEST-SHOWFIT] output '" + o.name + "' style=" + o.styleId
+                                        + " box " + Number(b.width).toFixed(0) + "x" + Number(b.height).toFixed(0)
+                                        + " fontSize=" + (b.meta ? b.meta.fontSize : "-") + " autoSize=" + (b.meta ? b.meta.autoSize : "-")
+                                        + " bind=" + b.bind + " lines=" + String(b.text ?? "").split("\n").length
+                                        + " text=" + JSON.stringify(String(b.text ?? "").slice(0, 40)))
+                }
+                showFitOutputs.model = rows
+                window.sfPhase = 3
+                return
+            }
+            if (window.sfPhase === 3) {
+                for (let i = 0; i < showFitOutputs.count; ++i)
+                    SelfTest.grab("showFitOutput" + i, "showfit_out" + i + ".png")
+                showFitOutputs.model = []
+                // ON AIR FOR REAL, in Slide mode, then in Scroll mode: the monitor tiles are photographed each time.
+                LiveOutputService.scrollMode = false
+                LiveOutputService.goLiveWithSlides(String(center.item.name), [center.renderSlide((center.slides ?? [])[1], true)])
+                window.sfPhase = 4
+                return
+            }
+            if (window.sfPhase === 4 || window.sfPhase === 6) {
+                const mode = window.sfPhase === 4 ? "slide" : "scroll"
+                for (let i = 0; i < OutputListModel.rowCount(); ++i)
+                    if (SelfTest.itemVisible("selfTestMonitorTile" + i))
+                        SelfTest.grab("selfTestMonitorTile" + i, "showfit_live_" + mode + "_" + i + ".png")
+                console.log("[SELFTEST-SHOWFIT] live " + mode + " scrollMode=" + LiveOutputService.scrollMode
+                            + " live=" + LiveOutputService.live)
+                // HELD ON AIR for the NDI grab (tools/selftest/run_show_frames.sh waits for this marker, then grabs
+                // the real NDI frame to compare with the tiles just photographed).
+                EngineBridge.log("info", "SelfTestShowFit", "SHOWFITGRAB phase=" + mode)
+                window.sfHoldUntil = Date.now() + 10000
+                window.sfPhase = window.sfPhase === 4 ? 41 : 61
+                return
+            }
+            if (window.sfPhase === 41 || window.sfPhase === 61) {
+                if (Date.now() < window.sfHoldUntil)
+                    return
+                if (window.sfPhase === 41) {
+                    LiveOutputService.scrollMode = true
+                    LiveOutputService.goLiveWithSlides(String(center.item.name), [center.renderSlide((center.slides ?? [])[1], true)])
+                    window.sfPhase = 5
+                    return
+                }
+                window.sfPhase = 7
+            }
+            if (window.sfPhase === 5) {
+                window.sfPhase = 6   // (one beat for Scroll mode's column to settle)
+                return
+            }
+            LiveOutputService.scrollMode = false   // (the Shows tab's saved choice goes back to Slide)
+            LiveOutputService.stop()
+            selfTestShowFit.stop()
+            SelfTest.quit()
+        }
+    }
+    // (the probe's per-output pictures: one DesignPreview per output, as its monitor tile draws it)
+    Column {
+        z: 100002
+        x: 20; y: 20
+        visible: typeof SelfTestShowFit !== "undefined" && SelfTestShowFit !== ""
+        spacing: 6
+        Repeater {
+            id: showFitOutputs
+            model: []
+            delegate: Rectangle {
+                required property var modelData
+                required property int index
+                objectName: "showFitOutput" + index
+                width: 480
+                height: StageGrid.heightForWidth(width)
+                color: "#000"
+                clip: true
+                DesignPreview {
+                    width: parent.width
+                    showBindPlaceholders: false
+                    showCheckerboard: false
+                    blocks: modelData.composed.blocks ?? []
+                    background: modelData.composed.background ?? "transparent"
+                }
+            }
+        }
+    }
+
     // ---- ROUTING BOX-SELECT PROBE (VGR_SELFTEST=1 VGR_ROUTEMARQUEE_TEST=1) ----------------------------
     // Opens Settings · Routing and drags the REAL mouse from the board's bottom-right corner to its top-left
     // (blank canvas there, so the box should start), photographs mid-drag (build/route_marquee.png) and

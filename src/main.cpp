@@ -1166,6 +1166,12 @@ int main(int argc, char *argv[])
         QStringLiteral("SelfTestThumbs"),
         QVariant(qEnvironmentVariableIsSet("VGR_THUMB_TEST")
                  && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // The show text-fit probe: opens a show on the Show page (VGR_SHOWFIT_NAME, default "3 THEY COME"), logs
+    // its slides' composed text boxes and photographs the page.
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestShowFit"),
+        qEnvironmentVariableIsSet("VGR_SHOWFIT_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")
+            ? qEnvironmentVariable("VGR_SHOWFIT_NAME", QStringLiteral("3 THEY COME")) : QString());
     // The Routing box-select probe: drags the real mouse across Settings · Routing's board and reports how
     // many cards the box picked.
     engine.rootContext()->setContextProperty(
