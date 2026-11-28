@@ -55,91 +55,20 @@ Result<void> AcceptBlocks(std::vector<ContentBlock>& blocks) {
     return CheckBlocks(blocks);
 }
 
-} // namespace
-
-// ============================================================================
-// Categories
-// ============================================================================
-
-Result<std::string> ShowEditor::AddCategory(Presentation& show, Category category) {
-    if (category.name.empty()) return Invalid("a category needs a name");
-    if (!category.templateId.empty() && !SlideResolver::FindTemplate(show, category.templateId))
-        return Invalid(std::format("template '{}' does not exist", category.templateId));
-    auto id = ClaimId(show.categories, category.id, "category", "category");
-    if (!id.ok()) return id.error();
-    category.id = id.value();
-    show.categories.push_back(std::move(category));
-    return show.categories.back().id;
-}
-
-Result<void> ShowEditor::RemoveCategory(Presentation& show, std::string_view id) {
-    auto it = FindById(show.categories, id);
-    if (it == show.categories.end()) return Missing("category", id);
-    for (auto& s : show.slides)
-        if (s.categoryId == id) s.categoryId.clear();
+// Takes a slide out of the show, and the overlays aimed at it with it (an overlay must never point at a slide that is
+// gone). RemoveSlide, and what MergeSlides does to the slides it folds into the first.
+Result<void> EraseSlide(Presentation& show, std::string_view id) {
+    auto it = FindById(show.slides, id);
+    if (it == show.slides.end()) return Missing("slide", id);
     show.overlays.erase(
         std::remove_if(show.overlays.begin(), show.overlays.end(),
-                       [&](const Overlay& o) { return o.scope == OverlayScope::Category && o.targetId == id; }),
+                       [&](const Overlay& o) { return o.scope == OverlayScope::Slide && o.targetId == id; }),
         show.overlays.end());
-    show.categories.erase(it);
+    show.slides.erase(it);
     return Ok();
 }
 
-// ============================================================================
-// Templates
-// ============================================================================
-
-Result<std::string> ShowEditor::AddTemplate(Presentation& show, SlideTemplate tmpl) {
-    if (tmpl.name.empty()) return Invalid("a template needs a name");
-    if (auto ok = AcceptBlocks(tmpl.blocks); !ok.ok()) return ok.error();
-    auto id = ClaimId(show.templates, tmpl.id, "template", "template");
-    if (!id.ok()) return id.error();
-    tmpl.id = id.value();
-    show.templates.push_back(std::move(tmpl));
-    return show.templates.back().id;
-}
-
-Result<void> ShowEditor::RemoveTemplate(Presentation& show, std::string_view id, bool force) {
-    auto it = FindById(show.templates, id);
-    if (it == show.templates.end()) return Missing("template", id);
-    std::vector<std::string> users;
-    for (const auto& c : show.categories)
-        if (c.templateId == id) users.push_back(c.name.empty() ? c.id : c.name);
-    if (!users.empty() && !force) {
-        std::string list;
-        for (const auto& u : users) list += (list.empty() ? "" : ", ") + u;
-        return Error::Make(Err::InvalidState, kModule,
-                           std::format("template '{}' is still used by: {}", id, list));
-    }
-    for (auto& c : show.categories)
-        if (c.templateId == id) c.templateId.clear();
-    show.templates.erase(it);
-    return Ok();
-}
-
-// ============================================================================
-// Overlays
-// ============================================================================
-
-namespace {
-Result<void> CheckOverlayTarget(const Presentation& show, const Overlay& o) {
-    if (o.scope == OverlayScope::Category && !SlideResolver::FindCategory(show, o.targetId))
-        return Invalid(std::format("overlay targets category '{}' which does not exist", o.targetId));
-    if (o.scope == OverlayScope::Slide && !SlideResolver::FindSlide(show, o.targetId))
-        return Invalid(std::format("overlay targets slide '{}' which does not exist", o.targetId));
-    return Ok();
-}
 } // namespace
-
-Result<std::string> ShowEditor::AddOverlay(Presentation& show, Overlay overlay) {
-    if (auto t = CheckOverlayTarget(show, overlay); !t.ok()) return t.error();
-    if (auto ok = AcceptBlocks(overlay.blocks); !ok.ok()) return ok.error();
-    auto id = ClaimId(show.overlays, overlay.id, "overlay", "overlay");
-    if (!id.ok()) return id.error();
-    overlay.id = id.value();
-    show.overlays.push_back(std::move(overlay));
-    return show.overlays.back().id;
-}
 
 // ============================================================================
 // Slides
@@ -169,14 +98,7 @@ Result<void> ShowEditor::UpdateSlide(Presentation& show, std::string_view id, Sl
 }
 
 Result<void> ShowEditor::RemoveSlide(Presentation& show, std::string_view id) {
-    auto it = FindById(show.slides, id);
-    if (it == show.slides.end()) return Missing("slide", id);
-    show.overlays.erase(
-        std::remove_if(show.overlays.begin(), show.overlays.end(),
-                       [&](const Overlay& o) { return o.scope == OverlayScope::Slide && o.targetId == id; }),
-        show.overlays.end());
-    show.slides.erase(it);
-    return Ok();
+    return EraseSlide(show, id);
 }
 
 Result<std::string> ShowEditor::DuplicateSlide(Presentation& show, std::string_view id) {
@@ -469,7 +391,7 @@ Result<void> ShowEditor::MergeSlides(Presentation& show, const std::vector<std::
         }
     }
     for (size_t i = 1; i < ordered.size(); ++i)
-        if (auto gone = RemoveSlide(show, ordered[i]); !gone.ok()) return gone;
+        if (auto gone = EraseSlide(show, ordered[i]); !gone.ok()) return gone;
     return Ok();
 }
 

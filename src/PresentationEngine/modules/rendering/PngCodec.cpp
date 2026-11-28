@@ -1,5 +1,7 @@
 #include "modules/rendering/PngCodec.hpp"
 
+#include "core/common/Crc32.hpp"   // PNG chunk integrity (the same CRC zlib's crc32 computes)
+
 #ifdef BPS_HAVE_ZLIB
 #include <zlib.h>
 #endif
@@ -10,11 +12,6 @@
 namespace bps::rendering {
 namespace {
 #ifdef BPS_HAVE_ZLIB
-// CRC32 used by PNG chunk integrity (zlib provides crc32 when available).
-uint32_t Crc32(const uint8_t* data, size_t len) {
-    return static_cast<uint32_t>(::crc32(0L, data, static_cast<uInt>(len)));
-}
-
 struct Chunk {
     uint32_t length = 0;
     char type[5] = {};
@@ -361,11 +358,8 @@ Result<std::vector<uint8_t>> EncodePngRgba8(const uint8_t* rgba, int width, int 
         const size_t typeAt = out.size();
         out.insert(out.end(), type, type + 4);
         out.insert(out.end(), data.begin(), data.end());
-        // CRC covers the type and the data. (Not called for an empty payload: zlib's crc32 treats
-        // a null buffer as "start over" and returns 0.)
-        uLong crc = ::crc32(0L, out.data() + typeAt, 4);
-        if (!data.empty()) crc = ::crc32(crc, data.data(), static_cast<uInt>(data.size()));
-        put32(static_cast<uint32_t>(crc));
+        // CRC covers the type and the data, which sit side by side in `out`.
+        put32(Crc32(out.data() + typeAt, 4 + data.size()));
     };
 
     std::vector<uint8_t> ihdr;

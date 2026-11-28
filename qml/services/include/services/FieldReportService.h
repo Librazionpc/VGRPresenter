@@ -7,7 +7,12 @@
 // sampled by hand:
 //   * every 30 s one row in logs/health.csv — this process's memory (private, working set, peak), handles, threads, CPU,
 //     the machine's free memory and CPU, whether it was live and with how many outputs, how late the interface thread ran
-//     (the worst 250 ms tick since the last row) and what happened in between (went live, off air);
+//     (the worst 250 ms tick since the last row) and what happened in between (went live, off air) — and WHAT WENT
+//     WRONG in those 30 s: hitches (≥ 0.25 s) and freezes (≥ 1 s) of the interface, hang-watchdog firings, reading-walk
+//     presses that were held or refused, outputs that fell behind (NDI too slow, short of rate, a feed that stopped),
+//     errors and warnings. Those are counted through a tap on the log (core/logging/LogTap.hpp) that sees every line
+//     BEFORE the shipped app's quiet log drops it; the hang, reading-walk and output lines themselves go to
+//     logs/problems.log with their time;
 //   * the patterns that mean trouble, as one plain "Health:" warning in engine.log when they happen: memory climbing while
 //     live, a sudden jump, threads or handles piling up, the interface freezing, the machine low on memory or disk.
 // Settings · General → "Export problem report" zips health.csv, engine.log, the crash records and a summary.md (what
@@ -25,8 +30,11 @@
 #include <QVariantList>
 #include <QtQml/qqmlregistration.h>
 
+#include "core/common/Common.hpp"   // bps::LogLevel (the log tap's signature)
+
 #include <cstdint>
 #include <deque>
+#include <string_view>
 
 class QQmlEngine;
 class QJSEngine;
@@ -76,6 +84,14 @@ public:
         int outputs = 0, ndiOutputs = 0;
         int lagMaxMs = 0;           // worst lateness of the 250 ms interface tick since the last row
         int freezes = 0;            // ticks that came more than a second late
+        int stalls = 0;             // ticks that came a quarter of a second late or more (freezes included)
+        // WHAT WENT WRONG since the last row, counted from the log before its level floor (see LogTap.hpp): so the
+        // shipped app's quiet log still counts what it does not keep. Each line counts once, in the first that fits:
+        int hangs = 0;              // the hang watchdog fired (the interface stopped for seconds)
+        int scrollIssues = 0;       // a reading step held (no line table yet) or refused for a reason other than the end
+        int outputIssues = 0;       // an NDI send too slow, an output well short of its rate, a live feed that stalled
+        int errors = 0;             // any other error line
+        int warnings = 0;           // any other warning line
         QString events;
         uint64_t sysTotal = 0, sysIdle = 0;   // raw machine CPU counters (systemCpuPct is their delta)
     };
@@ -96,6 +112,11 @@ private:
     static QString csvHeader();
     static QString csvLine(const Row &row);
     QString healthPath() const;
+    QString problemsPath() const;
+    // The log tap (any thread, inside Logger::Log): classifies the line and counts it; keeps the line itself for
+    // logs/problems.log when it is a hang, scroll or output problem — those are Info lines the quiet log drops.
+    static void onLogLine(bps::LogLevel level, std::string_view module, std::string_view category,
+                          std::string_view message);
 
     bool started_ = false;
     QTimer lagTimer_;
@@ -104,6 +125,10 @@ private:
     QElapsedTimer uptime_;
     int lagMaxMs_ = 0;
     int freezes_ = 0;
+    int stalls_ = 0;
+    // This session's problem totals (interface thread; summed from the rows) — what the summary's table leads with.
+    struct Totals { int stalls = 0, freezes = 0, hangs = 0, scroll = 0, output = 0, errors = 0, warnings = 0; };
+    Totals totals_;
     QStringList pendingEvents_;
     bool lastLive_ = false;
 

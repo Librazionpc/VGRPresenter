@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/common/Common.hpp"   // Lower / LowerByte: the one lowercase mapping
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -10,37 +12,11 @@
 #include <vector>
 
 namespace bps::search::textmatch {
-// ASCII lower-case (bytes >= 0x80 are passed through untouched: UTF-8 text is
-// matched verbatim; case folding beyond ASCII is not needed for this corpus).
-//
-// This is the ONLY lowercase mapping in the app: the pre-lowered text copy the
-// library search scans (TheTableLibrary::Load) and the query terms it looks for
-// both go through here, so the two can never drift apart. A 256-byte table
-// instead of a std::tolower call per byte makes lowering 100 MB ~0.2 s rather
-// than ~5 s; the app never calls setlocale, so the C locale's mapping IS "A-Z
-// becomes a-z, everything else unchanged" — exactly what the table holds.
-namespace detail {
-// constexpr, not a function-local static: the per-byte call then costs one load
-// and no thread-safe-init guard (a guarded lookup table made lowering 91 MB take
-// ~1.3 s instead of ~0.2 s).
-inline constexpr std::array<char, 256> kLowerTable = [] {
-    std::array<char, 256> t{};
-    for (int i = 0; i < 256; ++i)
-        t[static_cast<size_t>(i)] = static_cast<char>(i);
-    for (int c = 'A'; c <= 'Z'; ++c)
-        t[static_cast<size_t>(c)] = static_cast<char>(c - 'A' + 'a');
-    return t;
-}();
-} // namespace detail
-
-inline char LowerByte(unsigned char c) { return detail::kLowerTable[c]; }
-
-inline std::string Lower(std::string_view s) {
-    std::string out(s.size(), '\0');
-    for (size_t i = 0; i < s.size(); ++i)
-        out[i] = LowerByte(static_cast<unsigned char>(s[i]));
-    return out;
-}
+// ASCII lower-case, bytes >= 0x80 untouched (UTF-8 is matched verbatim). The mapping itself lives in Common.hpp,
+// shared with the engine's other helpers; the library search's pre-lowered text and its query terms both go
+// through it, so the two can never drift apart.
+using bps::Lower;
+using bps::LowerByte;
 
 struct TermPresence {
     bool found = false;

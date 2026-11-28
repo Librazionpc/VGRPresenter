@@ -1,5 +1,6 @@
 #include "core/common/LocalTime.hpp"
 #include "core/logging/Logger.hpp"
+#include "core/logging/LogTap.hpp"
 
 #include "core/config/Json.hpp"
 
@@ -221,8 +222,18 @@ Result<void> Logger::Shutdown() {
     return Ok();
 }
 
+namespace {
+std::atomic<logging::LogTapFn> g_logTap{nullptr};
+} // namespace
+
+void logging::SetLogTap(LogTapFn tap) noexcept { g_logTap.store(tap, std::memory_order_release); }
+logging::LogTapFn logging::CurrentLogTap() noexcept { return g_logTap.load(std::memory_order_acquire); }
+
 void Logger::Log(LogLevel level, std::string_view module, std::string_view category,
                  std::string_view message) {
+    // The tap sees EVERY record first — before the levels below drop it (see LogTap.hpp).
+    if (const logging::LogTapFn tap = g_logTap.load(std::memory_order_acquire))
+        tap(level, module, category, message);
     if (static_cast<int>(level) < static_cast<int>(globalLevel_.load())) return;
     if (static_cast<int>(level) < static_cast<int>(levelFloor_.load())) return;
     if (!PassesFilter(level, category)) return;

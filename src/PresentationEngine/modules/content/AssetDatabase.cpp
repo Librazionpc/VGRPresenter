@@ -6,15 +6,6 @@ namespace bps::content {
 
 namespace {
 
-std::string ExtensionOf(std::string_view path) {
-    auto dot = path.find_last_of('.');
-    if (dot == std::string_view::npos) return {};
-    std::string ext;
-    for (size_t i = dot + 1; i < path.size(); ++i)
-        ext += static_cast<char>(std::tolower(static_cast<unsigned char>(path[i])));
-    return ext;
-}
-
 std::vector<AssetMetadata> Resolve(const std::set<std::string>& ids,
                                    const std::unordered_map<Uuid, AssetMetadata>& byUuid) {
     std::vector<AssetMetadata> out;

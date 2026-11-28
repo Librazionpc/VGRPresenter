@@ -23,9 +23,14 @@
 #include <QTextStream>
 #include <QUrl>
 
+#include "core/logging/LogTap.hpp"
+
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -83,6 +88,68 @@ QString messageShape(const QString &line)
     body.replace(digits, QStringLiteral("#"));
     return (m.hasMatch() ? m.captured(1) + QStringLiteral(" ") : QString()) + body.left(160);
 }
+
+// ---- WHAT WENT WRONG: the log tap's tally (filled from any thread, drained into each health row) ----------------
+constexpr int kStallMs = 250;                 // a tick this late is a hitch the operator can feel
+constexpr int kProblemLinesPerRow = 20;       // per kind: a bad minute must not flood problems.log
+constexpr qint64 kProblemsRotateBytes = 2 * 1024 * 1024;
+
+enum class Problem { None, Hang, Scroll, Output, Error, Warning };
+
+bool has(std::string_view text, std::string_view part) { return text.find(part) != std::string_view::npos; }
+
+// "NdiSender '…': 29.4 fps, … 32 short of 60.0 fps" is written every second by every sender, keeping up or not ("0 short
+// of"). Behind = at least 3 frames, and a tenth of its rate, went unsent in that second.
+bool ndiShortOfRate(std::string_view m)
+{
+    const size_t at = m.find(" short of ");
+    if (at == std::string_view::npos)
+        return false;
+    size_t from = at;
+    while (from > 0 && m[from - 1] >= '0' && m[from - 1] <= '9')
+        --from;
+    if (from == at)
+        return false;
+    long long missed = 0;
+    for (size_t i = from; i < at; ++i)
+        missed = missed * 10 + (m[i] - '0');
+    const double target = std::strtod(std::string(m.substr(at + 10, 12)).c_str(), nullptr);
+    return missed >= 3 && static_cast<double>(missed) >= target * 0.1;
+}
+
+// One kind per line, the first that fits. The recorder's own lines ("Health: …", "FieldReport: …") are never counted.
+Problem classify(bps::LogLevel level, std::string_view category, std::string_view m)
+{
+    if (has(m, "Health: ") || has(m, "FieldReport"))
+        return Problem::None;
+    if (category == "HangWatchdog" || has(m, "GUI thread has not ticked"))
+        return Problem::Hang;
+    // A reading step that could not be taken: held because the passage's line table is not measured yet ("OWED"), or
+    // refused for any reason except reaching the end of the text (that one is the operator walking off the end).
+    if ((category == "LineStep" && (has(m, "OWED") || (has(m, "refused") && !has(m, "end of the text"))))
+        || has(m, "Next() refused"))
+        return Problem::Scroll;
+    if (has(m, "NDI send is slow") || has(m, "feed stalled") || (has(m, "NdiSender '") && ndiShortOfRate(m)))
+        return Problem::Output;
+    if (level >= bps::LogLevel::Error)
+        return Problem::Error;
+    if (level == bps::LogLevel::Warning)
+        return Problem::Warning;
+    return Problem::None;
+}
+
+struct ProblemTally {
+    std::atomic<int> hangs{0}, scroll{0}, output{0}, errors{0}, warnings{0};
+    std::mutex linesMutex;                  // guards the two below; held only for a push or a swap
+    std::vector<std::string> lines;         // for logs/problems.log
+    int keptThisRow[3] = {0, 0, 0};         // hang, scroll, output
+};
+// Never destroyed: the tap can still run while the app is shutting down.
+ProblemTally &tally()
+{
+    static ProblemTally *t = new ProblemTally;
+    return *t;
+}
 } // namespace
 
 FieldReportService &FieldReportService::instance()
@@ -123,12 +190,21 @@ void FieldReportService::start()
             pendingEvents_.append(live ? QStringLiteral("live on") : QStringLiteral("live off"));
         lastLive_ = live;
     });
+    // Every log line passes the recorder first, from here on (see onLogLine).
+    bps::logging::SetLogTap(&FieldReportService::onLogLine);
     // The file is prepared on the worker: a rename and a header are disk work.
     const QString path = healthPath();
     vgr::EngineWorker::instance().runOffThread([path] {
         QDir().mkpath(QFileInfo(path).absolutePath());
         QFileInfo info(path);
-        if (info.exists() && info.size() > kHealthRotateBytes) {
+        // A file written by an older build has other columns: start a new one rather than mix them under one header.
+        bool otherColumns = false;
+        if (info.exists() && info.size() > 0) {
+            QFile old(path);
+            if (old.open(QIODevice::ReadOnly | QIODevice::Text))
+                otherColumns = QString::fromUtf8(old.readLine()).trimmed() != csvHeader();
+        }
+        if (info.exists() && (info.size() > kHealthRotateBytes || otherColumns)) {
             QFile::remove(path + QStringLiteral(".0"));
             QFile::rename(path, path + QStringLiteral(".0"));
         }
@@ -163,6 +239,46 @@ QString FieldReportService::healthPath() const
     return logsDir() + QStringLiteral("/health.csv");
 }
 
+QString FieldReportService::problemsPath() const
+{
+    return logsDir() + QStringLiteral("/problems.log");
+}
+
+void FieldReportService::onLogLine(bps::LogLevel level, std::string_view /*module*/, std::string_view category,
+                                   std::string_view message)
+{
+    const Problem kind = classify(level, category, message);
+    if (kind == Problem::None)
+        return;
+    ProblemTally &t = tally();
+    int slot = -1;
+    const char *label = "";
+    switch (kind) {
+    case Problem::Hang:    ++t.hangs;    slot = 0; label = "HANG";   break;
+    case Problem::Scroll:  ++t.scroll;   slot = 1; label = "SCROLL"; break;
+    case Problem::Output:  ++t.output;   slot = 2; label = "OUTPUT"; break;
+    case Problem::Error:   ++t.errors;   break;   // errors and warnings are in engine.log already
+    case Problem::Warning: ++t.warnings; break;
+    case Problem::None:    break;
+    }
+    if (slot < 0)
+        return;
+    // The line itself, for problems.log: in the shipped app's quiet log these Info lines are not kept at all.
+    std::string line = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")).toStdString();
+    line += ' ';
+    line += label;
+    line += ' ';
+    line += category;
+    line += ": ";
+    line += message.substr(0, 400);
+    std::replace(line.begin(), line.end(), '\n', ' ');
+    std::lock_guard<std::mutex> lock(t.linesMutex);
+    if (t.keptThisRow[slot] >= kProblemLinesPerRow)
+        return;
+    ++t.keptThisRow[slot];
+    t.lines.push_back(std::move(line));
+}
+
 void FieldReportService::markEvent(const QString &what)
 {
     if (!what.trimmed().isEmpty())
@@ -175,6 +291,8 @@ void FieldReportService::onLagTick()
     const qint64 elapsed = lagClock_.restart();
     const int late = static_cast<int>(std::max<qint64>(0, elapsed - kLagTickMs));
     lagMaxMs_ = std::max(lagMaxMs_, late);
+    if (late >= kStallMs)
+        ++stalls_;
     if (late >= 1000)
         ++freezes_;
 }
@@ -186,8 +304,40 @@ void FieldReportService::onSampleTick()
     row.uptimeS = uptime_.elapsed() / 1000.0;
     row.lagMaxMs = lagMaxMs_;
     row.freezes = freezes_;
+    row.stalls = stalls_;
     lagMaxMs_ = 0;
     freezes_ = 0;
+    stalls_ = 0;
+    // What the log tap counted since the last row, and the problem lines it kept (written to problems.log below).
+    std::vector<std::string> problemLines;
+    {
+        ProblemTally &t = tally();
+        row.hangs = t.hangs.exchange(0);
+        row.scrollIssues = t.scroll.exchange(0);
+        row.outputIssues = t.output.exchange(0);
+        row.errors = t.errors.exchange(0);
+        row.warnings = t.warnings.exchange(0);
+        std::lock_guard<std::mutex> lock(t.linesMutex);
+        problemLines.swap(t.lines);
+        std::fill(std::begin(t.keptThisRow), std::end(t.keptThisRow), 0);
+    }
+    if (!problemLines.empty()) {
+        const QString path = problemsPath();
+        vgr::EngineWorker::instance().runOffThread([path, lines = std::move(problemLines)] {
+            QFileInfo info(path);
+            if (info.exists() && info.size() > kProblemsRotateBytes) {
+                QFile::remove(path + QStringLiteral(".0"));
+                QFile::rename(path, path + QStringLiteral(".0"));
+            }
+            QFile f(path);
+            if (f.open(QIODevice::Append | QIODevice::Text)) {
+                for (const std::string &l : lines) {
+                    f.write(l.data(), static_cast<qint64>(l.size()));
+                    f.write("\n", 1);
+                }
+            }
+        });
+    }
     row.live = LiveOutputService::instance().live();
     if (const auto *outputs = OutputListModel::instance()) {
         for (int i = 0; i < outputs->rowCount(); ++i) {
@@ -236,6 +386,14 @@ void FieldReportService::takeRow(Row row)
     }
     lastSysTotal_ = row.sysTotal;
     lastSysIdle_ = row.sysIdle;
+
+    totals_.stalls += row.stalls;
+    totals_.freezes += row.freezes;
+    totals_.hangs += row.hangs;
+    totals_.scroll += row.scrollIssues;
+    totals_.output += row.outputIssues;
+    totals_.errors += row.errors;
+    totals_.warnings += row.warnings;
 
     checkRules(row);
     history_.push_back(row);
@@ -321,6 +479,29 @@ void FieldReportService::checkRules(const Row &row)
                        QStringLiteral("handles rose from %1 to %2 in 30 minutes").arg(minHandles).arg(row.handles));
     }
 
+    // ---- what went wrong in these 30 s (the log tap's counts; the lines themselves are in logs/problems.log) ----
+    if (row.hangs > 0 && due(QStringLiteral("hang"), 5 * 60 * 1000))
+        addFinding(QStringLiteral("hang"),
+                   QStringLiteral("the interface stopped for seconds (the hang watchdog fired%1)%2")
+                       .arg(row.hangs > 1 ? QStringLiteral(" %1 times").arg(row.hangs) : QString(),
+                            row.live ? QStringLiteral(" while live") : QString()));
+    if (row.stalls >= 10 && due(QStringLiteral("hitches"), 10 * 60 * 1000))
+        addFinding(QStringLiteral("hitches"),
+                   QStringLiteral("the interface hitched %1 times in 30 s (each a quarter of a second or more)%2")
+                       .arg(row.stalls)
+                       .arg(row.live ? QStringLiteral(" while live") : QString()));
+    if (row.scrollIssues >= 3 && due(QStringLiteral("scroll"), 10 * 60 * 1000))
+        addFinding(QStringLiteral("scroll"),
+                   QStringLiteral("the reading walk was held or refused %1 times in 30 s — a press that did not move the "
+                                  "text (see problems.log)").arg(row.scrollIssues));
+    if (row.outputIssues >= 3 && due(QStringLiteral("output"), 10 * 60 * 1000))
+        addFinding(QStringLiteral("output"),
+                   QStringLiteral("an output fell behind %1 times in 30 s — an NDI send too slow, short of its frame "
+                                  "rate, or a live feed that stopped (see problems.log)").arg(row.outputIssues));
+    if (row.errors > 0 && due(QStringLiteral("errors"), 10 * 60 * 1000))
+        addFinding(QStringLiteral("errors"),
+                   QStringLiteral("%1 error(s) in the log in 30 s — see engine.log around this time").arg(row.errors));
+
     if (row.lagMaxMs >= kFreezeMs && due(QStringLiteral("freeze"), 2 * 60 * 1000))
         addFinding(QStringLiteral("freeze"),
                    QStringLiteral("the interface stopped responding for about %1 s%2")
@@ -349,7 +530,8 @@ QVariantList FieldReportService::findings() const
 QString FieldReportService::csvHeader()
 {
     return QStringLiteral("time,uptime_s,private_mb,workingset_mb,peak_private_mb,handles,threads,cpu_pct,system_cpu_pct,"
-                          "avail_ram_mb,total_ram_mb,disk_free_gb,live,outputs,ndi_outputs,lag_max_ms,freezes,events");
+                          "avail_ram_mb,total_ram_mb,disk_free_gb,live,outputs,ndi_outputs,lag_max_ms,freezes,stalls,"
+                          "hangs,scroll_issues,output_issues,errors,warnings,events");
 }
 
 QString FieldReportService::csvLine(const Row &r)
@@ -372,6 +554,12 @@ QString FieldReportService::csvLine(const Row &r)
         QString::number(r.ndiOutputs),
         QString::number(r.lagMaxMs),
         QString::number(r.freezes),
+        QString::number(r.stalls),
+        QString::number(r.hangs),
+        QString::number(r.scrollIssues),
+        QString::number(r.outputIssues),
+        QString::number(r.errors),
+        QString::number(r.warnings),
         r.events,
     }.join(QLatin1Char(','));
 }
@@ -393,8 +581,10 @@ void FieldReportService::exportReport(const QString &note)
         bool live = false;
         std::vector<Row> history;
         std::vector<Finding> findings;
+        Totals totals;
     };
     Facts facts;
+    facts.totals = totals_;
     facts.note = note.trimmed();
     facts.version = SettingsService::instance().appVersion();
     facts.uptimeS = uptime_.isValid() ? uptime_.elapsed() / 1000.0 : 0.0;
@@ -412,6 +602,9 @@ void FieldReportService::exportReport(const QString &note)
         // The record and the log (newest backups first, capped: a report must stay small enough to send).
         add(QStringLiteral("health.csv"), readFileCapped(logs.filePath(QStringLiteral("health.csv")), 8 << 20));
         add(QStringLiteral("health.csv.0"), readFileCapped(logs.filePath(QStringLiteral("health.csv.0")), 8 << 20));
+        const QByteArray problems = readFileCapped(logs.filePath(QStringLiteral("problems.log")), 4 << 20);
+        add(QStringLiteral("problems.log"), problems);
+        add(QStringLiteral("problems.log.0"), readFileCapped(logs.filePath(QStringLiteral("problems.log.0")), 4 << 20));
         QStringList engineLogs = logs.entryList({QStringLiteral("engine.log*")}, QDir::Files, QDir::Time);
         qint64 logBudget = 64ll << 20;
         QStringList engineLogText;   // for the summary's scan
@@ -467,6 +660,24 @@ void FieldReportService::exportReport(const QString &note)
               << platform.Threading().AvailableCpus() << " CPUs usable by the app\n";
         }
         s << "\n## What the operator said\n\n" << (facts.note.isEmpty() ? QStringLiteral("(nothing)") : facts.note) << "\n";
+
+        // WHAT WENT WRONG, counted all session (the shipped app's quiet log does not keep most of these lines).
+        const Totals &t = facts.totals;
+        s << "\n## Problems this session\n\n";
+        s << "| what | count |\n|---|---|\n";
+        s << "| interface hitches (late by 0.25 s or more) | " << t.stalls << " |\n";
+        s << "| interface freezes (late by 1 s or more) | " << t.freezes << " |\n";
+        s << "| interface hangs (watchdog: stopped for seconds) | " << t.hangs << " |\n";
+        s << "| reading walk held or refused (a press that did not move the text) | " << t.scroll << " |\n";
+        s << "| outputs behind (NDI too slow, short of its rate, live feed stopped) | " << t.output << " |\n";
+        s << "| errors in the log | " << t.errors << " |\n";
+        s << "| warnings in the log | " << t.warnings << " |\n";
+        if (!problems.isEmpty()) {
+            const QStringList lines = QString::fromUtf8(problems).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            s << "\nThe newest problem lines (all of them are in problems.log):\n\n";
+            for (const QString &l : lines.mid(std::max<qsizetype>(0, lines.size() - 40)))
+                s << "    " << l << "\n";
+        }
 
         s << "\n## What the app noticed this session\n\n";
         if (facts.findings.empty())
@@ -534,8 +745,10 @@ void FieldReportService::exportReport(const QString &note)
                 s << "| " << top[i].first << " | " << QString(top[i].second).replace(QLatin1Char('|'), QLatin1Char('/'))
                   << " |\n";
         }
-        s << "\n## Files\n\nhealth.csv (one row every 30 s: memory, threads, CPU, live, how late the interface ran), "
-             "logs/ (engine log), crashes/ (crash and hang records), outputs.json (the outputs as configured).\n";
+        s << "\n## Files\n\nhealth.csv (one row every 30 s: memory, threads, CPU, live, how late the interface ran, and "
+             "how many hitches, hangs, reading-walk, output, error and warning problems there were), problems.log (the "
+             "hang, reading-walk and output lines themselves, with the time), logs/ (engine log), crashes/ (crash and "
+             "hang records), outputs.json (the outputs as configured).\n";
         s.flush();
         files.insert(files.begin(), {"summary.md", md.toStdString()});
 
@@ -550,10 +763,10 @@ void FieldReportService::exportReport(const QString &note)
         bool ok = false;
         QString message;
         const QDate d = now.date();
-        const QTime t = now.time();
+        const QTime timeOfDay = now.time();
         const uint32_t dosDateTime =
             (static_cast<uint32_t>(((std::max(1980, d.year()) - 1980) << 9) | (d.month() << 5) | d.day()) << 16)
-            | static_cast<uint32_t>((t.hour() << 11) | (t.minute() << 5) | (t.second() / 2));
+            | static_cast<uint32_t>((timeOfDay.hour() << 11) | (timeOfDay.minute() << 5) | (timeOfDay.second() / 2));
         const auto zip = bps::import::WriteZip(files, dosDateTime);
         if (!zip.ok()) {
             message = QString::fromStdString(zip.error().message);

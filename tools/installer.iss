@@ -49,7 +49,12 @@ DefaultDirName={localappdata}\Programs\VGRPresenter
 DefaultGroupName=VGRPresenter
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+; NO "install for all users" choice. Everything this installer seeds is PER-USER — the Shows library goes to
+; {userdocs}, the configuration and Bibles to {userappdata}, settings and The Table to {localappdata} — and in
+; administrative install mode those constants are the ADMINISTRATOR's folders. On a laptop where the elevation
+; prompt asks for another account, picking "all users" put the shows, Bibles and Table into that account's
+; profile, and the operator's own account opened an empty library. A per-user install needs no admin rights.
+; (So no PrivilegesRequiredOverridesAllowed line: neither the dialog nor /ALLUSERS can switch the mode.)
 ChangesAssociations=yes
 CloseApplications=yes
 RestartApplications=no

@@ -65,6 +65,7 @@
 
 #include "services/DeploymentMode.h"
 #include "core/logging/ChangeGate.hpp"
+#include "core/logging/LogTap.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/logging/QtMessagePolicy.hpp"
 #include "modules/rendering/RenderEngine.hpp"
@@ -93,9 +94,17 @@ void ForwardToEventBus(QtMsgType type, const QMessageLogContext &context, const 
 {
     const QString level = LogLevelNameForQt(type);
     const bool raised = type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg;
-    // Deployment mode: debug / info narration (a QML console.log, a qInfo) is dropped before it is formatted.
-    if (!raised && deployment::enabled())
+    // Deployment mode: debug / info narration (a QML console.log, a qInfo) is dropped before it is formatted — but the
+    // field recorder still sees it first (a held reading step or an NDI output behind its rate is such a line, and it
+    // never reaches Logger::Log, whose own tap sees everything that does).
+    if (!raised && deployment::enabled()) {
+        if (const bps::logging::LogTapFn tap = bps::logging::CurrentLogTap()) {
+            const QByteArray utf8 = msg.toUtf8();
+            tap(type == QtInfoMsg ? bps::LogLevel::Info : bps::LogLevel::Debug, "UI", "Qt",
+                std::string_view(utf8.constData(), static_cast<size_t>(utf8.size())));
+        }
         return;
+    }
 
     QString topic;
     switch (type) {

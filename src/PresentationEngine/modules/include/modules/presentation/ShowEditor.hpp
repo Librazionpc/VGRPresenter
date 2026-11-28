@@ -11,24 +11,6 @@
 namespace bps::presentation {
 class ShowEditor {
 public:
-    // ---- Categories ---------------------------------------------------------
-    // Requires a non-empty name and, when templateId is set, an existing
-    // template. An empty id is generated; a given id must be unused.
-    static Result<std::string> AddCategory(Presentation& show, Category category);
-    // Slides in the category become uncategorised (their content is untouched);
-    // overlays scoped to the category are removed with it.
-    static Result<void> RemoveCategory(Presentation& show, std::string_view id);
-
-    // ---- Templates ----------------------------------------------------------
-    static Result<std::string> AddTemplate(Presentation& show, SlideTemplate tmpl);
-    // A template still assigned to categories is refused (InvalidState, naming
-    // them) unless `force`: then those categories lose their template.
-    static Result<void> RemoveTemplate(Presentation& show, std::string_view id, bool force = false);
-
-    // ---- Overlays -----------------------------------------------------------
-    // Category/Slide scopes require an existing target.
-    static Result<std::string> AddOverlay(Presentation& show, Overlay overlay);
-
     // ---- Slides -------------------------------------------------------------
     // Inserts at `index` (clamped; std::nullopt = append). Its categoryId, if set,
     // must exist.
@@ -38,6 +20,7 @@ public:
     static Result<void> UpdateSlide(Presentation& show, std::string_view id, Slide slide);
     // Overlays scoped to the slide are removed with it.
     static Result<void> RemoveSlide(Presentation& show, std::string_view id);
+    // A copy placed right after the original; returns its id.
     static Result<std::string> DuplicateSlide(Presentation& show, std::string_view id);
 
     // ---- Auto-advance (FreeShow's "next timer") ------------------------------

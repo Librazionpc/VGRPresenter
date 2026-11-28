@@ -772,7 +772,7 @@ void TestShowLibrary() {
 }
 
 // ===========================================================================
-// ShowEditor — the engine owns CRUD for categories, templates, overlays, slides;
+// ShowEditor — the engine's slide and block edits (and the slide menu's, below);
 // PresentationDocument::Edit makes edits atomic; ShowLibrary CRUD for shows.
 // ===========================================================================
 #include "modules/presentation/ShowEditor.hpp"
@@ -783,17 +783,6 @@ std::string Snap(const p::Presentation& show) {
     auto s = ser.Serialize(show);
     return s.ok() ? s.value() : std::string("<serialize failed>");
 }
-
-p::SlideTemplate NamedTemplate(const std::string& name) {
-    p::SlideTemplate t;
-    t.name = name;
-    t.contentType = "song";
-    p::ContentBlock b;
-    b.id = "body";
-    b.bind = "text";
-    t.blocks.push_back(b);
-    return t;
-}
 } // namespace
 
 void TestShowEditor() {
@@ -801,38 +790,17 @@ void TestShowEditor() {
     p::Presentation show;
     show.id = "s";
     show.name = "Sunday";
-
-    // ---- Templates ----
-    p::SlideTemplate unnamed;
-    CHECK(!E::AddTemplate(show, unnamed).ok());                       // needs a name
-    auto tSong = E::AddTemplate(show, NamedTemplate("Song"));
-    CHECK(tSong.ok() && tSong.value() == "template-1");
-    auto tNotes = E::AddTemplate(show, NamedTemplate("Notes"));
-    CHECK(tNotes.ok() && tNotes.value() == "template-2");
-    p::SlideTemplate clash = NamedTemplate("Clash");
-    clash.id = "template-1";
-    CHECK(!E::AddTemplate(show, clash).ok());                         // explicit id must be free
-    CHECK(show.templates.size() == 2);
-
-    // ---- Categories ----
-    p::Category noName;
-    CHECK(!E::AddCategory(show, noName).ok());
-    p::Category badTemplate;
-    badTemplate.name = "X";
-    badTemplate.templateId = "template-99";
-    CHECK(!E::AddCategory(show, badTemplate).ok());                   // template must exist
+    // Categories come with the show (ShowEditor no longer creates them): a slide may only name one that exists.
     p::Category songs;
+    songs.id = "category-1";
     songs.name = "Songs";
     songs.contentType = "song";
-    songs.templateId = tSong.value();
-    auto cSongs = E::AddCategory(show, songs);
-    CHECK(cSongs.ok() && cSongs.value() == "category-1");
+    show.categories.push_back(songs);
     p::Category pastor;
+    pastor.id = "category-2";
     pastor.name = "Pastor Notes";
     pastor.contentType = "pastor-notes";
-    auto cPastor = E::AddCategory(show, pastor);
-    CHECK(cPastor.ok() && cPastor.value() == "category-2");
-    CHECK(show.categories[1].templateId.empty());
+    show.categories.push_back(pastor);
 
     // ---- Slides ----
     p::Slide bad1;
@@ -840,16 +808,21 @@ void TestShowEditor() {
     CHECK(!E::AddSlide(show, bad1).ok());                             // unknown category refused
     p::Slide sl;
     sl.title = "Amazing Grace";
-    sl.categoryId = cSongs.value();
+    sl.categoryId = songs.id;
     auto s1 = E::AddSlide(show, sl);
     CHECK(s1.ok() && s1.value() == "slide-1");
     sl.title = "Sermon";
-    sl.categoryId = cPastor.value();
+    sl.categoryId = pastor.id;
     auto s2 = E::AddSlide(show, sl);
+    CHECK(s2.ok() && s2.value() == "slide-2");
     sl.title = "Loose";
     sl.categoryId.clear();
     auto s0 = E::AddSlide(show, sl, 0);                               // insert at the front
     CHECK(s0.ok() && show.slides.front().title == "Loose" && show.slides.size() == 3);
+    p::Slide clashSlide;
+    clashSlide.id = "slide-1";
+    CHECK(!E::AddSlide(show, clashSlide).ok());                       // explicit id must be free
+    CHECK(show.slides.size() == 3);
 
     // Duplicate.
     show.slides[1].blocks.push_back(p::ContentBlock{});
@@ -857,6 +830,7 @@ void TestShowEditor() {
     CHECK(dup.ok() && dup.value() != s1.value());
     CHECK(show.slides[2].id == dup.value());                          // right after the original
     CHECK(show.slides[2].title == "Amazing Grace" && show.slides[2].blocks.size() == 1);
+    CHECK(!E::DuplicateSlide(show, "slide-404").ok());
 
     // Update keeps identity/position.
     p::Slide replacement;
@@ -864,32 +838,11 @@ void TestShowEditor() {
     replacement.title = "Retitled";
     CHECK(E::UpdateSlide(show, s1.value(), replacement).ok());
     CHECK(show.slides[1].id == s1.value() && show.slides[1].title == "Retitled");
-
-    // ---- Overlays ----
-    p::Overlay ov;
-    ov.name = "Logo";
-    auto oAll = E::AddOverlay(show, ov);
-    CHECK(oAll.ok() && oAll.value() == "overlay-1");
-    ov.name = "Songs strip";
-    ov.scope = p::OverlayScope::Category;
-    ov.targetId = "category-404";
-    CHECK(!E::AddOverlay(show, ov).ok());                             // target must exist
-    ov.targetId = cSongs.value();
-    auto oCat = E::AddOverlay(show, ov);
-    CHECK(oCat.ok());
-    ov.name = "Badge";
-    ov.scope = p::OverlayScope::Slide;
-    ov.targetId = s2.value();
-    auto oSlide = E::AddOverlay(show, ov);
-    CHECK(oSlide.ok());
-
-    // ---- Removal rules ----
-    auto inUse = E::RemoveTemplate(show, tSong.value());              // still used by "Songs"
-    CHECK(!inUse.ok() && inUse.error().message.find("Songs") != std::string::npos);
-    CHECK(show.templates.size() == 2);
-    CHECK(E::RemoveTemplate(show, tSong.value(), /*force=*/true).ok());
-    for (const auto& c : show.categories)
-        if (c.id == cSongs.value()) CHECK(c.templateId.empty());       // force cleared the reference
+    p::Slide badCategory;
+    badCategory.categoryId = "category-404";
+    CHECK(!E::UpdateSlide(show, s1.value(), badCategory).ok());       // refused: nothing changes
+    CHECK(show.slides[1].title == "Retitled");
+    CHECK(!E::UpdateSlide(show, "slide-404", replacement).ok());
 
     // ---- Content blocks (what a canvas edits) ----
     p::ContentBlock blk;
@@ -914,33 +867,27 @@ void TestShowEditor() {
     CHECK(!E::RemoveBlock(show, s1.value(), bDup.value()).ok());
     CHECK(show.slides[1].blocks.size() == 2);                         // item-1 and item-2 remain (UpdateSlide replaced the slide earlier)
 
-    // Removing a category: its slides become uncategorised, its overlays go with it.
-    const size_t slidesBefore = show.slides.size();
-    CHECK(E::RemoveCategory(show, cSongs.value()).ok());
-    CHECK(show.slides.size() == slidesBefore);                        // no slide is deleted
-    for (const auto& s : show.slides) CHECK(s.categoryId != cSongs.value());
-    for (const auto& o : show.overlays) CHECK(!(o.scope == p::OverlayScope::Category && o.targetId == cSongs.value()));
-    CHECK(!E::RemoveCategory(show, cSongs.value()).ok());             // already gone
-
-    // Removing a slide removes the overlays scoped to it.
-    p::Overlay slideOverlay;
-    slideOverlay.name = "S";
-    slideOverlay.scope = p::OverlayScope::Slide;
-    slideOverlay.targetId = s2.value();
-    CHECK(E::AddOverlay(show, slideOverlay).ok());
+    // Removing a slide removes the overlays scoped to it (and only those).
+    p::Overlay badge;
+    badge.id = "overlay-1";
+    badge.name = "Badge";
+    badge.scope = p::OverlayScope::Slide;
+    badge.targetId = s2.value();
+    show.overlays.push_back(badge);
+    p::Overlay logo;
+    logo.id = "overlay-2";
+    logo.name = "Logo";
+    show.overlays.push_back(logo);
     CHECK(E::RemoveSlide(show, s2.value()).ok());
-    for (const auto& o : show.overlays) CHECK(!(o.scope == p::OverlayScope::Slide && o.targetId == s2.value()));
-    CHECK(!E::RemoveSlide(show, s2.value()).ok());
+    CHECK(show.overlays.size() == 1 && show.overlays[0].id == "overlay-2");
+    CHECK(!E::RemoveSlide(show, s2.value()).ok());                    // already gone
 
     // After every kind of edit the show still has no dangling reference.
     CHECK(p::SlideResolver::DanglingReferences(show).empty());
 
-    // Ids are not reused while their neighbours exist, and never follow position.
-    auto again = E::AddCategory(show, songs);   // songs.templateId was removed with its template
-    CHECK(!again.ok());                          // (template-1 is gone — refused, show unchanged)
-    songs.templateId.clear();
-    auto again2 = E::AddCategory(show, songs);
-    CHECK(again2.ok() && again2.value() != cPastor.value());
+    // Ids never follow position: a slide added after the front insert takes the next free number.
+    auto s3 = E::AddSlide(show, p::Slide{});
+    CHECK(s3.ok() && s3.value() != s0.value() && s3.value() != s1.value() && s3.value() != s2.value());
 }
 
 static std::string FindText(const p::Presentation& show, const std::string& id) {
@@ -1093,17 +1040,17 @@ void TestDocumentEdit() {
     CHECK(!doc.IsDirty());
 
     // A successful edit applies and marks the document modified.
-    std::string catId;
+    std::string slideId;
     CHECK(doc.Edit([&](p::Presentation& m) {
-        p::Category c;
-        c.name = "Songs";
-        auto id = p::ShowEditor::AddCategory(m, c);
+        p::Slide s;
+        s.title = "Opening";
+        auto id = p::ShowEditor::AddSlide(m, s);
         if (!id.ok()) return bps::Result<void>(id.error());
-        catId = id.value();
+        slideId = id.value();
         return bps::Ok();
     }).ok());
     CHECK(doc.IsDirty());
-    CHECK(doc.Snapshot().categories.size() == 1 && catId == "category-1");
+    CHECK(doc.Snapshot().slides.size() == 1 && slideId == "slide-1");
 
     CHECK(doc.Save("").ok());
     CHECK(!doc.IsDirty());
@@ -1111,28 +1058,31 @@ void TestDocumentEdit() {
     // A refused edit changes nothing — the model AND the clean state stay as they were.
     const std::string before = Snap(doc.Snapshot());
     auto refused = doc.Edit([&](p::Presentation& m) {
-        return p::ShowEditor::RemoveCategory(m, "category-404");
+        return p::ShowEditor::UpdateSlide(m, "slide-404", p::Slide{});
     });
     CHECK(!refused.ok());
     CHECK(Snap(doc.Snapshot()) == before);
     CHECK(!doc.IsDirty());
 
-    // A multi-step edit that fails part-way rolls the earlier steps back.
+    // A multi-step edit that fails part-way rolls the earlier steps back: step 1 really changes the
+    // model (a second slide), step 2 is refused, and the document must come out as if neither ran.
     auto partial = doc.Edit([&](p::Presentation& m) {
-        p::Category c;
-        c.name = "Added then rolled back";
-        auto id = p::ShowEditor::AddCategory(m, c);           // step 1 succeeds…
+        p::Slide s;
+        s.title = "Added then rolled back";
+        auto id = p::ShowEditor::AddSlide(m, s);               // step 1 succeeds…
         if (!id.ok()) return bps::Result<void>(id.error());
-        return p::ShowEditor::RemoveTemplate(m, "template-404");   // …step 2 fails
+        if (m.slides.size() != 2) return bps::Result<void>(bps::Error::Make(bps::Err::InvalidState, "test", "step 1 did not land"));
+        return p::ShowEditor::UpdateSlide(m, "slide-404", p::Slide{});   // …step 2 fails
     });
-    CHECK(!partial.ok());
-    CHECK(doc.Snapshot().categories.size() == 1);             // step 1 was not kept
+    CHECK(!partial.ok() && partial.error().code == bps::Err::NotFound);   // it failed at step 2, not step 1
+    CHECK(doc.Snapshot().slides.size() == 1);                 // step 1 was not kept
+    CHECK(Snap(doc.Snapshot()) == before);
     CHECK(!doc.IsDirty());
 
     // The saved file carries the structure.
     p::PresentationDocument reopened;
     CHECK(reopened.Open(path).ok());
-    CHECK(reopened.Snapshot().categories.size() == 1 && reopened.Snapshot().categories[0].name == "Songs");
+    CHECK(reopened.Snapshot().slides.size() == 1 && reopened.Snapshot().slides[0].title == "Opening");
     (void)fs.Remove(path);
 }
 

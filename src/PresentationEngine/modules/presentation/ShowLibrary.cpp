@@ -21,12 +21,6 @@ namespace textmatch = bps::search::textmatch;
 constexpr const char* kModule = "ShowLibrary";
 
 
-// Last path component of a full path (either separator).
-std::string LeafName(const std::string& path) {
-    const size_t cut = path.find_last_of("/\\");
-    return cut == std::string::npos ? path : path.substr(cut + 1);
-}
-
 // Folder part of a path (either separator); "" when there is none.
 std::string ParentOf(const std::string& path) {
     const size_t cut = path.find_last_of("/\\");

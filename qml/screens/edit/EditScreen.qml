@@ -3957,8 +3957,20 @@ Rectangle {
             return rows
         }
         onItemActivated: (label) => {
-            if (groupPickerMenu.slideId !== "")
-                ShowService.updateSlide(groupPickerMenu.slideId, { tag: label === "None" ? "" : label })
+            // Engine-first, like the session's own slide actions: what is on the canvas is sent first, the engine sets
+            // the group AND its numbered title ("Verse 2", see ShowService.updateSlide), and the list is rebuilt from it —
+            // without the refresh the list kept the old title and tag, and a later flush wrote them back.
+            if (groupPickerMenu.slideId !== "") {
+                const row = showSession.slideModel.indexOfEngineId(groupPickerMenu.slideId)
+                const slideId = row >= 0 ? showSession.slideModel.slideIdAt(row) : -1
+                if (slideId >= 0 && !showSession.flushSlide(slideId)) {
+                    groupPickerMenu.visible = false
+                    groupPickerMenu.slideId = ""
+                    return
+                }
+                if (ShowService.updateSlide(groupPickerMenu.slideId, { tag: label === "None" ? "" : label }))
+                    showSession.refresh("")
+            }
             groupPickerMenu.visible = false
             groupPickerMenu.slideId = ""
         }

@@ -51,15 +51,6 @@ public:
     }
 };
 
-std::string ExtensionOf(std::string_view path) {
-    auto pos = path.find_last_of('.');
-    if (pos == std::string_view::npos) return {};
-    std::string ext;
-    for (char c : path.substr(pos + 1))
-        ext.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    return ext;
-}
-
 // Deterministic testable thumbnails: solid color derived from the id + a size.
 std::vector<uint8_t> SolidThumbnail(const std::string& id, int w, int h) {
     std::vector<uint8_t> px(static_cast<size_t>(w) * h * 4, 0);

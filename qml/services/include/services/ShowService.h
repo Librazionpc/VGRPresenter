@@ -93,9 +93,7 @@ public:
     Q_INVOKABLE void markShowClean();   // nothing worth saving yet (a fresh show's first empty slide)
 
     // ---- Editing the show: create / update / delete / duplicate ----------------
-    Q_INVOKABLE QString addCategory(const QVariantMap &category);
-    // Its slides become uncategorised; overlays scoped to it are removed with it.
-    Q_INVOKABLE bool removeCategory(const QString &id);
+    // (The Edit screen calls these through ShowSession's `backend` alias, not as ShowService.<name> — search for both.)
     Q_INVOKABLE QString addSlide(const QVariantMap &slide, int index = -1);
     Q_INVOKABLE bool updateSlide(const QString &id, const QVariantMap &slide);
     Q_INVOKABLE QVariantMap slideOf(const QString &id) const;        // {} if unknown
@@ -211,6 +209,11 @@ private:
     // Static because it needs nothing of the service — only the document and the job's context.
     static bool saveShowDocumentAt(bps::presentation::PresentationDocument &doc, const std::string &target,
                                    const JobContext &ctx, const QString &logFormat, JobResult &r);
+    // The ONE job behind saveShowFile and writeShowFile: a show map written to `path`. All they differ in is
+    // WHICH document the map goes into — the open one on the Edit canvas (it keeps its identity, becomes that
+    // file, and says "Saved"), or a document of its own (the reading rail's built show: the canvas is never
+    // touched) — and the words each path has always used for it.
+    int writeShowMapJob(const QVariantMap &show, const QString &path, bool intoOpenShow);
     // The tail a job that edited a show FILE (not the working document) ends with: the file at
     // `path` is now the truth, so its published peek is dropped and the library is swept.
     static void noteFileEdit(const QString &path, JobResult &r);

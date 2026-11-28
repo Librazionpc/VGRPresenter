@@ -170,12 +170,6 @@ std::string ParentFolderName(std::string_view path) {
     return name;
 }
 
-// The name part of a path, whatever separator the reference used.
-std::string LeafName(std::string_view path) {
-    const size_t cut = path.find_last_of("/\\");
-    return std::string(cut == std::string_view::npos ? path : path.substr(cut + 1));
-}
-
 bool EndsWithNoCase(std::string_view text, std::string_view tail) {
     if (tail.empty() || tail.size() > text.size()) return false;
     const size_t offset = text.size() - tail.size();

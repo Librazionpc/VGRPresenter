@@ -1,7 +1,8 @@
 #include "modules/import/Archive.hpp"
 
+#include "core/common/Crc32.hpp"
+
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -191,20 +192,6 @@ std::string Base64Decode(std::string_view text) {
 }
 
 namespace {
-uint32_t Crc32(std::string_view data) {
-    static const auto table = [] {
-        std::array<uint32_t, 256> t{};
-        for (uint32_t i = 0; i < 256; ++i) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; ++k) c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            t[i] = c;
-        }
-        return t;
-    }();
-    uint32_t crc = 0xFFFFFFFFu;
-    for (unsigned char ch : data) crc = table[(crc ^ ch) & 0xFFu] ^ (crc >> 8);
-    return crc ^ 0xFFFFFFFFu;
-}
 void Put16(std::string& out, uint32_t v) {
     out += static_cast<char>(v & 0xFF);
     out += static_cast<char>((v >> 8) & 0xFF);

@@ -3,6 +3,7 @@
 // ============================================================================
 // ============================================================================
 
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstddef>
@@ -482,12 +483,30 @@ inline int64_t MsNow() { return NowMs(); }
 // ---------------------------------------------------------------------------
 // Text
 // ---------------------------------------------------------------------------
-// ASCII lower-casing: std::tolower under the C locale (the app never calls
-// setlocale) maps A-Z to a-z and leaves every other byte alone.
+// ASCII lower-case: A-Z become a-z, every other byte (UTF-8 included) passes through untouched. THE one lowercase
+// mapping in the app — the engine's helpers and the library search (search/TextMatching.hpp re-exports these, so
+// the pre-lowered sermon text and the query terms it is scanned for can never drift apart). A 256-byte table
+// instead of a std::tolower call per byte makes lowering 100 MB ~0.2 s rather than ~5 s; the app never calls
+// setlocale, so the C locale's mapping IS "A-Z becomes a-z, everything else unchanged" — exactly what it holds.
+namespace detail {
+// constexpr, not a function-local static: the per-byte call then costs one load and no thread-safe-init guard
+// (a guarded lookup table made lowering 91 MB take ~1.3 s instead of ~0.2 s).
+inline constexpr std::array<char, 256> kLowerTable = [] {
+    std::array<char, 256> t{};
+    for (int i = 0; i < 256; ++i)
+        t[static_cast<std::size_t>(i)] = static_cast<char>(i);
+    for (int c = 'A'; c <= 'Z'; ++c)
+        t[static_cast<std::size_t>(c)] = static_cast<char>(c - 'A' + 'a');
+    return t;
+}();
+} // namespace detail
+
+inline char LowerByte(unsigned char c) { return detail::kLowerTable[c]; }
+
 inline std::string Lower(std::string_view s) {
-    std::string out(s);
-    for (char& c : out)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::string out(s.size(), '\0');
+    for (std::size_t i = 0; i < s.size(); ++i)
+        out[i] = LowerByte(static_cast<unsigned char>(s[i]));
     return out;
 }
 
@@ -507,6 +526,22 @@ inline std::string TrimBreaks(std::string_view s) {
     while (b < e && space(s[b])) ++b;
     while (e > b && space(s[e - 1])) --e;
     return std::string(s.substr(b, e - b));
+}
+
+// The last component of a path, whatever separator it uses ("a/b\\c.vgr" -> "c.vgr"; a path ending in a separator
+// gives ""). The import engine and the show library each carried this copy. (The media library's own LeafName
+// strips trailing separators first, so a folder "Media/" is "Media" there — a different answer, kept with it.)
+inline std::string LeafName(std::string_view path) {
+    const std::size_t cut = path.find_last_of("/\\");
+    return std::string(cut == std::string_view::npos ? path : path.substr(cut + 1));
+}
+
+// What follows the LAST '.' in the path, lower-cased and without the dot ("" when there is none): "Clip.MP4" ->
+// "mp4". The asset database and the media engine each carried this copy. (The Table's importer reads the name's
+// own extension WITH its dot — a different answer, kept with it.)
+inline std::string ExtensionOf(std::string_view path) {
+    const std::size_t dot = path.find_last_of('.');
+    return dot == std::string_view::npos ? std::string() : Lower(path.substr(dot + 1));
 }
 
 // ---------------------------------------------------------------------------

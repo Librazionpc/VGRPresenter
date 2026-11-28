@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/common/Common.hpp"
+#include "core/common/Crc32.hpp"
 
 #include <cstdint>
 #include <map>
@@ -163,6 +164,6 @@ private:
     std::vector<Pending> entries_;
 };
 
-// CRC-32 (IEEE), used by ZipWriter and AssetDatabase checksums.
-uint32_t Crc32(const uint8_t* data, size_t len, uint32_t seed = 0);
+// CRC-32 (IEEE), used by ZipWriter and AssetDatabase checksums: the shared one (core/common/Crc32.hpp).
+using bps::Crc32;
 } // namespace bps::content

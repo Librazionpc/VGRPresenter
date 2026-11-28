@@ -48,32 +48,7 @@ void WriteLE32(std::vector<uint8_t>& v, uint32_t x) {
     v.push_back(static_cast<uint8_t>((x >> 16) & 0xFF));
     v.push_back(static_cast<uint8_t>((x >> 24) & 0xFF));
 }
-
-// --- CRC-32 (IEEE 802.3), standard table-based implementation ---
-uint32_t g_crcTable[256];
-bool g_crcInit = false;
-std::mutex g_crcMutex;
-
-void InitCrcTable() {
-    if (g_crcInit) return;
-    for (uint32_t n = 0; n < 256; ++n) {
-        uint32_t c = n;
-        for (int k = 0; k < 8; ++k)
-            c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-        g_crcTable[n] = c;
-    }
-    g_crcInit = true;
-}
 } // namespace
-
-uint32_t Crc32(const uint8_t* data, size_t len, uint32_t seed) {
-    std::lock_guard<std::mutex> lock(g_crcMutex);
-    InitCrcTable();
-    uint32_t c = seed ^ 0xFFFFFFFFu;
-    for (size_t i = 0; i < len; ++i)
-        c = g_crcTable[(c ^ data[i]) & 0xFF] ^ (c >> 8);
-    return c ^ 0xFFFFFFFFu;
-}
 
 // ---------------------------------------------------------------------------
 // DiskVfs

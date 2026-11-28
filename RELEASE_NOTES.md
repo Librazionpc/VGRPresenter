@@ -26,9 +26,25 @@
 - **Centre preview.** Hover the preview in Scripture or The Table and press Play: the passage opens big in the middle
   of the window, filling it. Press Close to put the start page back. Each tab remembers whether you left it open, and a
   fresh start still shows the start page until you pick something.
+- **Problem report.** If something goes wrong during a service — the window freezes, the computer runs short of memory —
+  open **Settings · General → Problem report** (or **Help → Report a problem**), write a line about what happened, and
+  press **Export report**. A zip lands on your Desktop with everything needed to find the cause: how the app was doing
+  through the service (memory, speed, freezes, outputs), what went wrong and when — moments the window hitched or
+  froze, presses that did not move the reading text, outputs that fell behind, errors — and its logs. Your shows, songs
+  and stream keys are never included. The app keeps this record quietly all the time, so the report covers the whole
+  service.
 
 ## Improvements
 
+- **The window keeps answering on a busy laptop.** With several outputs live and other programs running, the window
+  used to freeze for one to three seconds at a time. Those long freezes are gone: the app's own window now gets the
+  computer's attention first, outputs that have no screen of their own no longer redraw an invisible picture on every
+  press, and the app checks what is on air far less often when nothing has changed. In our busiest test, the time spent
+  frozen fell by more than half and no freeze reached a second.
+- **Memory stays steady through a long service.** The app kept every text size it had ever drawn, so memory grew by
+  hundreds of megabytes over an hour of reading. Sizes not used for a few seconds are now let go, and memory holds level.
+- **Going live uses less memory.** Previews nobody can see (the windows of NDI outputs, hidden monitor tiles) no longer
+  hold full-size pictures — about 120 MB less with five outputs.
 - **Going on air from Scripture and The Table is quicker.** The slide appears first; the record of what you read
   is kept a moment later, so it never slows the press.
 - **NDI outputs ask much less of the computer.** Several NDI outputs on a modest laptop no longer keep it busy
@@ -86,6 +102,9 @@
 
 ## Fixes
 
+- **A new install always has your shows, Bibles and The Table.** The installer offered "Install for all users", and on a
+  computer that asks for an administrator account that put the shows, Bibles and sermon library into the
+  administrator's folders — so the app opened with an empty library. The installer now always installs for you.
 - **Text set to fit its box now fits on the outputs too.** On NDI and the output screens a long slide could run out of
   the top and bottom of its box while the monitors showed it fitting; the outputs now size it exactly as the
   monitors do.
@@ -130,6 +149,7 @@
 ## Windows downloads
 
 - **VGRPresenter-Setup-0.1.4.exe** (recommended installer).
-- **VGRPresenter-win64.zip** (portable version; unzip it and open the app).
+- **VGRPresenter-win64.zip** (portable version; unzip it and open the app). It starts empty — no shows, Bibles or
+  sermon library come with it; use the installer for those.
 
 Requires Windows 10 or newer.

@@ -1,26 +1,13 @@
 #include "modules/vgr/VgrFormat.hpp"
 
+#include "core/common/Crc32.hpp"   // CRC32 (IEEE) — integrity per section + whole-file hash
+
 #include <cstring>
 #include <format>
 
 namespace bps::vgr {
 
 namespace {
-
-// CRC32 (IEEE) — integrity per section + whole-file hash.
-uint32_t Crc32(const uint8_t* data, size_t len, uint32_t crc = 0) {
-    crc = crc ^ 0xFFFFFFFFu;
-    for (size_t i = 0; i < len; ++i) {
-        crc ^= data[i];
-        for (int b = 0; b < 8; ++b)
-            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
-    }
-    return crc ^ 0xFFFFFFFFu;
-}
-
-uint32_t Crc32(const std::vector<uint8_t>& v) {
-    return Crc32(v.data(), v.size());
-}
 
 std::string ToHex(uint32_t v) {
     return std::format("{:08x}", v);

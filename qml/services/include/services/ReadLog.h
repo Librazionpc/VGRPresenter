@@ -113,14 +113,20 @@ public:
         return out;
     }
 
-    // The read numbers still switched on, ascending.
+    // The read numbers still switched on, ascending: one pass over the runs (merged and ascending already),
+    // skipping the switched-off numbers as it goes — no intermediate run list (includedRuns) to unpack, no sort.
     QVariantList includedNumbers(const QString &unit) const
     {
+        const QSet<int> excluded = off_.value(unit);
         QVariantList numbers;
-        for (const QVariant &v : includedRuns(unit)) {
+        for (const QVariant &v : runs_.value(unit)) {
             const QVariantList run = v.toList();
-            for (int n = run.at(0).toInt(); n <= run.at(1).toInt(); ++n)
-                numbers.append(n);
+            if (run.size() < 2)
+                continue;
+            const int last = run.at(1).toInt();
+            for (int n = qMax(run.at(0).toInt(), 1); n <= last; ++n)
+                if (!excluded.contains(n))
+                    numbers.append(n);
         }
         return numbers;
     }

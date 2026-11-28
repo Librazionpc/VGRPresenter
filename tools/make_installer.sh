@@ -242,13 +242,28 @@ fi
 # ShowService's default library lives in Documents\VGR Presenter\Shows (see
 # its own header comment), a different folder than either of those two.
 # .deleted is the library's own recycle bin — never starter content.
-SHOWS_SRC="$DOCS/VGR Presenter/Shows"
+# VGR_LIBRARY_DIR is the app's own override (ShowService) — when the app here reads its shows from there, ship those.
+SHOWS_SRC="${VGR_LIBRARY_DIR:-$DOCS/VGR Presenter/Shows}"
+SHOWS_SRC="$(cygpath -u "$SHOWS_SRC" 2>/dev/null || echo "$SHOWS_SRC")"
 if [ -d "$SHOWS_SRC" ]; then
     rm -rf "$SEED_DIR/shows"
     mkdir -p "$SEED_DIR/shows"
-    find "$SHOWS_SRC" -mindepth 1 -maxdepth 1 ! -name '.deleted' \
-        -exec cp -r {} "$SEED_DIR/shows/" \;
-    echo "  shows library: $(du -sh "$SEED_DIR/shows" 2>/dev/null | cut -f1)"
+    # cp -r per top-level entry; a OneDrive "online-only" show is downloaded by the read itself. A copy that
+    # fails must not pass silently — the installer would ship a library short of those shows.
+    if ! find "$SHOWS_SRC" -mindepth 1 -maxdepth 1 ! -name '.deleted' -exec cp -r {} "$SEED_DIR/shows/" \; ; then
+        echo "  WARNING: some shows could not be copied from $SHOWS_SRC (see the errors above)"
+    fi
+    SRC_SHOWS="$(find "$SHOWS_SRC" -type f -name '*.vgr' ! -path '*/.deleted/*' | wc -l)"
+    SEED_SHOWS="$(find "$SEED_DIR/shows" -type f -name '*.vgr' | wc -l)"
+    echo "  shows library: $SEED_SHOWS of $SRC_SHOWS show(s), $(du -sh "$SEED_DIR/shows" 2>/dev/null | cut -f1)  (from $SHOWS_SRC)"
+    if [ "$SEED_SHOWS" -ne "$SRC_SHOWS" ]; then
+        echo "  WARNING: $((SRC_SHOWS - SEED_SHOWS)) show(s) did not make it into installer/seed-data/shows"
+    fi
+else
+    # Said out loud: this used to skip without a word, and the installer then shipped whatever an EARLIER build
+    # left in seed-data/shows (or nothing at all).
+    echo "  WARNING: no Shows library at $SHOWS_SRC — the installer ships $(find "$SEED_DIR/shows" -type f -name '*.vgr' 2>/dev/null | wc -l) show(s) left in installer/seed-data/shows by an earlier build"
+    echo "           (set VGR_LIBRARY_DIR to the library folder the app uses, then build again)"
 fi
 
 # Bibles -> seed-data/roaming/enginedata (an existing seed path — kernel.json
@@ -375,5 +390,13 @@ fi
 
 SIZE_MB="$(( $(stat -c%s "$SETUP") / 1024 / 1024 ))"
 echo "installer OK: dist/VGRPresenter-Setup-$VER.exe (${SIZE_MB} MB)"
+# WHAT THE SETUP ACTUALLY CARRIES, read back from the compiler's own log (one "Compressing:" line per packed file):
+# the Shows library is the part a fresh install has most often come up without.
+PACKED_SHOWS="$(grep -ci 'seed-data.shows.*\.vgr$' /tmp/iscc.log || true)"
+SEED_SHOWS_NOW="$(find "$SEED_DIR/shows" -type f -name '*.vgr' 2>/dev/null | wc -l)"
+echo "  shows packed: $PACKED_SHOWS (installer/seed-data/shows holds $SEED_SHOWS_NOW) -> {userdocs}\\VGR Presenter\\Shows, per user"
+if [ "$PACKED_SHOWS" -ne "$SEED_SHOWS_NOW" ]; then
+    echo "  WARNING: the installer carries $PACKED_SHOWS of the $SEED_SHOWS_NOW show(s) in installer/seed-data/shows"
+fi
 echo "  zip (bonus artifact): dist/VGRPresenter-win64.zip"
 echo "INSTALLER: PASS"

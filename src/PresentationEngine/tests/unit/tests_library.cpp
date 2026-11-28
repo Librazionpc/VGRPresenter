@@ -528,10 +528,12 @@ void TestBlockValidator() {
     { pf::Slide replaced; replaced.blocks = { good("x"), good("") };                                       // a block with no id is given one
       CHECK(pf::ShowEditor::UpdateSlide(show, slideId.value(), replaced).ok());
       CHECK(show.slides[0].blocks.size() == 2 && !show.slides[0].blocks[1].id.empty() && show.slides[0].blocks[1].id != "x"); }
-    { pf::SlideTemplate tmpl; tmpl.name = "t"; auto bad = good("a"); bad.kind = ""; tmpl.blocks = { bad };
-      CHECK(!pf::ShowEditor::AddTemplate(show, tmpl).ok()); tmpl.blocks = { good("a") }; CHECK(pf::ShowEditor::AddTemplate(show, tmpl).ok()); }
-    { pf::Overlay overlay; overlay.name = "o"; auto bad = good("a"); bad.x = std::nan(""); overlay.blocks = { bad };
-      CHECK(!pf::ShowEditor::AddOverlay(show, overlay).ok()); overlay.blocks = { good("a") }; CHECK(pf::ShowEditor::AddOverlay(show, overlay).ok()); }
+    // The same two refusals (an empty kind, a NaN position) on the slide path — the one way blocks enter a show
+    // through ShowEditor now that templates and overlays are no longer added there.
+    { pf::Slide s; auto bad = good("a"); bad.kind = ""; s.blocks = { bad };
+      CHECK(!pf::ShowEditor::AddSlide(show, s).ok()); }
+    { pf::Slide s; auto bad = good("a"); bad.x = std::nan(""); s.blocks = { bad };
+      CHECK(!pf::ShowEditor::AddSlide(show, s).ok()); CHECK(show.slides.size() == 1); }
     (void)fs.RemoveAll(root);
 }
 

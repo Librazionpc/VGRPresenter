@@ -363,19 +363,39 @@ void ShowService::noteFileEdit(const QString &path, JobResult &r)
 
 int ShowService::saveShowFile(const QVariantMap &show, const QString &path)
 {
+    return writeShowMapJob(show, path, /*intoOpenShow=*/true);
+}
+
+int ShowService::writeShowMapJob(const QVariantMap &show, const QString &path, bool intoOpenShow)
+{
     const bool booted = EngineBridge::instance().booted();
     const JobContext ctx = jobContext();
-    return runDocumentJobOffThread(QStringLiteral("save"), JobDurability::Durable,
-                                   [this, booted, ctx, show, path]() {
+    return runDocumentJobOffThread(intoOpenShow ? QStringLiteral("save") : QStringLiteral("writeShow"),
+                                   JobDurability::Durable, [booted, ctx, show, path, intoOpenShow]() {
         const std::string target = vgrPath(path);
         JobResult r;
-        r.title = QStringLiteral("Save show");
+        r.title = intoOpenShow ? QStringLiteral("Save show") : QStringLiteral("Couldn't build the show");
+        if (!intoOpenShow) {
+            if (!booted) {
+                r.error = QStringLiteral("The engine isn't running yet.");
+                return r;
+            }
+            // A DOCUMENT OF ITS OWN: the one open on the Edit canvas is never touched, so a show built
+            // from the reading rail cannot cost the operator a show they have not saved yet.
+            bp::Presentation incoming = ShowConverter::fromVariant(show);
+            bp::PresentationDocument own;
+            own.New(incoming.name);
+            own.Replace(std::move(incoming));
+            // A failure leaves r.title alone: "Couldn't build the show" already says it.
+            saveShowDocumentAt(own, target, ctx, QStringLiteral("Built '%1' at %2"), r);
+            return r;
+        }
         auto doc = showDocument();
         if (!doc || !booted) {
             r.error = QStringLiteral("The engine isn't running, so the show can't be saved.");
             return r;
         }
-        // Keep the document's identity and creation time across saves: only the
+        // Keep the open document's identity and creation time across saves: only the
         // content comes from the UI.
         bp::Presentation incoming = ShowConverter::fromVariant(show);
         const bp::Presentation current = doc->Snapshot();
@@ -383,7 +403,6 @@ int ShowService::saveShowFile(const QVariantMap &show, const QString &path)
         if (incoming.name.empty()) incoming.name = current.name;
         incoming.createdAt = current.createdAt;
         doc->Replace(std::move(incoming));
-
         r.documentChanged = true;   // announced either way, as it always was
         // Only rescans when the file landed inside the library — a scan reads every show
         // in it, which is wasted work for a save somewhere else (see saveShowDocumentAt).
@@ -829,21 +848,6 @@ std::optional<size_t> optIndex(int index)
 }
 } // namespace
 
-// ---- Categories ----
-QString ShowService::addCategory(const QVariantMap &category)
-{
-    return applyEditForId(QStringLiteral("Couldn't add the category"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::AddCategory(s, ShowConverter::categoryFromVariant(category));
-    });
-}
-
-bool ShowService::removeCategory(const QString &id)
-{
-    return applyEdit(QStringLiteral("Couldn't remove the category"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::RemoveCategory(s, id.toStdString());
-    });
-}
-
 // ---- Slides ----
 QString ShowService::addSlide(const QVariantMap &slide, int index)
 {
@@ -867,6 +871,24 @@ bool ShowService::updateSlide(const QString &id, const QVariantMap &patch)
             if (str("tag").empty()) { if (!merged.tags.empty()) merged.tags.erase(merged.tags.begin()); }
             else if (merged.tags.empty()) merged.tags.push_back(str("tag"));
             else merged.tags.front() = str("tag");
+            // CHANGE GROUP (a tag with no title of its own — the Edit slide menu): the slide takes its group's numbered
+            // title, as the engine's own group operation numbers them: "Verse" when it is the only verse, "Verse 2" for
+            // the second one in the show, by place. "None" clears it. Any group name works, not only the built-in ones.
+            if (!has("title")) {
+                const std::string group = merged.tags.empty() ? std::string() : merged.tags.front();
+                if (group.empty()) {
+                    merged.title.clear();
+                } else {
+                    size_t total = 0, place = 0;
+                    for (const bp::Slide &sl : s.slides) {
+                        const bool inGroup = sl.id == merged.id ? true : (!sl.tags.empty() && sl.tags.front() == group);
+                        if (!inGroup) continue;
+                        ++total;
+                        if (sl.id == merged.id) place = total;
+                    }
+                    merged.title = total <= 1 ? group : group + " " + std::to_string(place);
+                }
+            }
         }
         if (has("background")) merged.background = str("background");
         if (has("filters"))
@@ -1182,27 +1204,7 @@ QString ShowService::duplicateShow(const QString &path, const QString &newName)
 
 int ShowService::writeShowFile(const QVariantMap &show, const QString &path)
 {
-    const bool booted = EngineBridge::instance().booted();
-    const JobContext ctx = jobContext();
-    return runDocumentJobOffThread(QStringLiteral("writeShow"), JobDurability::Durable,
-                                   [booted, ctx, show, path]() {
-        const std::string target = vgrPath(path);
-        JobResult r;
-        r.title = QStringLiteral("Couldn't build the show");
-        if (!booted) {
-            r.error = QStringLiteral("The engine isn't running yet.");
-            return r;
-        }
-        // A DOCUMENT OF ITS OWN: the one open on the Edit canvas is never touched, so a show built
-        // from the reading rail cannot cost the operator a show they have not saved yet.
-        bp::Presentation incoming = ShowConverter::fromVariant(show);
-        bp::PresentationDocument doc;
-        doc.New(incoming.name);
-        doc.Replace(std::move(incoming));
-        // A failure leaves r.title alone: "Couldn't build the show" already says it.
-        saveShowDocumentAt(doc, target, ctx, QStringLiteral("Built '%1' at %2"), r);
-        return r;
-    });
+    return writeShowMapJob(show, path, /*intoOpenShow=*/false);
 }
 
 int ShowService::rewriteShowFromText(const QString &path, const QString &text)
