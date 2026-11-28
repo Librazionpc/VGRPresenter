@@ -647,7 +647,23 @@ Rectangle {
         // the submenu answers "what is it now" without opening the field.
         const withSeconds = (label, seconds) => seconds > 0
             ? label + qsTr(" — %1s").arg(seconds) : label
-        return [
+        // MAX LINES / MAX WORDS of a text item (a variable's too): over the limit, the slide plays as several — this
+        // item shows its next lines / words on each, every other item stays where it is (SlideSplit.splitByItems).
+        const isText = !!item && String(item.kind ?? "") === "text"
+        const maxLines = Number(meta.maxLines ?? 0)
+        const maxWords = Number(meta.maxWords ?? 0)
+        const limitRows = (prefix, values, now) => values.map((n) => ({
+            id: prefix + ":" + n, label: n === 0 ? qsTr("Off") : String(n), checked: now === n }))
+        const splitMenus = isText ? [
+            { label: maxLines > 0 ? qsTr("Max lines — %1").arg(maxLines) : qsTr("Max lines"),
+              icon: "textLines", color: "#7dd3fc",
+              children: limitRows("maxLines", [0, 1, 2, 3, 4, 5, 6, 8, 10, 12], maxLines) },
+            { label: maxWords > 0 ? qsTr("Max words — %1").arg(maxWords) : qsTr("Max words"),
+              icon: "textLines", color: "#7dd3fc",
+              children: limitRows("maxWords", [0, 5, 10, 15, 20, 25, 30, 40, 50, 60], maxWords) },
+            { divider: true }
+        ] : []
+        return splitMenus.concat([
             {
                 label: qsTr("Item actions"), icon: "actions", color: "#d497ff",
                 disabled: !hasItem,
@@ -683,7 +699,21 @@ Rectangle {
               shortcut: "Ctrl+V", disabled: root.clipboardItems.length === 0 },
             { id: "selectAll", label: qsTr("Select all"), icon: "selectAll",
               shortcut: "Ctrl+A", disabled: items.length === 0 }
-        ]
+        ])
+    }
+    // The item's Max lines / Max words (0 = off): kept in its meta, undoable like every item edit.
+    function setItemLimit(key, field, value) {
+        const item = root.canvasObjectByKey(key)
+        if (!item)
+            return
+        canvasHistory.push(field === "maxLines" ? qsTr("Max lines") : qsTr("Max words"))
+        const meta = item.meta ? Object.assign({}, item.meta) : ({})
+        if (Number(value) > 0)
+            meta[field] = Number(value)
+        else
+            delete meta[field]
+        item.meta = meta
+        showSession.scheduleFlush()
     }
 
     // `at` is the press point in CANVAS coordinates (mCanvas's own space).
@@ -718,6 +748,11 @@ Rectangle {
         case "delete": root.deleteSelectedCanvasObjects(); break
         case "paste": root.pasteClipboardItems(); break
         case "selectAll": root.selectAllCanvasObjects(); break
+        default: {
+            const limit = /^(maxLines|maxWords):(\d+)$/.exec(String(id))
+            if (limit)
+                root.setItemLimit(key, limit[1], Number(limit[2]))
+        }
         }
     }
 

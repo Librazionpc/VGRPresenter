@@ -27,6 +27,8 @@ Item {
     signal expandToggled()
     signal partToggled(int number)
     signal openRequested()
+    // A click on a paragraph's line opens the sermon AT that paragraph (only its switch switches it).
+    signal partOpenRequested(int number)
     signal contextRequested(real x, real y)
 
     readonly property int headHeight: 46
@@ -217,13 +219,16 @@ Item {
                     font.family: Theme.fontFamily
                     font.pixelSize: 11
                 }
+                // THE LINE OPENS, THE SWITCH SWITCHES. A click anywhere on the paragraph's line used to flip its switch,
+                // so reaching for the paragraph to read it took it out of the push instead (both tabs). Like the
+                // sermon's own line above, it now opens the sermon — at this paragraph.
                 PositionHoverArea {
                     id: partHover
                     anchors.fill: parent
                     anchors.leftMargin: 42
                     checkAncestors: false
                     showCursor: true
-                    onClicked: root.partToggled(Number(part.modelData.number))
+                    onClicked: root.partOpenRequested(Number(part.modelData.number))
                 }
             }
         }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -64,6 +65,8 @@ inline bool set(QVariantList &parts, const QString &unitKey, const QString &book
         part.insert(QStringLiteral("words"), words);
         // Enough of the piece to find it again by its words, not the whole paragraph.
         part.insert(QStringLiteral("text"), text.simplified().left(200));
+        // When it was starred: the Favourite list files it by this day (a star made before has none).
+        part.insert(QStringLiteral("starredAt"), static_cast<double>(QDateTime::currentMSecsSinceEpoch()));
         parts.prepend(part);
         return true;
     }

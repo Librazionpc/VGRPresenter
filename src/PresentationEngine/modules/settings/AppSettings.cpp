@@ -241,6 +241,7 @@ std::vector<SettingDef> BuildDefinitions() {
     d.push_back(Text("session.lastShowPath", "session", "Last show"));
     d.push_back(Text("session.lastView", "session", "Last screen"));
     d.push_back(Text("session.lastSettingsSection", "session", "Last settings page"));
+    d.push_back(Text("session.lastFunctionsSection", "session", "Last Functions section"));
     d.push_back(Text("session.lastDesign", "session", "Last design edited"));
     // The Functions pane's variables — [{ id, name, text, enabled }] as one JSON array, so a service sheet survives
     // a restart. App-managed state like the picks below, not a preference (nothing shows it as a setting).

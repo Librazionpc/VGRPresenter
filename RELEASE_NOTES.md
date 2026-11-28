@@ -11,12 +11,18 @@
 - **Variables.** Send your History to a variable in one click, or switch on **Auto** and it fills itself as you go
   through the service, adding only what is new or changed. The variable you chose is remembered, even after you
   rename it. Put a variable on a slide and it always shows its latest words.
-- **Turn your History into a slide show.** **Make show** builds a show from what you read, one slide per passage. It
-  is kept in a fixed **Converted history** category under Unlabeled, and pressing it again updates that same show
-  instead of making a new copy — your own edits stay.
+- **Turn your History into a slide show.** **Make show** builds a show from what you read, one slide for each
+  paragraph or verse. Every slide keeps the look of the tab it came from — The Table's or Scripture's template —
+  on the Show page, the monitors and the outputs alike. The show is named after what is in it (for example
+  "Genesis 1 — Fri 27 Nov 2026"), kept in a fixed **Converted history** category under Unlabeled, and pressing
+  Make show again updates that same show instead of making a new copy — your own edits stay.
 - **Dynamic shows.** Under Functions, design a show freely on the Edit canvas and it goes on air exactly as you placed
   it, with live variables and clocks. Each one shows a live picture of its first slide, so you can see what it holds
   at a glance.
+- **Max lines and Max words on any text.** Right-click a text or a variable on the Edit canvas and give it a limit.
+  When its words go over, the slide plays as several slides: that text shows its next lines on each, and everything
+  else on the slide stays exactly where it is. A list variable that grows during the service simply spreads over more
+  slides.
 - **Centre preview.** Hover the preview in Scripture or The Table and press Play: the passage opens big in the middle
   of the window, filling it. Press Close to put the start page back. Each tab remembers whether you left it open, and a
   fresh start still shows the start page until you pick something.
@@ -39,6 +45,17 @@
 - **Switching an output off really turns it off.** It leaves the monitor wall on the main screen and stops working
   until you switch it back on, when it returns showing what is on air. It no longer just sits there dimmed.
 - **The on/off button on each output in Routing lights up when you point at it,** so it is clear you can click it.
+- **Long song slides can be split by Max words per slide.** Turn on **Divide long lines** in the Shows slide options:
+  a slide over the limit plays as numbered parts ("Chorus 1/2"), split between its lines and spread evenly, so a last
+  line is never left alone. Your show is not changed — change the number and it re-splits at once.
+- **Shows always play as slides.** Scroll is for Scripture and The Table; on the Shows tab the wall stays in Slide mode,
+  and the Scroll choice you made on another tab is kept for that tab.
+- **Favourite and Frequently used are full lists, with a day filter,** like History: just their content, and a day
+  picker to narrow them. A favourite is filed under the day you starred it. A click opens the sermon or chapter.
+- **Clicking a paragraph in History opens it** in the sermon or chapter; only its switch turns it on or off.
+- **Every autosave says so** with a short notice naming the show.
+- **Overlays and Media are worked one at a time.** Selecting several there is switched off, and a short notice says so
+  instead of leaving a selection nothing can act on.
 - **Only one copy of the app runs.** Opening it again just brings the open one to the front.
 - **The start-up screen no longer stays in front of everything.** Click another app and VGRPresenter keeps loading in
   the background, and it opens on the desktop you started it from.
@@ -60,6 +77,13 @@
 
 ## Fixes
 
+- **Text set to fit its box now fits on the outputs too.** On NDI and the output screens a long slide could run out of
+  the top and bottom of its box while the monitors showed it fitting; the outputs now size it exactly as the
+  monitors do.
+- **History shows what was read straight away** in Scripture and The Table — the verses or paragraphs line no longer
+  waits until you leave History and come back.
+- **The on/off button on an output in Routing works with one click,** and two quick clicks on it no longer open the
+  output's settings.
 - **The HDMI screen never shows an old picture after Go Live.** Pressing Go Live clears what the screen was holding
   and shows the new picture, and a screen you closed without going off air comes back.
 - **Dragging a box to select cards works in Settings · Routing.** Clicking a wire still shows what it connects.

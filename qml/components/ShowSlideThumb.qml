@@ -1,5 +1,6 @@
 import QtQuick
 import VGRPresenterUI
+import "SlideSplit.js" as SlideSplit
 
 // ONE SHOW SLIDE, SMALL — the shared way a page pictures a show by one of its slides (the Dynamic shows
 // grid; any list that shows a show by its first slide). Give it a `path` (and a `slideIndex`, 0 = the
@@ -34,12 +35,14 @@ Rectangle {
         return revision >= 0 && root.slide === undefined && root.path !== ""
                ? ShowService.peekShow(root.path) : null
     }
-    // The slide as stored.
+    // The slide as the Show page plays it: an item's own Max lines / Max words split it first (SlideSplit), so
+    // the picture is the part that goes on air first — the same answer the Show page gives.
     readonly property var source: {
         if (root.slide !== undefined)
             return root.slide
         const show = root.peeked && root.peeked.ok ? root.peeked.show : null
-        const slides = show ? (show.slides ?? []) : []
+        const slides = show ? SlideSplit.splitByItems(show.slides ?? [], (text) => MetadataFields.resolveVariables(text),
+                                                      (text, style) => TextFormatService.applyList(text, style)) : []
         return slides.length > root.slideIndex ? slides[root.slideIndex] : null
     }
     // The slide as it is drawn.

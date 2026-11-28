@@ -1166,6 +1166,28 @@ int main(int argc, char *argv[])
         QStringLiteral("SelfTestThumbs"),
         QVariant(qEnvironmentVariableIsSet("VGR_THUMB_TEST")
                  && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // The Functions section probe: set:<key> saves the section, check logs the one reopened.
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestFuncSection"),
+        qEnvironmentVariableIsSet("VGR_FUNCSECTION_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")
+            ? qEnvironmentVariable("VGR_FUNCSECTION_TEST") : QString());
+    // The Dynamic shows list probe: the list photographed, a row single-clicked, the Show page's split checked.
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestDynList"),
+        QVariant(qEnvironmentVariableIsSet("VGR_DYNLIST_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // The item limit probe: Max lines on a show's variable item, played on the Show page (and the show restored).
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestItemLimit"),
+        qEnvironmentVariableIsSet("VGR_ITEMLIMIT_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")
+            ? qEnvironmentVariable("VGR_ITEMLIMIT_SHOW", QStringLiteral("Untitled dynamic show (2)")) : QString());
+    // The list sections probe: Favourite / Frequently used with their day picker, and History's read line refresh.
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestListSection"),
+        QVariant(qEnvironmentVariableIsSet("VGR_LISTSECTION_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // The History row click probe: a click on a History row's title must open its sermon, not flip its switch.
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestHistClick"),
+        QVariant(qEnvironmentVariableIsSet("VGR_HISTCLICK_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")));
     // The Make show probe: presses Make show in that tab's History (VGR_MAKESHOW_TEST=scripture|table) and logs
     // the Converted history shows.
     engine.rootContext()->setContextProperty(

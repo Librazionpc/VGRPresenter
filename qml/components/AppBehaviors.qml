@@ -331,11 +331,36 @@ Item {
                 if (!ok)
                     EventBus.notify(qsTr("The new show could not be saved yet — it will be tried again."),
                                     "warning", qsTr("Autosave"), "autosave.newShow")
+                else
+                    root.notifyAutosaved()
             })
             return
         }
         root.session.flushAll()
-        ShowService.saveCurrentShow("", true)
+        const token = ShowService.saveCurrentShow("", true)
+        if (token > 0)
+            root.autosaveTokens = Object.assign({}, root.autosaveTokens, { [token]: true })
+    }
+    // EVERY AUTOSAVE SAYS SO — a short notice naming the show, once the file is written. One notice key, so a run of
+    // autosaves replaces the notice instead of stacking them; a failed one says so as a warning.
+    property var autosaveTokens: ({})
+    function notifyAutosaved() {
+        const name = ShowService.showName !== "" ? ShowService.showName : qsTr("The show")
+        EventBus.notify(qsTr("“%1” autosaved.").arg(name), "success", qsTr("Autosave"), "autosave.done")
+    }
+    Connections {
+        target: ShowService
+        function onDocumentJobFinished(token, kind, ok, error) {
+            if (root.autosaveTokens[token] !== true)
+                return
+            const rest = Object.assign({}, root.autosaveTokens)
+            delete rest[token]
+            root.autosaveTokens = rest
+            if (ok)
+                root.notifyAutosaved()
+            else
+                EventBus.notify(qsTr("Autosave failed: %1").arg(String(error)), "warning", qsTr("Autosave"), "autosave.done")
+        }
     }
     Timer {
         interval: Math.max(10, Number(root.values["startup.autosaveSeconds"] ?? 60)) * 1000

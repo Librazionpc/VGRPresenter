@@ -24,7 +24,24 @@ Item {
         { key: "scenes",       label: qsTr("Dynamic shows"), icon: "image" },
         { key: "interactions", label: qsTr("Interactions"), icon: "clickAction" }
     ]
+    // THE SECTION YOU WERE ON, kept across restarts ("session.lastFunctionsSection"): the Functions tab reopens where
+    // it was left, Variables the first time.
     property string section: "variables"
+    property bool sectionRestored: false
+    function restoreSection() {
+        if (root.sectionRestored || !SettingsService.ready)
+            return
+        root.sectionRestored = true
+        const saved = String(SettingsService.values["session.lastFunctionsSection"] ?? "")
+        if (saved !== "" && root.sections.some((s) => s.key === saved))
+            root.section = saved
+    }
+    Component.onCompleted: root.restoreSection()
+    Connections {
+        target: SettingsService
+        enabled: !root.sectionRestored
+        function onChanged() { root.restoreSection() }
+    }
 
     function sectionLabel(key) {
         for (const s of root.sections)
@@ -73,7 +90,11 @@ Item {
                         icon: modelData.icon
                         label: modelData.label
                         selected: root.section === modelData.key
-                        onClicked: root.section = modelData.key
+                        onClicked: {
+                            root.section = modelData.key
+                            // (the operator's own pick is what is remembered — not a section set from code)
+                            SettingsService.setValue("session.lastFunctionsSection", String(modelData.key))
+                        }
                     }
                 }
             }
@@ -85,7 +106,7 @@ Item {
             width: parent.width - rail.width
             height: parent.height
 
-            // ---- Dynamic shows: the grid of shows drawn on the Edit canvas ----------------
+            // ---- Dynamic shows: the list of shows drawn on the Edit canvas ----------------
             DynamicShowsPage {
                 id: dynamicShows
                 visible: root.section === "scenes"

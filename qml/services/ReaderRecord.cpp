@@ -4,6 +4,7 @@
 #include "services/EngineBridge.h"
 #include "services/EngineWorker.h"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -24,6 +25,7 @@ std::string recordPath(const QString &fileName)
 
 const QString kFavouritesKey = QStringLiteral("favourites");
 const QString kUsageKey = QStringLiteral("usage");
+const QString kFavouriteAtKey = QStringLiteral("favouriteAt");   // key -> when it was starred (epoch ms)
 
 } // namespace
 
@@ -77,6 +79,11 @@ void ReaderRecord::adopt(const QByteArray &body)
             if (!key.isEmpty() && !favourites_.contains(key))
                 favourites_.append(key);
         }
+        // When each was starred (a star made before this was kept has none: it is listed under "All dates" only).
+        const QJsonObject starred = obj.value(kFavouriteAtKey).toObject();
+        for (auto it = starred.constBegin(); it != starred.constEnd(); ++it)
+            if (!favouriteAt_.contains(it.key()))
+                favouriteAt_.insert(it.key(), static_cast<qint64>(it.value().toDouble()));
         const QJsonObject use = obj.value(kUsageKey).toObject();
         for (auto it = use.constBegin(); it != use.constEnd(); ++it) {
             if (uses_.contains(it.key()))
@@ -89,7 +96,8 @@ void ReaderRecord::adopt(const QByteArray &body)
         // Everything else in the file is the owner's own (its `extra`), unless this run
         // already wrote that key — its in-memory state is newer.
         for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
-            if (it.key() == kFavouritesKey || it.key() == kUsageKey || extra_.contains(it.key()))
+            if (it.key() == kFavouritesKey || it.key() == kUsageKey || it.key() == kFavouriteAtKey
+                    || extra_.contains(it.key()))
                 continue;
             extra_.insert(it.key(), it.value());
         }
@@ -136,6 +144,11 @@ void ReaderRecord::save() const
         doc.insert(it.key(), it.value());
     doc.insert(kFavouritesKey, fav);
     doc.insert(kUsageKey, use);
+    QJsonObject starred;
+    for (auto it = favouriteAt_.constBegin(); it != favouriteAt_.constEnd(); ++it)
+        if (favourites_.contains(it.key()))
+            starred.insert(it.key(), static_cast<double>(it.value()));
+    doc.insert(kFavouriteAtKey, starred);
     const QByteArray body = QJsonDocument(doc).toJson(QJsonDocument::Compact);
     const std::string payload(body.constData(), static_cast<size_t>(body.size()));
     const QString file = fileName_;
@@ -156,12 +169,15 @@ bool ReaderRecord::setFavourite(const QString &key, bool on)
         return false;
     load();
     const int at = favourites_.indexOf(key);
-    if (on && at < 0)
+    if (on && at < 0) {
         favourites_.prepend(key);
-    else if (!on && at >= 0)
+        favouriteAt_.insert(key, QDateTime::currentMSecsSinceEpoch());   // the Favourite list files it by this day
+    } else if (!on && at >= 0) {
         favourites_.removeAt(at);
-    else
+        favouriteAt_.remove(key);
+    } else {
         return true;   // already this way: nothing to write
+    }
     invalidateLists();
     save();
     if (changed_)
@@ -280,12 +296,19 @@ void ReaderRecord::ensureLists() const
         row.insert(QStringLiteral("usedAt"), r.last);
         recent_.append(row);
     }
-    for (const Ranked &r : frequent)
-        frequent_.append(rows_.at(r.at));
+    // ...and so do Frequently used (by when last used) and Favourite (by when starred; 0 = before that was kept).
+    for (const Ranked &r : frequent) {
+        QVariantMap row = rows_.at(r.at).toMap();
+        row.insert(QStringLiteral("usedAt"), r.last);
+        frequent_.append(row);
+    }
     for (const QString &key : favourites_) {
         const auto it = byKey_.constFind(key);
-        if (it != byKey_.constEnd())
-            favourite_.append(it.value());
+        if (it != byKey_.constEnd()) {
+            QVariantMap row = it.value();
+            row.insert(QStringLiteral("starredAt"), favouriteAt_.value(key, 0));
+            favourite_.append(row);
+        }
     }
     listsValid_ = true;
 }

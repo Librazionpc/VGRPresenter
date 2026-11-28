@@ -123,6 +123,7 @@ private:
     mutable QStringList favourites_;
     mutable QHash<QString, int> uses_;
     mutable QHash<QString, qint64> lastUsed_;
+    mutable QHash<QString, qint64> favouriteAt_;   // when each favourite was starred (the Favourite list's day filter)
     mutable QHash<QString, QJsonValue> extra_;
 
     mutable QString rowsSource_;

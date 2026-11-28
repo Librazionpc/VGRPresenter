@@ -168,7 +168,58 @@ Item {
     // History is a list in its own right: it takes the room the paragraph column would have, and a
     // sermon is READ in Sermons (that is what the section is for) — a click on a History row opens the
     // sermon there, so the paragraphs never sit squeezed beside a two-line list.
-    readonly property bool fullWidthSection: root.dayFiltering
+    readonly property bool fullWidthSection: root.dayFiltering || root.listSection
+    // ---- FAVOURITE AND FREQUENTLY USED: a list of their own, filtered by day ----------------------------------
+    // Like History, they take the room of the browsing pair — just their content, with a day picker; a click opens
+    // the sermon (or the starred paragraph) where sermons are read. Each keeps ITS OWN day (History's window, Push
+    // and Auto are not touched by them). Favourite files a row by the day it was STARRED (a star made before that
+    // was kept has none, and is listed under "All dates" only); Frequently used by the day it was last used.
+    readonly property bool listSection: root.hasSidebarRows
+        && (root.activeSection === "favourite" || root.activeSection === "frequent")
+    property var listDays: ({})            // section -> "all" or a day's local midnight (as a string)
+    function listDateOf(row) {
+        return Number(root.activeSection === "favourite" ? row.starredAt : row.usedAt) || 0
+    }
+    // The days the open list's rows fall on, newest first: [{ start, name, count }].
+    readonly property var listDayOptions: {
+        if (!root.listSection)
+            return []
+        const counts = {}
+        for (const r of root.allSectionRows) {
+            const at = root.listDateOf(r)
+            if (at > 0) {
+                const start = root.dayStartOf(at)
+                counts[start] = (counts[start] ?? 0) + 1
+            }
+        }
+        return Object.keys(counts).map(Number).sort((a, b) => b - a)
+            .map((start) => ({ start: start, name: root.dayName(start), count: counts[start] }))
+    }
+    // The chosen day, or "all" when it holds nothing any more.
+    readonly property string listDay: {
+        const day = String(root.listDays[root.activeSection] ?? "all")
+        return day !== "all" && root.listDayOptions.some((d) => String(d.start) === day) ? day : "all"
+    }
+    function setListDay(day) {
+        const next = Object.assign({}, root.listDays)
+        next[root.activeSection] = String(day)
+        root.listDays = next
+    }
+    readonly property var listRows: root.listDay === "all" ? root.allSectionRows
+        : root.allSectionRows.filter((r) => root.listDateOf(r) > 0
+                                     && String(root.dayStartOf(root.listDateOf(r))) === root.listDay)
+    // A row of Favourite / Frequently used: opened where sermons are read (a starred paragraph, at that paragraph).
+    function openListRow(row) {
+        if (!row)
+            return
+        const browse = root.browseSections.length > 0 ? String(root.browseSections[0]) : ""
+        if (browse !== "")
+            root.section = browse
+        if (row.number !== undefined)
+            root.openFavouritePart(row)
+        else
+            root.openSermonRow(row)
+    }
     // ---- WHAT A PUSH SENDS: which sermons, and which paragraphs of each ------------------------------
     // Every sermon of the list is switched ON until the reader switches it off; a sermon's paragraphs
     // start as the ones read (what the tab recorded) and the reader ticks the rest by hand. These
@@ -208,6 +259,10 @@ Item {
     }
     // The paragraphs the tab recorded as read (and still includes) for a sermon: [numbers].
     function readNumbersOf(row) {
+        // (re-read when paragraphs / verses are recorded as read — without this, History's "Verses: …" line kept
+        // what it showed until the list was rebuilt by leaving and coming back)
+        void root.readRevision
+        void root.userRevision
         const ad = root.adapter
         if (!(ad && ad.readIncludedNumbers))
             return []
@@ -216,6 +271,7 @@ Item {
     // The paragraphs that would be pushed for a sermon: the reader's own picks, else the ones read.
     function pickedNumbersOf(row) {
         void root.pickRevision
+        void root.readRevision
         const own = root.partPicks[String(row.key)]
         const numbers = own !== undefined ? Object.keys(own).map((k) => Number(k)) : root.readNumbersOf(row)
         return numbers.sort((a, b) => a - b)
@@ -700,6 +756,20 @@ Item {
             root.section = browse
         root.openSermonRow(row)
     }
+    // A paragraph's line in History: the sermon opens where sermons are read, AT that paragraph (picked).
+    function openHistoryPart(row, number) {
+        if (!row)
+            return
+        EngineBridge.log("info", "History", "open " + String(row.citation ?? row.key) + " at " + Number(number))
+        const browse = root.browseSections.length > 0 ? String(root.browseSections[0]) : ""
+        if (browse !== "")
+            root.section = browse
+        root.column = 2
+        root.goTo({ bookId: String(row.bookId), chapter: Number(row.chapter),
+                    verseStart: Number(number), verseEnd: Number(number) })
+        root.noteSermonUsed(row.bookId, row.chapter)
+        Qt.callLater(root.revealSectionSermon)
+    }
     // (The window arithmetic lives in HistoryWindow.js, tested on its own by tools/tests/history_window_test.mjs.)
     function dayStartOf(ms) { return HistoryWindow.dayStartOf(ms) }
     function dayEndOf(startMs) { return HistoryWindow.dayEndOf(startMs) }
@@ -801,7 +871,8 @@ Item {
     function dayRange() {
         return HistoryWindow.range(root.effectiveDay, root.historyFromMin, root.historyToMin, Date.now())
     }
-    readonly property var sectionRows: root.dayFiltering ? root.windowRows() : root.allSectionRows
+    readonly property var sectionRows: root.dayFiltering ? root.windowRows()
+                                     : root.listSection ? root.listRows : root.allSectionRows
     // A row's "when": the time for today's rows, the day for older ones.
     function usedAtText(ms) {
         const t = Number(ms)
@@ -4373,6 +4444,34 @@ Item {
         // One line of same-height, same-style controls; only Push wears the accent. A narrow pane
         // wraps the right half onto a second line instead of letting the two halves collide.
         // (The quick "Started now / Last 2 h / All day" buttons live in the app's top bar.)
+        // ---- Favourite / Frequently used: just the day (History's header has Push, Auto, Make show besides) ----
+        Item {
+            id: listBar
+            visible: root.listSection
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.rightMargin: 1
+            height: visible ? 44 : 0
+            SelectField {
+                anchors.left: parent.left
+                anchors.leftMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                width: 180
+                showLabel: false
+                boxHeight: 30
+                menuMaxHeight: 320
+                value: root.listDay === "all" ? qsTr("All dates") : root.dayName(Number(root.listDay))
+                options: {
+                    const out = [{ label: qsTr("All dates  ·  %1").arg(root.allSectionRows.length), value: "all" }]
+                    for (const d of root.listDayOptions)
+                        out.push({ label: qsTr("%1  ·  %2").arg(d.name).arg(d.count), value: String(d.start) })
+                    return out
+                }
+                onValuePicked: (picked) => root.setListDay(picked)
+            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.borderSubtle }
+        }
         Item {
             id: historyBar
             visible: root.dayFiltering
@@ -4629,7 +4728,7 @@ Item {
         Flickable {
             id: sectionFlick
             objectName: "selfTestSectionList-" + root.paneTag
-            anchors.top: historyBar.visible ? historyBar.bottom : parent.top
+            anchors.top: historyBar.visible ? historyBar.bottom : listBar.visible ? listBar.bottom : parent.top
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -4644,11 +4743,13 @@ Item {
 
                 // History (full width): a choice per sermon, with its paragraphs underneath.
                 Repeater {
-                    model: root.fullWidthSection ? root.sectionRows : []
+                    model: root.dayFiltering ? root.sectionRows : []   // (History's own rows: switches, paragraphs)
 
                     delegate: HistoryRow {
                         id: historyRow
                         required property var modelData
+                        required property int index
+                        objectName: "historyRow_" + root.paneTag + "_" + index   // (the VGR_HISTCLICK_TEST probe clicks it)
                         row: modelData
                         verses: !!root.adapter && String(root.adapter.contentType ?? "") === "scripture"
                         width: sectionList.width
@@ -4664,6 +4765,7 @@ Item {
                         onExpandToggled: root.historyExpandedKey = historyRow.expanded ? "" : String(modelData.key)
                         onPartToggled: (number) => root.togglePart(modelData, number)
                         onOpenRequested: root.openHistoryRow(modelData)
+                        onPartOpenRequested: (number) => root.openHistoryPart(modelData, number)
                         onContextRequested: (x, y) => {
                             root.pushRow = modelData
                             pushMenu.model = root.pushMenuModel("one")
@@ -4673,7 +4775,8 @@ Item {
                 }
 
                 Repeater {
-                    model: root.fullWidthSection ? [] : root.sectionRows
+                    // (every other section — Favourite and Frequently used full width, filtered by their day)
+                    model: root.dayFiltering ? [] : root.sectionRows
 
                     delegate: Item {
                         id: sermonRow
@@ -4865,7 +4968,9 @@ Item {
                             id: sermonHover
                             anchors.fill: parent
                             checkAncestors: false
-                            onClicked: sermonRow.isPart ? root.openFavouritePart(sermonRow.modelData)
+                            // (a full-width list has no paragraph column beside it: its rows open where sermons are read)
+                            onClicked: root.listSection ? root.openListRow(sermonRow.modelData)
+                                     : sermonRow.isPart ? root.openFavouritePart(sermonRow.modelData)
                                                         : (root.activeSection === "history"
                                                            ? root.openHistoryRow(sermonRow.modelData)
                                                            : root.openSermonRow(sermonRow.modelData))

@@ -7237,6 +7237,282 @@ ApplicationWindow {
         }
         return found
     }
+    // ---- FUNCTIONS SECTION PROBE (VGR_SELFTEST=1 VGR_FUNCSECTION_TEST=set:<key> | check) ---------------------
+    // set:<key> saves that section as a rail click does and quits; check logs the section the Functions tab opened on
+    // (and what was saved) — run set, then check, across a real restart.
+    Timer {
+        running: typeof SelfTestFuncSection !== "undefined" && SelfTestFuncSection !== ""
+        interval: 4000
+        onTriggered: {
+            const pane = SelfTest.findItem("selfTestFunctionsPane")
+            const arg = String(SelfTestFuncSection)
+            if (arg.indexOf("set:") === 0)
+                SettingsService.setValue("session.lastFunctionsSection", arg.slice(4))
+            console.log("[SELFTEST-FUNCSECTION] " + arg + " opened=" + (pane ? pane.section : "?")
+                        + " saved=" + SettingsService.values["session.lastFunctionsSection"])
+            Qt.callLater(SelfTest.quit)
+        }
+    }
+
+    // ---- DYNAMIC SHOWS LIST PROBE (VGR_SELFTEST=1 VGR_DYNLIST_TEST=1) ----------------------------------------
+    // Max lines 3 on "Untitled dynamic show (2)"'s variable item (saved), Functions · Dynamic shows photographed as a
+    // list (build/dynlist.png), the show's ROW single-clicked with the real mouse: the Show page must open it, split
+    // into its parts (build/dynlist_center.png). The show is written back as it was.
+    property int dlPhase: 0
+    property var dlOriginal: null
+    property string dlPath: ""
+    Timer {
+        id: selfTestDynList
+        running: typeof SelfTestDynList !== "undefined" && SelfTestDynList
+        interval: 1500
+        repeat: true
+        property int tries: 0
+        onTriggered: {
+            const log = (s) => console.log("[SELFTEST-DYNLIST] " + s)
+            const finish = () => {
+                if (window.dlOriginal)
+                    ShowService.writeShowFile(window.dlOriginal, window.dlPath)   // the show as it was
+                selfTestDynList.stop()
+                Qt.callLater(SelfTest.quit)
+            }
+            if (window.dlPhase === 0) {
+                const hit = ShowService.libraryShows.find((s) => String(s.path).replace(/\\/g, "/").endsWith("/Sermons Notes.vgr"))
+                const peek = hit ? ShowService.peekShow(String(hit.path)) : null
+                if (!peek || !peek.ok) {
+                    if (++selfTestDynList.tries < 30) return
+                    log("result show=missing"); finish(); return
+                }
+                window.dlPath = String(hit.path)
+                window.dlOriginal = JSON.parse(JSON.stringify(peek.show))
+                const show = JSON.parse(JSON.stringify(peek.show))
+                const block = (show.slides[0].blocks || []).find((b) => String(b.text ?? "").indexOf("{variable_") >= 0)
+                if (block)
+                    block.meta = Object.assign({}, block.meta || {}, { maxLines: 3 })
+                ShowService.writeShowFile(show, window.dlPath)
+                SelfTest.clickItem("selfTestTab_functions")
+                SelfTest.findItem("selfTestFunctionsPane").section = "scenes"
+                window.dlPhase = 1
+                return
+            }
+            const list = SelfTest.findItem("selfTestDynamicShowsList")
+            if (window.dlPhase === 1) {
+                const items = list ? (list.model || []) : []
+                log("list rows=" + items.length + " — " + items.map((s) => s.name).join(" | "))
+                SelfTest.grab("selfTestFunctionsPane", "dynlist.png")
+                const at = items.findIndex((s) => String(s.path) === window.dlPath)
+                if (at < 0) { log("result row=missing"); finish(); return }
+                const p = list.mapToItem(null, 80, at * 32 + 16 - list.contentY)
+                SelfTest.click(p.x, p.y)
+                window.dlPhase = 2
+                return
+            }
+            if (window.dlPhase === 2) {
+                const center = SelfTest.findItem("selfTestShowCenter")
+                const opened = center && center.item ? String(center.item.ref) : ""
+                log("clicked row -> show page opened " + (opened === window.dlPath ? "that show" : "'" + opened + "'")
+                    + ", plays " + (center ? center.playSlides.length : 0) + " slides from " + (center ? center.slides.length : 0)
+                    + " — " + (center ? center.playSlides.map((s) => s.title).join(" | ") : ""))
+                SelfTest.grab("selfTestShowCenter", "dynlist_center.png")
+                window.dlPhase = 3
+                return
+            }
+            log("restored")
+            finish()
+        }
+    }
+
+    // ---- ITEM LIMIT PROBE (VGR_SELFTEST=1 VGR_ITEMLIMIT_TEST=1 [VGR_ITEMLIMIT_SHOW="Untitled dynamic show (2)"]) ---
+    // Sets Max lines 3 on the show's variable item and saves the file (the meta must survive it), opens the show on the
+    // Show page, logs the slides it plays and photographs them (build/itemlimit.png) — then writes the show back as it was.
+    property int ilPhase: 0
+    property var ilOriginal: null
+    property string ilPath: ""
+    Timer {
+        id: selfTestItemLimit
+        running: typeof SelfTestItemLimit !== "undefined" && SelfTestItemLimit !== ""
+        interval: 1500
+        repeat: true
+        property int tries: 0
+        onTriggered: {
+            const log = (s) => console.log("[SELFTEST-ITEMLIMIT] " + s)
+            if (window.ilPhase === 0) {
+                // (by its name, or by its file's — two shows may share a name)
+                const want = String(SelfTestItemLimit)
+                const hit = ShowService.libraryShows.find((s) => String(s.name) === want)
+                    ?? ShowService.libraryShows.find((s) => String(s.path).replace(/\\/g, "/").endsWith("/" + want + ".vgr"))
+                if (!hit) {
+                    if (++selfTestItemLimit.tries < 30) return
+                    log("result show=missing"); selfTestItemLimit.stop(); SelfTest.quit(); return
+                }
+                window.ilPath = String(hit.path)
+                const peek = ShowService.peekShow(window.ilPath)
+                if (!peek || !peek.ok) return   // (read in the background: next beat)
+                window.ilOriginal = JSON.parse(JSON.stringify(peek.show))
+                const show = JSON.parse(JSON.stringify(peek.show))
+                const block = (show.slides[0].blocks || []).find((b) => String(b.text ?? "").indexOf("{variable_") >= 0)
+                if (!block) { log("result variable-item=missing"); selfTestItemLimit.stop(); SelfTest.quit(); return }
+                block.meta = Object.assign({}, block.meta || {}, { maxLines: 3 })
+                log("variable reads " + MetadataFields.resolveVariables(String(block.text)).split("\n").length + " lines")
+                ShowService.writeShowFile(show, window.ilPath)
+                window.ilPhase = 1
+                return
+            }
+            if (window.ilPhase === 1) {
+                showScreen.showShowOnCenterPage(window.ilPath, String(window.ilOriginal.name ?? SelfTestItemLimit), "Dynamic shows")
+                window.ilPhase = 2
+                return
+            }
+            const center = SelfTest.findItem("selfTestShowCenter")
+            if (window.ilPhase === 2) {
+                const stored = (center.slides || [])[0]
+                const kept = stored ? (stored.blocks || []).find((b) => b.meta && b.meta.maxLines > 0) : null
+                log("saved meta kept maxLines=" + (kept ? kept.meta.maxLines : "none") + " dynamic=" + center.isDynamic)
+                log("plays " + center.playSlides.length + " slides from " + center.slides.length + ": "
+                    + center.playSlides.map((s) => JSON.stringify((s.blocks || []).map((b) => String(b.text ?? "").split("\n").length + "L")))
+                                       .join(" | "))
+                SelfTest.grab("selfTestShowCenter", "itemlimit.png")
+                window.ilPhase = 3
+                return
+            }
+            ShowService.writeShowFile(window.ilOriginal, window.ilPath)   // the show as it was
+            log("restored")
+            window.ilPhase = 4
+            if (window.ilPhase === 4) { selfTestItemLimit.stop(); Qt.callLater(SelfTest.quit) }
+        }
+    }
+
+    // ---- LIST SECTIONS PROBE (VGR_SELFTEST=1 VGR_LISTSECTION_TEST=1) -----------------------------------------
+    // The Table's Favourite and Frequently used, full width with a day picker (photographed: build/list_<section>.png),
+    // a day picked narrows the list; then Scripture's History "Verses" line must follow a read change AT ONCE (a verse
+    // switched off and on again through the service — the record ends as it started).
+    property int lsPhase: 0
+    property var lsNote: ({})
+    Timer {
+        id: selfTestListSection
+        running: typeof SelfTestListSection !== "undefined" && SelfTestListSection
+        interval: 1200
+        repeat: true
+        property int tries: 0
+        onTriggered: {
+            const table = SelfTest.findItem("selfTestTablePane")
+            const bible = SelfTest.findItem("selfTestScripturePane")
+            const log = (s) => console.log("[SELFTEST-LISTSECTION] " + s)
+            switch (window.lsPhase) {
+            case 0:
+                if ((!table || !table.hasSidebarRows) && ++selfTestListSection.tries < 30)
+                    return
+                SelfTest.clickItem("selfTestTab_table")
+                table.section = "favourite"
+                break
+            case 1:
+            case 3: {
+                const name = table.activeSection
+                log(name + ": fullWidth=" + table.fullWidthSection + " rows=" + table.sectionRows.length
+                    + " days=" + JSON.stringify(table.listDayOptions.map((d) => d.name + ":" + d.count)))
+                SelfTest.grab("selfTestTablePane", "list_" + name + ".png")
+                if (table.listDayOptions.length > 0) {
+                    table.setListDay(String(table.listDayOptions[0].start))
+                    log(name + ": picked " + table.listDayOptions[0].name + " -> rows=" + table.sectionRows.length)
+                    table.setListDay("all")
+                }
+                if (window.lsPhase === 1)
+                    table.section = "frequent"
+                break
+            }
+            case 2:
+                break   // (a beat for the Frequently used list)
+            case 4:
+                SelfTest.clickItem("selfTestTab_scripture")
+                bible.section = "history"
+                break
+            case 5: {
+                const row = bible.sectionRows.find((r) => String(r.bookId) === "GEN" && Number(r.chapter) === 1)
+                if (!row) {
+                    log("history: no Genesis 1 row")
+                    window.lsPhase = 99
+                    return
+                }
+                window.lsNote = { row: Object.assign({}, row), before: bible.partsTextOf(row) }
+                ScriptureService.setPartReadIncluded("GEN", 1, 10, false)
+                break
+            }
+            case 6:
+                log("history: verses " + window.lsNote.before + " -> after switching 10 off: " + bible.partsTextOf(window.lsNote.row))
+                ScriptureService.setPartReadIncluded("GEN", 1, 10, true)
+                break
+            case 7:
+                log("history: -> after switching 10 on again: " + bible.partsTextOf(window.lsNote.row))
+                window.lsPhase = 99
+                return
+            default:
+                selfTestListSection.stop()
+                SelfTest.quit()
+                return
+            }
+            window.lsPhase++
+        }
+    }
+
+    // ---- HISTORY ROW CLICK PROBE (VGR_SELFTEST=1 VGR_HISTCLICK_TEST=1) --------------------------------------
+    // Shows The Table, opens its History, and clicks the REAL mouse on the first row's title: the row must open its
+    // sermon (the section goes to Sermons) and its switch must not move.
+    property int hcPhase: 0
+    property var hcBefore: null
+    Timer {
+        id: selfTestHistClick
+        running: typeof SelfTestHistClick !== "undefined" && SelfTestHistClick
+        interval: 1500
+        repeat: true
+        property int tries: 0
+        onTriggered: {
+            const pane = SelfTest.findItem("selfTestTablePane")
+            if (window.hcPhase === 0) {
+                if ((!pane || !pane.canPush) && ++selfTestHistClick.tries < 30)
+                    return
+                SelfTest.clickItem("selfTestTab_table")   // the real path: the tab button
+                pane.section = "history"
+                window.hcPhase = 1
+                return
+            }
+            const row = SelfTest.findItem("historyRow_table_0")
+            if (window.hcPhase === 1) {
+                if (!row) {
+                    console.log("[SELFTEST-HISTCLICK] result row=missing section=" + pane.section)
+                    selfTestHistClick.stop()
+                    SelfTest.quit()
+                    return
+                }
+                // Open the row's paragraphs: the click goes on the first paragraph's LINE (its text, right of its switch).
+                pane.historyExpandedKey = String(row.row.key)
+                window.hcPhase = 2
+                return
+            }
+            if (window.hcPhase === 2) {
+                const first = (row.paragraphs || [])[0]
+                if (!first) {
+                    console.log("[SELFTEST-HISTCLICK] result paragraphs=none")
+                    selfTestHistClick.stop()
+                    SelfTest.quit()
+                    return
+                }
+                // (the row is destroyed when the page leaves History: keep what is needed after the click)
+                window.hcBefore = { number: Number(first.number), picked: first.picked === true, section: pane.section,
+                                    rowData: Object.assign({}, row.row) }
+                const p = row.mapToItem(null, 300, row.headHeight + row.partHeight / 2)
+                SelfTest.click(p.x, p.y)
+                window.hcPhase = 3
+                return
+            }
+            const b = window.hcBefore
+            const after = (pane.paragraphsOf(b.rowData) || []).find((x) => Number(x.number) === b.number)
+            console.log("[SELFTEST-HISTCLICK] result paragraph " + b.number + " switch " + b.picked + " -> "
+                        + (after ? after.picked === true : "?") + " section " + b.section + " -> " + pane.section
+                        + " selected=" + JSON.stringify(pane.selected))
+            selfTestHistClick.stop()
+            SelfTest.quit()
+        }
+    }
+
     // ---- MAKE SHOW PROBE (VGR_SELFTEST=1 VGR_MAKESHOW_TEST=scripture|table) --------------------------------
     // Opens that tab's History and presses Make show (on the reader's own History, as the button does), then logs
     // the Converted history shows — their names and their slides' titles.

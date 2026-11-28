@@ -7,9 +7,9 @@ import VGRPresenterUI
 //
 // They are ordinary shows kept in their own library category ("Dynamic shows"), so saving, editing,
 // duplicating and deleting are the Shows library's own, and the Show centre recognises the category
-// and skips templating (ShowCenter.isDynamic). This page is the grid of them: a live thumbnail per
-// show (drawn from the show's own first slide, so a variable block shows its current value), the name
-// under it, a double-click to open it on the Edit canvas, and a right-click menu.
+// and skips templating (ShowCenter.isDynamic). This page is the LIST of them, like the Shows list: one row
+// per show. A single click shows it on the Show page — as it plays, an item's Max lines / Max words split
+// included; a double-click opens it on the Edit canvas; right-click for its menu.
 Item {
     id: root
 
@@ -35,118 +35,112 @@ Item {
         root.newShowRequested(qsTr("Untitled dynamic show"), root.category)
     }
 
-    // ---- the grid -----------------------------------------------------------------------
-    Flickable {
+    // ---- the list (the Shows list's own rows: the mark, the name, the day it changed) ------------------------
+    ListView {
         id: flick
+        objectName: "selfTestDynamicShowsList"
         anchors.fill: parent
-        anchors.margins: 16
+        anchors.margins: 8
         anchors.bottomMargin: 8
         clip: true
-        contentHeight: grid.height + 80
+        spacing: 0
         boundsBehavior: Flickable.StopAtBounds
+        model: root.items
 
-        Flow {
-            id: grid
-            width: flick.width - 12
-            spacing: 12
+        delegate: Rectangle {
+            id: card
+            required property var modelData
+            required property int index
+            readonly property string path: String(modelData.path)
+            readonly property bool picked: { void showPicks.map; return showPicks.isSelected(card.path) }
+            readonly property bool selected: root.selectedPath === card.path
 
-            Repeater {
-                model: root.items
+            width: ListView.view.width - 8
+            height: 32
+            radius: 4
+            color: card.picked ? Qt.alpha(Theme.accent, 0.20)
+                 : card.selected ? Theme.activeBg : ListRows.stripeOverlay(index)
+            Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
-                delegate: Item {
-                    id: card
-                    required property var modelData
-                    readonly property string path: String(modelData.path)
-                    readonly property bool selected: root.selectedPath === card.path || card.picked
-                    // The multi-selection reads this card's key (MarqueeSelect walks the Flow for it).
-                    readonly property string selectionKey: card.path
-                    readonly property bool picked: { void showPicks.map; return showPicks.isSelected(card.path) }
+            HoverGlow {
+                anchors.fill: parent
+                radius: parent.radius
+                hovered: cardHover.hovered
+                glowColor: Theme.hoverBg
+            }
+            IconGlyph {
+                x: 8
+                anchors.verticalCenter: parent.verticalCenter
+                name: "shows"
+                color: cardHover.hovered || card.selected ? Theme.accent : Theme.textMuted
+                width: 15; height: 15
+                Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
+            }
+            Text {
+                x: 31
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - x - dateLabel.width - 28
+                elide: Text.ElideRight
+                text: String(card.modelData.name ?? "") !== "" ? String(card.modelData.name) : qsTr("Unnamed")
+                font.italic: String(card.modelData.name ?? "") === ""
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: 14
+                textFormat: Text.PlainText
+            }
+            Text {
+                id: dateLabel
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                width: 201
+                horizontalAlignment: Text.AlignRight
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: 13
+                text: {
+                    Deps.on(SettingsService.localeRevision)
+                    const ms = Number(card.modelData.modifiedMs ?? 0)
+                    return ms > 0 ? Qt.formatDate(new Date(ms), "dddd d, MMMM yyyy") : ""
+                }
+                textFormat: Text.PlainText
+            }
 
-                    width: 220
-                    height: thumb.height + nameRow.height + 10
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 8
-                        color: card.picked ? Qt.alpha(Theme.accent, 0.14) : Theme.surface
-                        border.width: card.picked ? 2 : card.selected ? 1.4 : 1
-                        border.color: card.selected ? Theme.accent : Theme.border
-                        Behavior on border.color { ColorAnimation { duration: Theme.hoverFade } }
-                    }
-
-                    // The live thumbnail: the show's first slide, drawn the way the Show page and the outputs draw it.
-                    ShowSlideThumb {
-                        id: thumb
-                        x: 5; y: 5
-                        width: parent.width - 10
-                        radius: 4
-                        path: card.path
-                        // A dynamic show goes on air exactly as drawn: no template takes its slide over.
-                        asDrawn: true
-                        category: root.category
-                    }
-
-                    Item {
-                        id: nameRow
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: thumb.bottom
-                        anchors.topMargin: 4
-                        height: 22
-                        Text {
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            verticalAlignment: Text.AlignVCenter
-                            horizontalAlignment: Text.AlignHCenter
-                            elide: Text.ElideRight
-                            text: String(card.modelData.name ?? "") !== "" ? String(card.modelData.name) : qsTr("Unnamed")
-                            font.italic: String(card.modelData.name ?? "") === ""
-                            color: card.selected ? Theme.textPrimary : Theme.textSecondary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.textSm
-                        }
-                    }
-
-                    HoverGlow {
-                        anchors.fill: parent
-                        radius: 8
-                        hovered: cardHover.hovered
-                        glowColor: Theme.hoverBg
-                    }
-                    PositionHoverArea {
-                        id: cardHover
-                        anchors.fill: parent
-                        checkAncestors: false
-                        showCursor: true
-                        onClicked: (mouse) => {
-                            // Ctrl / Shift: a multi-select click, nothing else.
-                            if (showPicks.clickWith(card.path, mouse ? mouse.modifiers : 0,
-                                                    root.items.map((s) => String(s.path))))
-                                return
-                            root.selectedPath = card.path
-                            root.showRequested(card.path, String(card.modelData.name ?? ""), root.category)
-                        }
-                        onDoubleClicked: root.editRequested(card.path)
-                    }
-                    // Right-click: the app's drop-down menu.
-                    MouseArea {
-                        anchors.fill: parent
-                        acceptedButtons: Qt.RightButton
-                        cursorShape: Qt.ArrowCursor
-                        onClicked: (mouse) => {
-                            root.selectedPath = card.path
-                            root.menuItem = card.modelData
-                            cardMenu.openAt(card, mouse.x, mouse.y, root)
-                        }
-                    }
+            PositionHoverArea {
+                id: cardHover
+                anchors.fill: parent
+                checkAncestors: false
+                showCursor: true
+                onClicked: (mouse) => {
+                    // Ctrl / Shift: a multi-select click, nothing else.
+                    if (showPicks.clickWith(card.path, mouse ? mouse.modifiers : 0,
+                                            root.items.map((s) => String(s.path))))
+                        return
+                    // A single click: the show on the Show page, as it plays (an item's Max lines / Max words
+                    // split into its parts there).
+                    root.selectedPath = card.path
+                    root.showRequested(card.path, String(card.modelData.name ?? ""), root.category)
+                }
+                onDoubleClicked: root.editRequested(card.path)
+            }
+            // Right-click: the app's drop-down menu.
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.RightButton
+                cursorShape: Qt.ArrowCursor
+                onClicked: (mouse) => {
+                    root.selectedPath = card.path
+                    root.menuItem = card.modelData
+                    cardMenu.openAt(card, mouse.x, mouse.y, root)
                 }
             }
         }
         MarqueeSelect {
             flickable: flick
             selection: showPicks
-            container: grid
+            count: flick.count
+            keyAt: (i) => String(root.items[i].path)
+            rowHeight: 32
         }
     }
 

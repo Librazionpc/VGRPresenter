@@ -40,7 +40,13 @@ Item {
     // A dynamic show is never split: it goes on air exactly as drawn.
     readonly property bool splitLongSlides: SettingsService.values["shows.splitLongVerses"] === true && !root.isDynamic
     readonly property int splitMaxWords: Number(SettingsService.values["shows.wordsPerSlide"] ?? 40)
-    readonly property var playSlides: SlideSplit.split(root.slides, root.splitMaxWords, root.splitLongSlides)
+    // First each ITEM's own Max lines / Max words (the Edit canvas's right-click menu — dynamic shows included: the
+    // other items stay where they are drawn), then the Shows tab's "Split long verses". A variable item is cut from its
+    // current words, so this re-splits as the variable changes.
+    readonly property var playSlides: SlideSplit.split(
+        SlideSplit.splitByItems(root.slides, (text) => MetadataFields.resolveVariables(text),
+                                (text, style) => TextFormatService.applyList(text, style)),
+        root.splitMaxWords, root.splitLongSlides)
     // (the presented slide the selection is on, as a stored slide index — what the list view highlights)
     readonly property int selectedSourceSlide: root.selectedSlide >= 0 && root.selectedSlide < root.playSlides.length
         ? Number(root.playSlides[root.selectedSlide]._sourceIndex) : -1
