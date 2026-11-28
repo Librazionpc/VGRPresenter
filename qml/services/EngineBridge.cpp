@@ -3256,6 +3256,10 @@ void EngineBridge::startRelay()
     auto deviceChange = [self](const char *topic, QString title, QString message) {
         QMetaObject::invokeMethod(self, [self, topic = QString::fromLatin1(topic),
                                          title = std::move(title), message = std::move(message)]() mutable {
+            // The boot sweep can be limited to devices already used by this
+            // setup. A newly connected device is not in that list, so a hot-plug
+            // refresh must switch to the full roster before enumerating.
+            self->usedDeviceSweepOnly_ = false;
             self->enumerateDevicesOffThread();
             self->ingestEngineEvent(topic, QVariantMap{
                 {QStringLiteral("level"), QStringLiteral("info")},

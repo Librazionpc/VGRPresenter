@@ -47,6 +47,13 @@
   hold full-size pictures — about 120 MB less with five outputs.
 - **Going on air from Scripture and The Table is quicker.** The slide appears first; the record of what you read
   is kept a moment later, so it never slows the press.
+- **The Table opens much faster after its first visit.** It now remembers a ready-to-use copy of the sermon library,
+  so opening it takes about 100 ms instead of 459 ms. The first opening after this update takes about 858 ms while
+  the app prepares that copy; later openings use it directly.
+- **The app starts faster.** It can reuse its saved search information instead of preparing it all over again each
+  time. On the same computer, preparing the Scripture search took about 867 ms, around three times faster than
+  rebuilding it. A normal app start took about 1.2 seconds instead of more than 3.8 seconds. The first start after an
+  update may take longer while the app prepares its saved information.
 - **NDI outputs ask much less of the computer.** Several NDI outputs on a modest laptop no longer keep it busy
   between pictures, so the window stays smooth while they send.
 - **On a smaller computer the window comes first.** On a two- or four-core laptop the outputs no longer take priority
@@ -102,6 +109,8 @@
 
 ## Fixes
 
+- **Newly connected devices appear while the app is open.** Plug in a camera, audio device or display and it becomes
+  available in the device lists without restarting VGRPresenter.
 - **A new install always has your shows, Bibles and The Table.** The installer offered "Install for all users", and on a
   computer that asks for an administrator account that put the shows, Bibles and sermon library into the
   administrator's folders — so the app opened with an empty library. The installer now always installs for you.
