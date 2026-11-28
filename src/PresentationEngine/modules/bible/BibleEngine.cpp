@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <format>
 #include <thread>
+#include "core/common/Common.hpp"
 
 namespace bps::bible {
 namespace {
@@ -26,12 +27,6 @@ public:
     }
 };
 
-std::string Lower(std::string_view s) {
-    std::string out;
-    for (char c : s)
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    return out;
-}
 
 std::string Slug(std::string_view s) {
     std::string out;
@@ -289,6 +284,9 @@ Result<std::string> BibleEngine::Import(std::string_view source, std::string_vie
     std::string fmt = Lower(format);
     if (fmt.empty())
         return Error::Make(Err::Bible_UnsupportedFormat, "BibleEngine", "no format given");
+    // A caller that is already quitting must not pay for the parse below.
+    if (options.cancelled && options.cancelled())
+        return Error::Make(Err::Content_Cancelled, "BibleEngine", "import cancelled");
 
     std::vector<std::shared_ptr<IBibleProvider>> candidates;
     {
@@ -318,6 +316,10 @@ Result<std::string> BibleEngine::Import(std::string_view source, std::string_vie
         if (parsed.ok()) break;
     }
     if (!parsed.ok()) return parsed.error();
+    // Before anything is installed: a cancelled import leaves the store, the
+    // sidecar and the search index exactly as they were.
+    if (options.cancelled && options.cancelled())
+        return Error::Make(Err::Content_Cancelled, "BibleEngine", "import cancelled");
 
     BibleVersion bible = std::move(parsed.value());
     if (bible.metadata.id.empty()) {
@@ -374,12 +376,12 @@ Result<std::string> BibleEngine::Import(std::string_view source, std::string_vie
             (void)search.RemoveDocument(DocId(bible.metadata.id, v));
     }
     if (options.index) {
-        auto indexed = IndexBible(bible,
-                                  options.onProgress ? &options.onProgress : nullptr);
+        auto indexed = IndexBible(bible, options.onProgress ? &options.onProgress : nullptr,
+                                  options.cancelled ? &options.cancelled : nullptr);
         if (indexed.ok())
             (void)EventBus::Instance().Publish(
                 events::BibleIndexed{bible.metadata.id, indexed.value()});
-        else
+        else if (indexed.error().code != Err::Content_Cancelled)
             Logger::Instance().Warning("BibleEngine: indexing failed for " +
                                            bible.metadata.id + ": " +
                                            indexed.error().message, "BibleEngine");
@@ -421,12 +423,17 @@ Result<size_t> BibleEngine::Validate(const BibleVersion& bible) const {
 }
 
 Result<size_t> BibleEngine::IndexBible(const BibleVersion& bible,
-                                       const std::function<void(size_t, size_t, std::string_view)>* onProgress) {
+                                       const std::function<void(size_t, size_t, std::string_view)>* onProgress,
+                                       const std::function<bool()>* cancelled) {
     auto& search = search::SearchEngine::Instance();
     size_t indexed = 0;
     // Note: on error the loop aborts (partial index) — Import logs the failure
     // and the installed Bible remains readable through the in-memory store.
     for (const auto& v : bible.verses) {
+        // A quitting app stops the walk within one verse; the restore path
+        // re-indexes what a cancelled import left behind.
+        if (cancelled && *cancelled)
+            return Error::Make(Err::Content_Cancelled, "BibleEngine", "indexing cancelled");
         search::SearchDocument doc;
         PassageRef ref;
         ref.bookId = v.bookId;

@@ -65,8 +65,9 @@ json::Value EngineDefaults() {
 }
 
 // v4-style UUID: /dev/urandom when available, else a time+address hash. No
-// external dependency; uniqueness is per-process (01 §3 Engine UUID).
-std::string GenerateUuid() {
+// external dependency; uniqueness is per-process (01 §3 Engine UUID). Its own name: ProjectManager's GenerateUuid has no
+// /dev/urandom read, and the engine's id keeps it.
+std::string GenerateEngineUuid() {
     unsigned char b[16] = {0};
     std::ifstream ur("/dev/urandom", std::ios::binary);
     if (ur) {
@@ -91,7 +92,7 @@ std::string GenerateUuid() {
 }
 } // namespace
 
-Kernel::Kernel() : uuid_(GenerateUuid()) {}
+Kernel::Kernel() : uuid_(GenerateEngineUuid()) {}
 
 Kernel& Kernel::Instance() {
     static Kernel instance;
@@ -114,7 +115,7 @@ Result<void> Kernel::Boot(const BootOptions& options) {
 
     options_ = options;
     bootTime_ = EngineClock::now();
-    sessionId_ = GenerateUuid();
+    sessionId_ = GenerateEngineUuid();
     Logger::Instance().SetSessionId(sessionId_);   // 02 §Session logging
     auto bootBegin = EngineClock::now();
     {

@@ -186,10 +186,19 @@ void LiveOutputService::spawnInputFeedWorker(const std::string &deviceId)
             return;
         auto &video = bps::platform::PlatformAccessor::Get().Video();
         uint64_t last = 0;
+        int idle = 0;   // consecutive polls that found no new frame
+        // 2 ms while frames are flowing (the preview must not lag the tap), backing off to 10 ms once the
+        // source has gone quiet: a flat 2 ms spin is 500 wake-ups a second per input thread for a picture
+        // that is not changing, and the first new frame is still picked up within 10 ms.
+        const auto nap = [&idle]() {
+            QThread::msleep(idle < 8 ? 2 : 10);
+            if (idle < 1000)
+                ++idle;
+        };
         while (!inputFeedStop_.load(std::memory_order_acquire)) {
             const uint64_t seq = video.PreviewFrameSeq(deviceId);
             if (seq == 0 || seq == last) {
-                QThread::msleep(2);
+                nap();
                 continue;
             }
             // The tap's own buffer, SHARED (no copy of its own): the one copy this feed makes is the one
@@ -197,9 +206,10 @@ void LiveOutputService::spawnInputFeedWorker(const std::string &deviceId)
             // shared frame is a copy must not pay it on every 2 ms poll.)
             const auto pixels = video.PreviewFrameShared(deviceId);
             if (pixels.empty() || pixels.width < 2 || pixels.height < 2) {
-                QThread::msleep(2);
+                nap();
                 continue;
             }
+            idle = 0;
             last = pixels.seq != 0 ? pixels.seq : seq;
             QVideoFrameFormat format(QSize(static_cast<int>(pixels.width), static_cast<int>(pixels.height)),
                                      QVideoFrameFormat::Format_RGBA8888);
@@ -218,7 +228,6 @@ void LiveOutputService::spawnInputFeedWorker(const std::string &deviceId)
             for (uint32_t y = 0; y < pixels.height; ++y)
                 std::memcpy(dst + y * dstStride, src + y * srcStride, rowBytes);
             frame.unmap();
-            inputFramesFed_.fetch_add(1, std::memory_order_relaxed);
             forwardInputFrame(frame);
         }
         forwardInputFrame(QVideoFrame());   // stopped: every surface lets go of the last picture

@@ -47,9 +47,22 @@ for (let m = 0; m < minutes; m++) {
 }
 
 // ---- verdict: judge the second half against the first (warm-up excluded) ----
-const half = Math.floor(rows.length / 2);
-const early = rows.slice(Math.min(2, half), half || 1);
-const late = rows.slice(half);
+// WARM-UP ENDS WHEN THE SCENARIO IS LIVE, not after two samples: loading the Table and going live take
+// the first ~100 s, and going live alone starts ~50 threads (each NDI sender, the send pool, the live
+// loop) and ~450 MB of frame buffers. Counted as "growth", that step made every short soak read
+// "threads +23, handles +180, memory +30%" whatever happened after it. The scenario's first lag line
+// (wall clock in the app log) against the engine log's first line places go-live on the samples' clock.
+const firstLagSec = (() => {
+  const m = /^(\d\d):(\d\d):(\d\d)\.\d+ .*\[SELFTEST-SOAK\] t=/m.exec(read(appLogPath));
+  return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) : 0;
+})();
+const liveFromT = firstLagSec && firstLogSec ? firstLagSec - firstLogSec + 15 : 0;   // +15: one sample to settle
+const liveRows = rows.filter((r) => r.t >= liveFromT);
+const judged = liveRows.length >= 4 ? liveRows : rows.slice(Math.min(2, rows.length - 2));
+const half = Math.floor(judged.length / 2);
+const early = judged.slice(0, half || 1);
+const late = judged.slice(half);
+if (liveRows.length >= 4) console.log(`\n (growth judged from t=${liveFromT}s, when the scenario was live: ${judged.length} samples)`);
 const mean = (xs, f) => xs.reduce((a, x) => a + f(x), 0) / Math.max(1, xs.length);
 const privGrowth = mean(late, (r) => r.priv) / Math.max(1, mean(early, (r) => r.priv)) - 1;
 const handleGrowth = mean(late, (r) => r.handles) - mean(early, (r) => r.handles);

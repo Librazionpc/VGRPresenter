@@ -1,7 +1,12 @@
 #include "services/EngineWorker.h"
 
 #include <QDebug>
+#include <QSemaphore>
 #include <QThread>
+#include <QThreadPool>
+
+#include <algorithm>
+#include <memory>
 
 namespace vgr {
 EngineWorker &EngineWorker::instance()
@@ -12,7 +17,20 @@ EngineWorker &EngineWorker::instance()
     return *s;
 }
 
-EngineWorker::EngineWorker(QObject *parent) : QObject(parent) {}
+EngineWorker::EngineWorker(QObject *parent) : QObject(parent)
+{
+    pool_ = new QThreadPool(this);
+    // A few at once is plenty (they mostly queue on one engine lock); idle threads go after 30 s.
+    pool_->setMaxThreadCount(std::clamp(QThread::idealThreadCount() - 1, 2, 4));
+    pool_->setExpiryTimeout(30000);
+}
+
+void EngineWorker::runPooledOffThread(std::function<void()> fn)
+{
+    if (!fn || shuttingDown_)
+        return;   // nothing new after shutdown(): the engines are going away
+    pool_->start(std::move(fn));
+}
 
 EngineWorker::~EngineWorker()
 {
@@ -51,8 +69,23 @@ void EngineWorker::runOffThreadCancellable(const bps::JobTicketPtr &ticket, std:
 void EngineWorker::shutdown()
 {
     shuttingDown_ = true;
+    if (pool_) {
+        pool_->clear();   // a job not started yet never starts
+        if (!pool_->waitForDone(2000))
+            qWarning("EngineWorker: pooled jobs still running after 2s — the teardown goes ahead");
+    }
     if (!thread_)
         return;
+    // DRAIN THE QUEUE FIRST: quit() ends the event loop, and every write still posted behind it (a reader
+    // record's last save, a settings flush) would go with it. One no-op posted after them proves the queue is
+    // empty — same thread, same FIFO — before the loop is told to stop. The semaphore is shared so a late
+    // no-op can never touch a dead stack frame.
+    {
+        auto reached = std::make_shared<QSemaphore>();
+        QMetaObject::invokeMethod(worker_, [reached] { reached->release(); }, Qt::QueuedConnection);
+        if (!reached->tryAcquire(1, 2000))
+            qWarning("EngineWorker: the queue did not drain within 2s — quitting anyway");
+    }
     thread_->quit();
     if (!thread_->wait(2000)) {
         qWarning("EngineWorker: worker did not stop within 2s — leaving it detached");

@@ -16,6 +16,7 @@
 #include "modules/rendering/TextEngine.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -122,6 +123,7 @@ public:
     Result<std::shared_ptr<Scene>> CreateScene(std::string_view id, std::string_view name,
                                                Size size);
     Result<std::shared_ptr<Scene>> GetScene(std::string_view id) const;
+    bool HasScene(std::string_view id) const;   // without counting as a use (SceneGraph retires the least used)
     Result<void> DestroyScene(std::string_view id);
 
     // --- Objects (convenience builders attach to a scene graph) ---
@@ -204,6 +206,7 @@ private:
     // Draw one object into the command list (called by the pipeline passes).
     void DrawObject(RenderObject* obj, std::vector<DrawCommand>& cmds);
     void DrawTextObject(TextObject* obj, std::vector<DrawCommand>& cmds);
+    void TrimTextCachesLocked(std::chrono::steady_clock::time_point now);   // caller holds renderMutex_
 
     Result<void> SelectBackend(std::string_view requested);
 
@@ -259,6 +262,7 @@ private:
     mutable std::mutex lastDistributedMutex_;
     std::shared_ptr<const Frame> lastDistributed_;
     mutable std::mutex renderMutex_;
+    int64_t lastCacheTrimMs_ = 0;   // TrimTextCachesLocked; guarded by renderMutex_
     // One backend switch at a time (Initialize, Reload and SetBackend can arrive from different threads).
     std::mutex selectMutex_;
 };

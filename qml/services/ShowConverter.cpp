@@ -1,4 +1,5 @@
 #include "services/ShowConverter.h"
+#include "services/QmlStrings.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -12,7 +13,6 @@ namespace bp = bps::presentation;
 
 namespace {
 std::string utf8(const QString &s) { return s.toStdString(); }
-QString qstr(const std::string &s) { return QString::fromStdString(s); }
 
 // THE LAST FEW CONVERSIONS ARE REMEMBERED. A slide's meta carries its passage text (line1 / line2: thousands of
 // characters for a reading pick), and every composition of the same slide — one per output, one per tile, again on

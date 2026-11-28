@@ -8,6 +8,7 @@
 #include <chrono>
 #include <iterator>
 #include <format>
+#include "core/common/Common.hpp"
 
 namespace bps::song {
 namespace {
@@ -24,12 +25,6 @@ public:
     }
 };
 
-std::string Lower(std::string_view s) {
-    std::string out;
-    for (char c : s)
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    return out;
-}
 
 std::string Slug(std::string_view s) {
     std::string out;
@@ -41,11 +36,6 @@ std::string Slug(std::string_view s) {
     return out;
 }
 
-int64_t NowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
 
 // Thresholds (docs/specs/25 §Duplicate Detection): imports reject near-identical
 // songs; FindDuplicates surfaces likely duplicates from a wider net.

@@ -9,48 +9,25 @@
 #include <vector>
 
 namespace bps::presentation {
-// A partial update: only the fields that are set change.
-struct CategoryPatch {
-    std::optional<std::string> name;
-    std::optional<std::string> contentType;
-    std::optional<std::string> templateId;             // "" clears
-    std::optional<std::vector<std::string>> outputs;   // {} = every output
-    std::optional<std::string> metaJson;
-};
-
 class ShowEditor {
 public:
     // ---- Categories ---------------------------------------------------------
     // Requires a non-empty name and, when templateId is set, an existing
     // template. An empty id is generated; a given id must be unused.
     static Result<std::string> AddCategory(Presentation& show, Category category);
-    static Result<void> UpdateCategory(Presentation& show, std::string_view id, const CategoryPatch& patch);
     // Slides in the category become uncategorised (their content is untouched);
     // overlays scoped to the category are removed with it.
     static Result<void> RemoveCategory(Presentation& show, std::string_view id);
-    static Result<void> MoveCategory(Presentation& show, std::string_view id, size_t newIndex);
-    // Assigns (or with "" clears) the template every slide of the category uses.
-    static Result<void> AssignTemplate(Presentation& show, std::string_view categoryId,
-                                       std::string_view templateId);
-    // Puts a slide in a category ("" = uncategorised).
-    static Result<void> SetSlideCategory(Presentation& show, std::string_view slideId,
-                                         std::string_view categoryId);
 
     // ---- Templates ----------------------------------------------------------
     static Result<std::string> AddTemplate(Presentation& show, SlideTemplate tmpl);
-    // Replaces the template's content (name, blocks, background...), keeping its id.
-    static Result<void> UpdateTemplate(Presentation& show, std::string_view id, SlideTemplate tmpl);
     // A template still assigned to categories is refused (InvalidState, naming
     // them) unless `force`: then those categories lose their template.
     static Result<void> RemoveTemplate(Presentation& show, std::string_view id, bool force = false);
-    static Result<std::string> DuplicateTemplate(Presentation& show, std::string_view id);
 
     // ---- Overlays -----------------------------------------------------------
     // Category/Slide scopes require an existing target.
     static Result<std::string> AddOverlay(Presentation& show, Overlay overlay);
-    static Result<void> UpdateOverlay(Presentation& show, std::string_view id, Overlay overlay);
-    static Result<void> RemoveOverlay(Presentation& show, std::string_view id);
-    static Result<void> SetOverlayEnabled(Presentation& show, std::string_view id, bool enabled);
 
     // ---- Slides -------------------------------------------------------------
     // Inserts at `index` (clamped; std::nullopt = append). Its categoryId, if set,
@@ -61,15 +38,12 @@ public:
     static Result<void> UpdateSlide(Presentation& show, std::string_view id, Slide slide);
     // Overlays scoped to the slide are removed with it.
     static Result<void> RemoveSlide(Presentation& show, std::string_view id);
-    static Result<void> MoveSlide(Presentation& show, std::string_view id, size_t newIndex);
     static Result<std::string> DuplicateSlide(Presentation& show, std::string_view id);
 
     // ---- Auto-advance (FreeShow's "next timer") ------------------------------
     // How long a slide stays up before the show moves on by itself, in seconds (0 clears it; at most an hour). `ids` names the
     // slides; empty = every slide that is not hidden. An unknown id changes nothing.
     static Result<void> SetNextTimer(Presentation& show, double seconds, const std::vector<std::string>& ids = {});
-    // What the slides that are not hidden add up to, in seconds.
-    static double TotalNextTimer(const Presentation& show);
 
     // ---- What FreeShow's slide menu does to slides -------------------------------------------------------------------------------
     // Each takes the ids of the slides it acts on; an empty list, or an id that is not in the show, is refused and nothing changes.
@@ -105,13 +79,7 @@ public:
     // Block ids are unique within their slide; an empty id is generated ("item-N").
     static Result<std::string> AddBlock(Presentation& show, std::string_view slideId, ContentBlock block,
                                         std::optional<size_t> index = std::nullopt);
-    // Replaces the block's content, keeping its id and stacking position.
-    static Result<void> UpdateBlock(Presentation& show, std::string_view slideId,
-                                    std::string_view blockId, ContentBlock block);
     static Result<void> RemoveBlock(Presentation& show, std::string_view slideId, std::string_view blockId);
-    // Stacking order: index 0 is the back-most block.
-    static Result<void> MoveBlock(Presentation& show, std::string_view slideId,
-                                  std::string_view blockId, size_t newIndex);
     // A copy offset by (dx, dy), placed directly above the original; returns its id.
     static Result<std::string> DuplicateBlock(Presentation& show, std::string_view slideId,
                                               std::string_view blockId, double dx = 20, double dy = 20);

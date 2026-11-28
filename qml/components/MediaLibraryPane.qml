@@ -14,26 +14,12 @@ Item {
     signal itemOpened(var item)
 
     property int modelsRev: 0
-    Connections {
-        target: VideoSourceListModel
-        function onDataChanged() { root.modelsRev++ }
-        function onRowsInserted() { root.modelsRev++ }
-        function onRowsRemoved() { root.modelsRev++ }
-        function onModelReset() { root.modelsRev++ }
-    }
-    Connections {
-        target: AudioInputListModel
-        function onDataChanged() { root.modelsRev++ }
-        function onRowsInserted() { root.modelsRev++ }
-        function onRowsRemoved() { root.modelsRev++ }
-        function onModelReset() { root.modelsRev++ }
-    }
-    Connections {
-        target: BusListModel
-        function onDataChanged() { root.modelsRev++ }
-        function onRowsInserted() { root.modelsRev++ }
-        function onRowsRemoved() { root.modelsRev++; root.releaseMonitorOfMissingBus() }
-        function onModelReset() { root.modelsRev++; root.releaseMonitorOfMissingBus() }
+    ModelWatch { model: VideoSourceListModel; onTouched: root.modelsRev++ }
+    ModelWatch { model: AudioInputListModel; onTouched: root.modelsRev++ }
+    ModelWatch {
+        model: BusListModel
+        onTouched: root.modelsRev++
+        onRowsMoved: root.releaseMonitorOfMissingBus()   // (a bus that is gone gives its monitor back)
     }
     property int devicesRev: 0
     Connections {

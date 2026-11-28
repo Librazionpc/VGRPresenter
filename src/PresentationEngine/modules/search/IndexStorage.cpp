@@ -8,6 +8,7 @@
 #include <numeric>
 #include <sstream>
 #include <thread>
+#include "core/common/Common.hpp"
 
 namespace bps::search {
 namespace {
@@ -48,13 +49,6 @@ std::vector<std::string> AllFields(const SearchDocument& doc) {
     return fields;
 }
 
-std::string Lower(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s)
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    return out;
-}
 
 using VocabList = std::vector<std::pair<std::string, uint32_t>>;
 // First entry of a sorted word list that is not before `term`.

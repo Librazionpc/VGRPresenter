@@ -6,12 +6,14 @@
 #include "services/DesignLibraryService.h"
 #include "platform/PlatformAccessor.hpp"
 #include "services/EngineBridge.h"
+#include "services/EngineWorker.h"
 #include "services/EventBus.h"
 #include "services/MediaLibraryService.h"
 #include "services/SearchService.h"
 #include "services/ShowConverter.h"
 #include "services/ShowService.h"
 #include "services/SlideBuilder.h"
+#include "services/QmlStrings.h"
 
 #include <QClipboard>
 #include <QDateTime>
@@ -34,7 +36,6 @@
 namespace bi = bps::import;
 
 namespace {
-QString qstr(const std::string &s) { return QString::fromStdString(s); }
 
 constexpr const char *kSongTemplate = "tpl-default";
 const SlideBuilder::Profile kSongProfile{ "song", "song.template", kSongTemplate };
@@ -461,7 +462,7 @@ struct ImportService::ClipboardPick {
 
 void ImportService::importClipboard()
 {
-    auto *runner = QThread::create([this] {
+    vgr::EngineWorker::instance().runPooledOffThread([this] {
         ClipboardPick pick;
         if (bps::platform::PlatformAccessor::Installed()) {
             auto &clipboard = bps::platform::PlatformAccessor::Get().Clipboard();
@@ -498,8 +499,6 @@ void ImportService::importClipboard()
         QMetaObject::invokeMethod(this, [this, pick] { applyClipboardRead(pick); },
                                   Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    runner->start();
 }
 
 void ImportService::applyClipboardRead(const ClipboardPick &pick)

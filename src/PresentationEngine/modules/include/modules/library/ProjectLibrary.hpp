@@ -94,7 +94,6 @@ public:
     // A project is removed with its items. A folder's projects and folders go up to the folder's parent.
     Result<void> Delete(std::string_view id);
     Result<void> SetArchived(std::string_view projectId, bool archived);
-    Result<void> SetSectionsCollapsed(std::string_view projectId, bool collapsed);
     Result<void> SetSectionsLocked(std::string_view projectId, bool locked);
     Result<void> SetNotes(std::string_view projectId, std::string_view notes);
 

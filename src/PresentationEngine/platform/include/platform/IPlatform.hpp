@@ -55,6 +55,16 @@ struct Snapshot {
     double cpuTempC = -1.0;     // package / thermal-zone temperature, celsius
 };
 
+// This process's own footprint (what Task Manager's Details tab shows), for the field health record. Cheap: a handful of
+// counters, no enumeration. 0 = this backend cannot measure it.
+struct ProcessUsage {
+    uint64_t privateBytes = 0;      // committed private memory ("Commit size")
+    uint64_t workingSetBytes = 0;   // physical memory in use ("Memory")
+    uint64_t peakPrivateBytes = 0;
+    uint32_t handleCount = 0;
+    double cpuSeconds = 0.0;        // user + kernel time since the process started
+};
+
 // ---------------------------------------------------------------------------
 // Rich system info (§Core Platform Class)
 // ---------------------------------------------------------------------------
@@ -182,6 +192,9 @@ public:
     virtual Snapshot Sample() = 0;
 
     virtual std::vector<OsEvent> PollChanges() { return {}; }
+
+    // This process's memory, handles and CPU time (see ProcessUsage); light enough to call every few seconds.
+    virtual ProcessUsage SampleProcess() { return {}; }
 };
 
 // Platform factory — the only platform-specific symbol the core links.

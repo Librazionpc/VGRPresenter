@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include "core/common/Common.hpp"
 
 namespace bps::library {
 namespace {
@@ -34,7 +35,7 @@ namespace textmatch = bps::search::textmatch;
 
 constexpr const char* kModule = "TheTableLibrary";
 
-// TEMPORARY PERF TRACE (remove with the TheTable*Phases log lines): milliseconds
+// PHASE TRACE (the TheTable*Phases log lines, one per open / query): milliseconds
 // between two steady-clock readings.
 inline long long traceMs(std::chrono::steady_clock::time_point from,
                          std::chrono::steady_clock::time_point to) {
@@ -162,12 +163,6 @@ size_t NearPhrasePosition(std::string_view text, const std::vector<std::string>&
     return std::string_view::npos;
 }
 
-std::string Trim(const std::string& s) {
-    size_t b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string::npos) return {};
-    size_t e = s.find_last_not_of(" \t\r\n");
-    return s.substr(b, e - b + 1);
-}
 
 using textmatch::Lower;   // shared with the Search Engine (see TextMatching.hpp)
 using textmatch::ContainsWord;
@@ -176,7 +171,7 @@ using textmatch::ContainsNearPhrase;
 using textmatch::StartsWord;
 
 int ParagraphDesignator(std::string_view query) {
-    std::string s = Trim(std::string(query));
+    std::string s = TrimBreaks(std::string(query));
     if (s.empty()) return 0;
     const std::string lower = Lower(s);
     // Longest marker first, so "paragraph" is not eaten by "para" or "p".
@@ -184,13 +179,13 @@ int ParagraphDesignator(std::string_view query) {
     for (const char* marker : kMarkers) {
         const size_t len = std::char_traits<char>::length(marker);
         if (lower.rfind(marker, 0) != 0) continue;
-        s = Trim(s.substr(len));
+        s = TrimBreaks(s.substr(len));
         break;
     }
     // A separator a writer may put between the marker and the number ("p.50",
     // "¶ 50", "p:50").
     while (!s.empty() && (s.front() == '.' || s.front() == ':' || s.front() == '#'))
-        s = Trim(s.substr(1));
+        s = TrimBreaks(s.substr(1));
     // Up to three digits: a paragraph is numbered in the hundreds at most, while a
     // YEAR ("1959") must keep searching the text even inside a locked search.
     if (s.empty() || s.size() > 3) return 0;
@@ -228,7 +223,7 @@ SermonName NameFromFileName(const std::string& fileName) {
     if (slash != std::string::npos) base = base.substr(slash + 1);
     const size_t dot = base.find_last_of('.');
     if (dot != std::string::npos) base = base.substr(0, dot);
-    base = Trim(base);
+    base = TrimBreaks(base);
 
     // Year: a 4-digit folder in the path ("downloads/1953/53_0217_X.pdf"). The one nearest the file wins, so a folder far above the
     // sermons ("D:/2024/Sermons/...") cannot override it. Scan path segments.
@@ -258,7 +253,7 @@ SermonName NameFromFileName(const std::string& fileName) {
         ++t;
     title = title.substr(t);
     std::replace(title.begin(), title.end(), '_', ' ');
-    n.title = Trim(Collapse(title));
+    n.title = TrimBreaks(Collapse(title));
     if (n.title.empty()) n.title = base;
     return n;
 }
@@ -337,7 +332,7 @@ std::string SermonCitation(const std::string& year, const std::string& code,
 
 std::string CitationNeedleText(std::string_view handle)
 {
-    const std::string in = Trim(std::string(handle));
+    const std::string in = TrimBreaks(std::string(handle));
     std::string out;
     out.reserve(in.size());
     for (size_t i = 0; i < in.size(); ++i) {
@@ -352,7 +347,7 @@ std::string CitationNeedleText(std::string_view handle)
         }
         out.push_back(static_cast<char>(std::tolower(c)));
     }
-    return Trim(out);
+    return TrimBreaks(out);
 }
 
 constexpr const char* kUnfiledYear = "Unfiled";
@@ -990,7 +985,7 @@ void DropRunningLines(std::vector<std::vector<PdfLine>>& pages) {
     // A bare number that is the page's own number (give or take a cover page or two). A paragraph number standing alone at the top of a
     // page is a different number, so it stays.
     auto pageNumber = [](const std::string& raw, size_t pageIndex) {
-        const std::string t = Trim(NormalizeSpaces(raw));
+        const std::string t = TrimBreaks(NormalizeSpaces(raw));
         if (t.empty() || t.size() > 8) return false;
         int value = 0;
         bool digit = false;
@@ -1046,8 +1041,8 @@ std::string PagesToText(std::vector<std::vector<PdfLine>> pages) {
         std::sort(gaps.begin(), gaps.end());
         const double normal = gaps.empty() ? 0.0 : gaps[gaps.size() / 2];
         for (size_t i = 0; i < lines.size(); ++i) {
-            std::string text = Collapse(Trim(NormalizeSpaces(lines[i].text)));
-            if (!text.empty() && text[0] == '`') text = Trim(text.substr(1));   // a stray paragraph mark
+            std::string text = Collapse(TrimBreaks(NormalizeSpaces(lines[i].text)));
+            if (!text.empty() && text[0] == '`') text = TrimBreaks(text.substr(1));   // a stray paragraph mark
             if (text.empty()) continue;
             // A paragraph number on a line of its own belongs to the line after it: in the middle of a sentence it is dropped, after a
             // finished one it opens the next paragraph.
@@ -1192,14 +1187,14 @@ std::vector<std::string> ParagraphsFromText(const std::string& text) {
     std::vector<std::string> out;
     std::string buf;
     auto flush = [&]() {
-        std::string para = Collapse(Trim(buf));
+        std::string para = Collapse(TrimBreaks(buf));
         buf.clear();
         if (para.size() >= 40) out.push_back(std::move(para));   // page artifacts are short
     };
     std::istringstream in(text);
     std::string line;
     while (std::getline(in, line)) {
-        const std::string t = Trim(line);
+        const std::string t = TrimBreaks(line);
         if (t.empty()) {
             if (!buf.empty()) flush();
         } else {
@@ -1210,8 +1205,8 @@ std::vector<std::string> ParagraphsFromText(const std::string& text) {
     if (!buf.empty()) flush();
     // Degenerate case: everything landed in one bucket below the threshold
     // (a stub file) — keep what is there.
-    if (out.empty() && !Trim(text).empty()) {
-        const std::string para = Collapse(Trim(text));
+    if (out.empty() && !TrimBreaks(text).empty()) {
+        const std::string para = Collapse(TrimBreaks(text));
         if (!para.empty()) out.push_back(para);
     }
     return out;
@@ -1356,7 +1351,7 @@ std::vector<NumberedParagraph> NumberParagraphs(const std::vector<std::string>& 
         const int n = i > 0 ? ParagraphLabel(paragraphs[i], prev) : 0;
         if (n > 0) {
             const size_t sp = paragraphs[i].find(' ');
-            out.push_back({ n, Trim(paragraphs[i].substr(sp + 1)) });
+            out.push_back({ n, TrimBreaks(paragraphs[i].substr(sp + 1)) });
             prev = n;
         } else if (numbered && !out.empty()) {
             out.back().text += "\n\n" + paragraphs[i];
@@ -1417,11 +1412,6 @@ std::string NoteKey(std::string_view bookId, int chapter, int verse) {
     return std::format("{}:{}:{}", bookId, chapter, verse);
 }
 
-int64_t NowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
 } // namespace
 
 Result<void> TheTableLibrary::AddNote(std::string_view bookId, int chapter, int verse,
@@ -1902,7 +1892,7 @@ void ReadUserSections(std::string_view notesText, std::string_view highlightsTex
 } // namespace
 
 Result<void> TheTableLibrary::Load() {
-    // TEMPORARY PERF TRACE (the 13 s library open): every phase of the open is
+    // PHASE TRACE (the 13 s library open): every phase of the open is
     // timed and logged as one TheTableLoadPhases line at the end.
     const auto traceStart = std::chrono::steady_clock::now();
     long long mappedWriteMs = 0;
@@ -2186,7 +2176,7 @@ Result<void> TheTableLibrary::Load() {
     ++libraryRevision_;
 
     if (!bodyOk || damaged) {   // first run, or a store just set aside
-        // TEMPORARY PERF TRACE (nothing was loaded: the empty path only).
+        // PHASE TRACE (nothing was loaded: the empty path only).
         const auto traceEnd = std::chrono::steady_clock::now();
         Logger::Instance().Info(std::format(
             "TheTableLoadPhases empty read={} ms ({} MB) fileSetup={} ms parse={} ms (json {} ms, chapter build {} ms, mapped write {} ms, lowercase {} ms / {} MB) map={} ms total={} ms",
@@ -2201,7 +2191,7 @@ Result<void> TheTableLibrary::Load() {
               [](const TheTableBook& a, const TheTableBook& b) { return a.order < b.order; });
     notes_ = std::move(loadedNotes);
     highlights_ = std::move(loadedHighlights);
-    // TEMPORARY PERF TRACE: where the open's milliseconds went.
+    // PHASE TRACE: where the open's milliseconds went.
     {
         const auto commitEnd = std::chrono::steady_clock::now();
         size_t sermons = 0;
@@ -2724,7 +2714,7 @@ Result<size_t> TheTableLibrary::IndexVocabularyWithSearchEngine(const std::atomi
             traceMs(cachedStart, cachedEnd), traceMs(cachedStart, cachedEnd), total), kModule);
         return total;
     }
-    // TEMPORARY PERF TRACE: the word-list pass runs while the pane is usable, so
+    // PHASE TRACE: the word-list pass runs while the pane is usable, so
     // its length and phases are part of "the first search feels dead".
     const auto wordListStart = std::chrono::steady_clock::now();
     Logger::Instance().Info(std::format("The Table word list started ({} sermons)", total), kModule);
@@ -2795,7 +2785,7 @@ Result<size_t> TheTableLibrary::IndexVocabularyWithSearchEngine(const std::atomi
         if (auto written = WriteCachePayload(wordsForCache, blooms); !written.ok())
             Logger::Instance().Warning("The Table cache was not written: " + written.error().message, kModule);
     }
-    // TEMPORARY PERF TRACE: the word-list pass, phase by phase.
+    // PHASE TRACE: the word-list pass, phase by phase.
     {
         const auto wordListEnd = std::chrono::steady_clock::now();
         Logger::Instance().Info(std::format(
@@ -2940,7 +2930,7 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
                                                           const std::function<bool()>& cancelled) const {
     if (cancelled && cancelled())
         return std::vector<TheTableSearchHit>{};
-    // TEMPORARY PERF TRACE (the first search "feels dead"): where one query's
+    // PHASE TRACE (the first search "feels dead"): where one query's
     // time goes. Logged as one TheTableSearchPhases line at the end.
     const auto traceSearchStart = std::chrono::steady_clock::now();
     const int wantedParagraph = ParagraphDesignator(query);
@@ -3154,10 +3144,6 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
 
     struct Acc { const TheTableVerse* v; const TheTableBook* b; const TheTableChapter* ch; int score; bool spanned; bool phrase; int run; int sermonRank; };
     std::vector<Acc> hits;
-    // TEMPORARY PERF TRACE: the three costs inside one sermon's scan (microseconds).
-    long long traceLowerUs = 0;
-    long long traceMaskUs = 0;
-    long long traceCollectUs = 0;
     auto scanChapter = [&](const TheTableBook& book, const TheTableChapter& ch, int sermonRank) {
         // The lowercase text of THIS sermon only, dropped when the scan of it ends. It used to be kept for every
         // sermon after the first search (a second copy of the whole library: ~100 MB resident for good); lowercasing
@@ -3167,7 +3153,6 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
         // on every keystroke — the trace measured that copy at 5.6 s of a 6.5 s search. `owned` is the fallback for a
         // paragraph with no copy (a library below the mapping threshold, or one imported since the load); it is reserved
         // up front so no string ever moves while `hay` points into it.
-        const auto traceLowerStart = std::chrono::steady_clock::now();
         std::vector<std::string> owned;
         std::vector<std::string_view> hay;
         hay.reserve(ch.verses.size());
@@ -3183,8 +3168,6 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
                 hay.push_back(owned.back());
             }
         }
-        traceLowerUs += traceUs(traceLowerStart, std::chrono::steady_clock::now());
-        const auto traceMaskStart = std::chrono::steady_clock::now();
         const size_t n = ch.verses.size();
         std::vector<std::string_view> spans;
         std::string_view spanSegs[2]{};
@@ -3215,8 +3198,6 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
             bm[i] = m;
             wm[i] = w;
         }
-        traceMaskUs += traceUs(traceMaskStart, std::chrono::steady_clock::now());
-        const auto traceCollectStart = std::chrono::steady_clock::now();
         std::vector<unsigned> bx(n, 0u);
         for (size_t i = 0; i < n && !bonusWords.empty(); ++i) {
             unsigned b = 0;
@@ -3370,7 +3351,6 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
                 }
             }
         }
-        traceCollectUs += traceUs(traceCollectStart, std::chrono::steady_clock::now());
     };
     int rank = 0;
     for (const TheTableBook& book : books_) {
@@ -3491,15 +3471,14 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
     }
     // The pointer-phase pair (declared above the code gather) releases here at
     // function exit — every Acc/CodeCand pointer is already materialized.
-    // TEMPORARY PERF TRACE: one line per full-library query.
+    // One line per full-library query: where its time went (four clock reads a query, none per sermon).
     {
         const auto traceSearchEnd = std::chrono::steady_clock::now();
         Logger::Instance().Info(std::format(
-            "TheTableSearchPhases \"{}\" total={} ms resolve={} ms lockWait={} ms scan={} ms (lowercase={} ms masks={} ms collect={} ms) tail={} ms hits={} terms={} exactBlooms={}",
+            "TheTableSearchPhases \"{}\" total={} ms resolve={} ms lockWait={} ms scan={} ms tail={} ms hits={} terms={} exactBlooms={}",
             std::string(query), traceMs(traceSearchStart, traceSearchEnd),
             traceMs(traceSearchStart, traceResolveEnd),
             traceMs(traceLockStart, traceLockEnd), traceMs(traceLockEnd, traceScanEnd),
-            traceLowerUs / 1000, traceMaskUs / 1000, traceCollectUs / 1000,
             traceMs(traceScanEnd, traceSearchEnd), out.size(), terms.size(),
             exactWordBloomsReady_ ? 1 : 0), kModule);
     }

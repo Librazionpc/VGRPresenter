@@ -133,10 +133,9 @@ public:
                                const QString &resolution, const QString &refresh,
                                const QString &testPattern = QStringLiteral("none"));
     Q_INVOKABLE void addOutput();
-    // Refuses for the Main Output (see kMainOutputName in the .cpp) — the
-    // UI hides the Delete affordance for it; this is the model-side backstop.
+    // Refuses for the Main Output — the UI hides the Delete affordance for it;
+    // this is the model-side backstop.
     Q_INVOKABLE void removeOutput(int index);
-    Q_INVOKABLE bool isMainOutput(int index) const;
     Q_INVOKABLE void setActive(int index);
     // Returns false when disabling this row would leave no enabled output.
     Q_INVOKABLE bool setEnabled(int index, bool on);
@@ -149,10 +148,8 @@ public:
     Q_INVOKABLE void setTestPattern(int index, const QString &pattern);
     // Assign a style by row (the picker's natural currency; "" = None).
     Q_INVOKABLE void setStyle(int index, const QString &styleId);
-    Q_INVOKABLE void toggleContent(int index, const QString &key);
 
     // ---- Stable identity (see OutputItem::id) ----
-    Q_INVOKABLE QString stableIdFor(int row) const;
     Q_INVOKABLE int rowForStableId(const QString &id) const;
 
     // Snapshot for edit dialogs — one QVariantMap per output with the same
@@ -177,7 +174,6 @@ public:
     Q_INVOKABLE void setScreenName(int index, const QString &screenName);
     Q_INVOKABLE void setBoundsLocked(int index, bool locked);
     Q_INVOKABLE void setStayOnTop(int index, bool stayOnTop);
-    Q_INVOKABLE void setFullscreenOutput(int index, bool fullscreen);
     Q_INVOKABLE void setAudioDevice(int index, const QString &deviceId);
     // Wire a REC / STREAM row to a preset ("" = none). Persisted; re-asks Routing,
     // because a stream preset's target is part of the row's output node.
@@ -187,7 +183,6 @@ public:
     void detachPresetEverywhere(const QString &presetId);
     // A preset was edited: rows that wear it re-read.
     void presetChanged(const QString &presetId);
-    Q_INVOKABLE void setVideoMode(int index, const QString &mode);
     Q_INVOKABLE void setShowOverlay(int index, bool on);
     Q_INVOKABLE void setShowMedia(int index, bool on);
     void setRoutedVideoBuses(const QVector<int> &busNumberByRow,

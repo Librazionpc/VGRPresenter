@@ -7,20 +7,11 @@
 #include <algorithm>
 #include <chrono>
 #include <format>
+#include "core/common/Common.hpp"
 
 namespace bps::project {
 
 namespace {
-int64_t MsNow() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
-std::string GenerateId() {
-    auto t = std::chrono::high_resolution_clock::now().time_since_epoch().count();
-    uint64_t v = static_cast<uint64_t>(t) ^ (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&v)) << 13);
-    return std::format("tpl-{:x}", v);
-}
 } // namespace
 
 TemplateManager& TemplateManager::Instance() {
@@ -34,7 +25,7 @@ Result<std::string> TemplateManager::Create(std::string_view name, std::string_v
     if (!src.ok()) return src.error();
 
     ProjectTemplate t;
-    t.id = GenerateId();
+    t.id = GenerateTaggedId("tpl", 13);
     t.name = std::string(name);
     t.description = std::string(description);
     t.sourceProjectId = std::string(sourceProjectId);

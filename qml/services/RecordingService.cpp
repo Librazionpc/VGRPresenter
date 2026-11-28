@@ -387,28 +387,6 @@ void RecordingService::stopRecording()
     });
 }
 
-void RecordingService::togglePause()
-{
-    if (!recording_)
-        return;
-    const QString id = recordingId_;
-    const bool wasPaused = paused_;
-    vgr::EngineWorker::instance().runOffThread([this, id, wasPaused] {
-        auto &rec = rr::RecordingEngine::Instance();
-        auto r = wasPaused ? rec.ResumeRecording(id.toStdString())
-                           : rec.PauseRecording(id.toStdString());
-        vgr::EngineWorker::onInterfaceThread(this, [this, r] {
-            if (!r.ok()) {
-                toast(QStringLiteral("Pause failed: %1")
-                          .arg(QString::fromStdString(r.error().message)));
-                return;
-            }
-            refreshStatus();
-            emit recordingChanged();
-        });
-    });
-}
-
 void RecordingService::addMarker(const QString &label)
 {
     if (!recording_)

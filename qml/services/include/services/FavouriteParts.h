@@ -123,25 +123,14 @@ inline QVariantMap row(QVariantMap part, const QString &unitCitation)
 // record carries them verbatim, the helpers here give them meaning.
 namespace readparts {
 
-// Every run in `runs`, plus [first, last] when first > 0, sorted and merged (touching runs
-// become one). The ONE primitive the rest are written on.
-inline QVariantList folded(const QVariantList &runs, int first = 0, int last = 0)
+// Sort and merge loose [first, last] pairs into the runs the tabs store: one sort, one
+// merge pass, whatever the input. THE one primitive the rest are written on.
+inline QVariantList mergedFrom(QVector<QPair<int, int>> all)
 {
-    QVector<QPair<int, int>> all;
-    const auto note = [&all](int a, int b) {
-        if (a <= 0)
-            return;
-        all.append({a, b < a ? a : b});
-    };
-    for (const QVariant &v : runs) {
-        const QVariantList run = v.toList();
-        if (run.size() >= 2)
-            note(run.at(0).toInt(), run.at(1).toInt());
-    }
-    note(first, last);
     std::sort(all.begin(), all.end(),
               [](const QPair<int, int> &x, const QPair<int, int> &y) { return x.first < y.first; });
     QVariantList out;
+    out.reserve(all.size());
     for (const QPair<int, int> &run : std::as_const(all)) {
         if (!out.isEmpty()) {
             QVariantList back = out.last().toList();
@@ -160,6 +149,25 @@ inline QVariantList folded(const QVariantList &runs, int first = 0, int last = 0
     return out;
 }
 
+// Every run in `runs`, plus [first, last] when first > 0, sorted and merged (touching runs
+// become one).
+inline QVariantList folded(const QVariantList &runs, int first = 0, int last = 0)
+{
+    QVector<QPair<int, int>> all;
+    all.reserve(runs.size() + 1);
+    for (const QVariant &v : runs) {
+        const QVariantList run = v.toList();
+        if (run.size() < 2)
+            continue;
+        const int a = run.at(0).toInt();
+        if (a > 0)
+            all.append({a, qMax(run.at(1).toInt(), a)});
+    }
+    if (first > 0)
+        all.append({first, last < first ? first : last});
+    return mergedFrom(std::move(all));
+}
+
 // A whole paragraph, or a stretch the reader worked straight through (23, 30): one run.
 inline QVariantList added(const QVariantList &runs, int first, int last)
 {
@@ -167,25 +175,28 @@ inline QVariantList added(const QVariantList &runs, int first, int last)
 }
 
 // A picked set of paragraphs (the pane's `selected`): sparse or progressive, same call —
-// adjacent numbers meet in one run.
+// adjacent numbers meet in one run. ONE sort-and-merge for the whole pick: the numbers used to be
+// folded in one at a time, which re-sorted and re-merged the entire list once per number (a
+// 30-paragraph read paid for 30 of them, and `includedLabel` for a whole sermon paid for one pass
+// per paragraph again).
 inline QVariantList added(const QVariantList &runs, const QVariantList &numbers)
 {
-    QVariantList out = runs;
+    QVector<QPair<int, int>> all;
+    all.reserve(runs.size() + numbers.size());
+    for (const QVariant &v : runs) {
+        const QVariantList run = v.toList();
+        if (run.size() < 2)
+            continue;
+        const int a = run.at(0).toInt();
+        if (a > 0)
+            all.append({a, qMax(run.at(1).toInt(), a)});
+    }
     for (const QVariant &n : numbers) {
         const int number = n.toInt();
         if (number > 0)
-            out = folded(out, number, number);
+            all.append({number, number});
     }
-    return out;
-}
-
-// The same book read in two places (this run's pick, the file's): reads only ever add, so the
-// answer is their union — neither side can lose ground the other already covered.
-inline QVariantList united(const QVariantList &a, const QVariantList &b)
-{
-    QVariantList all = a;
-    all += b;
-    return folded(all);
+    return mergedFrom(std::move(all));
 }
 
 inline bool contains(const QVariantList &runs, int number)

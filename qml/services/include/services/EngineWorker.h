@@ -9,6 +9,7 @@
 #include <utility>
 
 class QThread;
+class QThreadPool;
 
 namespace vgr {
 class EngineWorker : public QObject
@@ -23,6 +24,12 @@ public:
     void runOffThread(std::function<void()> fn);
 
     void runOffThreadCancellable(const bps::JobTicketPtr &ticket, std::function<void()> fn);
+
+    // Short jobs that may run SIDE BY SIDE — a search, a chapter read, a pick's slides, a small write. They used to
+    // start a brand-new thread per call (one per keystroke while typing) that nothing waited for at quit, so a scan
+    // still running could read an engine shutdown() had already let go. A small pool of reused threads instead,
+    // drained by shutdown() before the engines are torn down. `fn` must capture by value.
+    void runPooledOffThread(std::function<void()> fn);
 
     template <typename F>
     static void onInterfaceThread(QObject *host, F &&fn)
@@ -39,6 +46,7 @@ private:
     ~EngineWorker() override;
 
     QThread *thread_ = nullptr;      // created lazily on the first runOffThread
+    QThreadPool *pool_ = nullptr;   // runPooledOffThread's threads (made in the constructor)
     QObject *worker_ = nullptr;      // lives on thread_
     bool shuttingDown_ = false;      // set by shutdown(): no new hand-offs
 };

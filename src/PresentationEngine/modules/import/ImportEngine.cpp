@@ -15,16 +15,13 @@
 #include <format>
 #include <map>
 #include <mutex>
+#include "core/common/Common.hpp"
 
 namespace bps::import {
 namespace {
 constexpr const char* kModule = "ImportEngine";
 using J = json::Value;
 
-std::string Lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
 
 ImportFormat Fmt(std::string id, std::string name, std::vector<std::string> ext, ImportKind kind, std::string section, bool available,
                  std::string icon = {}, bool primary = false, std::string tutorial = {}, std::string description = {}) {
@@ -360,13 +357,6 @@ std::string ItemsText(const J& items) {
     return out;
 }
 
-std::string_view Trim(std::string_view value) {
-    while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front())))
-        value.remove_prefix(1);
-    while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))
-        value.remove_suffix(1);
-    return value;
-}
 
 std::map<std::string, std::string> FreeShowCss(std::string_view style) {
     std::map<std::string, std::string> properties;

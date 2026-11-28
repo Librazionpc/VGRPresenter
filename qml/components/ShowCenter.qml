@@ -104,6 +104,7 @@ Item {
     onShowChanged: {
         // A (new or reloaded) show fills in batches; an edit only clamps — see builtSlides.
         root.renderSlideCache = ({})
+        root.resolvedBatch = ({ key: "", slides: ({}), lengths: ({}) })
         if (stageFirstPending && show) {
             stageFirstPending = false
             Qt.callLater(() => root.stageFirstSlide())
@@ -147,7 +148,7 @@ Item {
         return copy
     }
     readonly property var categoryTemplateDesign: {
-        root.templateCatalogRevision
+        Deps.on(root.templateCatalogRevision)
         const id = root.showTemplateId
         if (id === "") return null
         try {
@@ -345,6 +346,36 @@ Item {
     // The composition for one slide is ~19 ms, so a grid of 38 resolved the same slides over and over
     // (open, reload, edit, view switch). The cache is keyed on everything this answer depends on.
     property var renderSlideCache: ({})
+    // EVERY SLIDE RESOLVED AGAINST THE TEMPLATE IN ONE CALL. renderSlide used to deep-copy the whole show (a JSON round
+    // trip) and hand it to the engine for each slide it missed — a grid of n slides converted the show n times over.
+    // `renderShow` is that resolved show (made once per template), and the first miss resolves all its slides at once.
+    // Mutated in place (no change signal: nothing binds to it); dropped with the show (onShowChanged / onSlidesChanged).
+    // A slide whose words have changed since (its length differs) is resolved again on its own.
+    property var resolvedBatch: ({ key: "", slides: ({}), lengths: ({}) })
+    onSlidesChanged: root.resolvedBatch = ({ key: "", slides: ({}), lengths: ({}) })
+    function contentLength(slide) {
+        return String(slide?.blocks?.[SlideSplit.contentBlockIndex(slide)]?.text ?? "").length
+    }
+    function resolvedForTemplate(slide, batchKey) {
+        const batch = root.resolvedBatch
+        const id = String(slide.id ?? "")
+        if (batch.key !== batchKey) {
+            const ids = (root.slides ?? []).map((s) => String(s.id ?? ""))
+            batch.key = batchKey
+            batch.slides = ShowService.resolveSlides(root.renderShow, ids, "")
+            const lengths = {}
+            for (const s of (root.slides ?? []))
+                lengths[String(s.id ?? "")] = root.contentLength(s)
+            batch.lengths = lengths
+        }
+        const stored = (root.slides ?? []).find((s) => String(s.id ?? "") === id)
+        if (batch.slides[id] === undefined || (stored && batch.lengths[id] !== root.contentLength(stored))) {
+            batch.slides[id] = ShowService.resolveSlide(root.renderShow, id, "")
+            if (stored)
+                batch.lengths[id] = root.contentLength(stored)
+        }
+        return batch.slides[id]
+    }
     function renderSlide(slide, forStage) {
         if (!slide || !root.show)
             return slide
@@ -376,8 +407,8 @@ Item {
                        + "|" + root.styleRevision + "|" + root.templateCatalogRevision
         if (root.renderSlideCache[cacheKey] !== undefined)
             return root.renderSlideCache[cacheKey]
-        const resolvedShow = root.resolvedShow(design)
-        const resolved = ShowService.resolveSlide(resolvedShow, String(slide.id ?? ""), "")
+        const resolved = root.resolvedForTemplate(slide, designId + "|" + String(root.item?.ref ?? "")
+                                                  + "|" + root.styleRevision + "|" + root.templateCatalogRevision)
         if (!resolved || resolved.visible === false)
             return slide
         let blocks = resolved.blocks ?? slide.blocks ?? []

@@ -277,11 +277,6 @@ QHash<int, QByteArray> VideoSourceListModel::roleNames() const
     };
 }
 
-void VideoSourceListModel::addSource()
-{
-    addSourceWith(QStringLiteral(""), QStringLiteral("camera"), QStringLiteral(""), 75, false);
-}
-
 namespace {
 // A media source IS its file: until somebody renames it, its name is the file's name (no extension).
 QString fileTitleOf(const QString &path)

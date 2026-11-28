@@ -79,4 +79,12 @@ void ReportLayerState(const std::string& sceneId, const std::string& label, std:
 void AddCompositorLayers(rendering::RenderEngine& engine, const std::string& sceneId,
                          const rendering::Size& size, bool showOverlay = true,
                          bool showMedia = true);
+
+// ---- a scene was just (re)created ------------------------------------------
+// The render engine retires slide scenes nobody draws (SceneGraph), and the builder makes them again
+// under the same id when they come back. What this file remembers per scene id (the overlay objects
+// already added, the bus planes, the layer-state log) belongs to the OLD scene: kept, a rebuilt scene
+// would skip its overlays ("already current"). Call right after CreateScene. Every so often it also
+// drops what it remembers for ids whose scene is gone, so those tables stay as small as the graph.
+void ForgetSceneState(rendering::RenderEngine& engine, const std::string& sceneId);
 } // namespace bps::presentation

@@ -57,13 +57,9 @@ public:
     Q_INVOKABLE QString createDesign(const QString &name = QString(), const QString &categoryId = QString());
     Q_INVOKABLE QString duplicateDesign(const QString &id);
     Q_INVOKABLE bool renameDesign(const QString &id, const QString &name);
-    Q_INVOKABLE bool setDesignColor(const QString &id, const QString &color);
     Q_INVOKABLE bool setDesignCategory(const QString &id, const QString &categoryId);
     // Templates: the kind of show category it fits ("song", "notes", "scripture"...).
     Q_INVOKABLE bool setDesignContentType(const QString &id, const QString &contentType);
-    Q_INVOKABLE bool setDesignLocked(const QString &id, bool locked);
-    Q_INVOKABLE bool setDesignPlaceUnderSlide(const QString &id, bool under);
-    Q_INVOKABLE bool setDesignDuration(const QString &id, double seconds);
     Q_INVOKABLE bool deleteDesign(const QString &id);
     Q_INVOKABLE QString createCategory(const QString &name, const QString &icon = QString());
     Q_INVOKABLE bool renameCategory(const QString &id, const QString &name);

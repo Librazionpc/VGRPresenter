@@ -95,6 +95,8 @@ public:
     Result<void> SetThreadAffinity(std::thread& thread, unsigned cpu) override;
     Result<void> SetThreadAffinityById(uint64_t nativeThreadId, unsigned cpu) override;
     Result<void> SetCurrentThreadPriority(int priority) override;
+    // Qt has no affinity query: the native adapter's answer, capped by Qt's own count.
+    unsigned AvailableCpus() const override;
 
 private:
     IThreading& native_;

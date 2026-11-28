@@ -5,6 +5,7 @@
 #include <QThreadPool>
 
 #include "services/EngineBridge.h"
+#include "services/EngineWorker.h"
 #include "services/MediaLibraryService.h"
 #include "services/EventBus.h"
 #include "services/ShowService.h"
@@ -15,9 +16,11 @@
 #include "modules/search/TextMatching.hpp"
 #include "modules/songs/SongEngine.hpp"
 #include "services/TheTableService.h"
+#include "services/QmlStrings.h"
 
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QRegularExpression>
 #include <QFileInfo>
@@ -185,7 +188,6 @@ void take(QVariantList &out, std::vector<Scored> &found, int limit)
         out.append(found[size_t(i)].second);
 }
 
-QString qstr(const std::string &s) { return QString::fromStdString(s); }
 
 struct SettingEntry { const char *label; const char *section; const char *key; };
 constexpr SettingEntry kSettings[] = {
@@ -275,7 +277,7 @@ QString referenceLabel(const bb::PassageRef &ref, const QString &book)
 QString bibleLabel(const std::string &bibleId) { return qstr(bibleId).toUpper(); }
 
 // Reads one Bible file into the engine. Format comes from the file extension.
-bool importOne(const QString &path, QString *why)
+bool importOne(const QString &path, QString *why, const std::function<bool()> &cancelled)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -285,8 +287,10 @@ bool importOne(const QString &path, QString *why)
     const QByteArray data = file.readAll();
     QString ext = QFileInfo(path).suffix().toLower();
     if (ext == QLatin1String("sfm")) ext = QStringLiteral("usfm");
+    bb::ImportOptions options;
+    options.cancelled = cancelled;
     auto r = bb::BibleEngine::Instance().Import(std::string_view(data.constData(), size_t(data.size())),
-                                                ext.toStdString(), {});
+                                                ext.toStdString(), options);
     if (!r.ok()) {
         if (why) *why = qstr(r.error().message);
         return false;
@@ -339,7 +343,7 @@ void SearchService::refreshBiblesOffThread() const
         return;
     biblesInFlight_ = true;
     QPointer<SearchService> guard(const_cast<SearchService *>(this));
-    QThreadPool::globalInstance()->start([guard]() {
+    vgr::EngineWorker::instance().runPooledOffThread([guard]() {
         const QStringList ids = guard ? guard->readBibles() : QStringList();
         if (!guard)
             return;
@@ -373,7 +377,7 @@ void SearchService::refreshResolveWordsOffThread(const QString &text) const
         return;
     wordsInFlight_.insert(text);
     QPointer<SearchService> guard(const_cast<SearchService *>(this));
-    QThreadPool::globalInstance()->start([guard, text]() {
+    vgr::EngineWorker::instance().runPooledOffThread([guard, text]() {
         if (!guard)
             return;
         const QVariantList rows = guard->readResolveWords(text);
@@ -422,7 +426,8 @@ QVariantList SearchService::readResolveWords(const QString &text) const
 
 void SearchService::resolveWordsAsync(const QString &text, int token)
 {
-    auto *runner = QThread::create([this, text, token] {
+    latestResolveToken_ = token;   // newest request wins (set before the job can look)
+    vgr::EngineWorker::instance().runPooledOffThread([this, text, token] {
         if (token != latestResolveToken_.load(std::memory_order_acquire))
             return;
         const QVariantList rows = readResolveWords(text);
@@ -431,9 +436,6 @@ void SearchService::resolveWordsAsync(const QString &text, int token)
                 emit wordsResolved(token, rows);
         }, Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    latestResolveToken_ = token;   // newest request wins
-    runner->start();
 }
 
 QVariantList SearchService::searchSettings(const QString &text, int limit) const
@@ -468,7 +470,7 @@ void SearchService::refreshFullVerseOffThread(const QString &bibleId, const QStr
         return;
     verseInFlight_.insert(key);
     QPointer<SearchService> guard(const_cast<SearchService *>(this));
-    QThreadPool::globalInstance()->start([guard, bibleId, bookId, chapter, verse, key]() {
+    vgr::EngineWorker::instance().runPooledOffThread([guard, bibleId, bookId, chapter, verse, key]() {
         if (!guard)
             return;
         const QString text = guard->readFullVerse(bibleId, bookId, chapter, verse);
@@ -522,7 +524,7 @@ void SearchService::refreshAggregateOffThread(const QString &text, int perKind, 
         return;
     aggregateInFlight_.insert(key);
     QPointer<SearchService> guard(const_cast<SearchService *>(this));
-    QThreadPool::globalInstance()->start([guard, text, perKind, exactWords, key]() {
+    vgr::EngineWorker::instance().runPooledOffThread([guard, text, perKind, exactWords, key]() {
         if (!guard)
             return;
         const QVariantList rows = guard->readSearch(text, perKind, exactWords);
@@ -846,7 +848,8 @@ void SearchService::searchAsync(const QString &text, int perKind, int token, boo
 {
     VGR_CALL_TRACE("SearchService.searchAsync");
     static std::mutex asyncSearchMutex;
-    auto *runner = QThread::create([this, text, perKind, token, exactWords] {
+    latestToken_ = token;   // newest request wins (set before the job can look; it also cancels the running scan)
+    vgr::EngineWorker::instance().runPooledOffThread([this, text, perKind, token, exactWords] {
         if (token != latestToken_.load(std::memory_order_acquire))
             return;
         std::unique_lock<std::mutex> searchLock(asyncSearchMutex);
@@ -867,9 +870,6 @@ void SearchService::searchAsync(const QString &text, int perKind, int token, boo
                 emit resultsReady(token, rows);
         }, Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    latestToken_ = token;   // newest request wins
-    runner->start();
 }
 
 // ===========================================================================
@@ -919,11 +919,14 @@ void SearchService::loadBibles()
     loading_ = true;
     refreshBiblesOffThread();   // the notify comes with the fresh published list
 
-    QThread *thread = QThread::create([files] {
+    QThread *thread = QThread::create([this, files] {
         for (const QString &path : files) {
             QString why;
-            if (!importOne(path, &why))
+            if (!importOne(path, &why, [this] { return closing_.load(std::memory_order_relaxed); })) {
+                if (closing_.load(std::memory_order_relaxed))
+                    break;   // quitting: the remaining files are not read either
                 qWarning().noquote() << "Bible import skipped:" << path << "-" << why;
+            }
         }
     });
     loader_ = thread;
@@ -937,8 +940,8 @@ void SearchService::loadBibles()
 
 bool SearchService::importBibleFile(const QString &path)
 {
-    if (!EngineBridge::instance().booted() || importing_)
-        return false;
+    if (!EngineBridge::instance().booted() || importing_ || closing_.load(std::memory_order_relaxed))
+        return false;   // no import may start once shutdown() has joined the last one
 
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -963,6 +966,7 @@ bool SearchService::importBibleFile(const QString &path)
         // one of 31k verses would flood the GUI loop for nothing.
         const auto ticks = std::make_shared<std::atomic<int>>(0);
         bb::ImportOptions options;
+        options.cancelled = [this] { return closing_.load(std::memory_order_relaxed); };
         options.onProgress = [this, ticks](size_t done, size_t total, std::string_view book) {
             if (done != total && ticks->fetch_add(1) % 50 != 0)
                 return;
@@ -994,15 +998,29 @@ bool SearchService::importBibleFile(const QString &path)
     });
     loader_ = worker;
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);
-    // Quitting mid-import must not destroy a running thread (same as The Table's import).
-    connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, worker,
-            [worker] { worker->wait(20000); });
+    // Nothing is waited for here: SearchService::shutdown() (aboutToQuit, before
+    // the engine teardown) cancels this import and joins it — see the header.
     worker->start();
     return true;
 }
 
 void SearchService::shutdown()
 {
-    if (loader_)
-        (void)loader_->wait(2000);
+    // The ONE join that keeps a Bible import from reading the engine after
+    // Kernel::Shutdown() has cleared it: main.cpp calls this before the engine
+    // goes down, and the import is the only work here that owns its thread.
+    // The import polls closing_ before each verse, so once indexing is under way
+    // this waits out a single verse; only the provider parse of the file being
+    // read cannot be interrupted (the old 20 s ceiling sat in a later
+    // aboutToQuit handler, i.e. AFTER the teardown, so it delayed the exit
+    // without protecting anything).
+    closing_.store(true, std::memory_order_relaxed);
+    if (!loader_)
+        return;
+    QElapsedTimer clock;
+    clock.start();
+    loader_->wait();
+    if (clock.elapsed() > 250)
+        qInfo().noquote() << QStringLiteral("SearchService: the Bible import stopped after %1 ms")
+                                 .arg(clock.elapsed());
 }

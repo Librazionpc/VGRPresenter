@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <format>
 #include <utility>
+#include "core/common/Common.hpp"
 
 namespace bps::presentation {
 namespace {
@@ -19,12 +20,6 @@ namespace textmatch = bps::search::textmatch;
 
 constexpr const char* kModule = "ShowLibrary";
 
-std::string Lower(std::string_view s) {
-    std::string out(s);
-    std::transform(out.begin(), out.end(), out.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return out;
-}
 
 // Last path component of a full path (either separator).
 std::string LeafName(const std::string& path) {
@@ -48,10 +43,6 @@ std::string Norm(std::string path) {
     return path;
 }
 
-int64_t NowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch()).count();
-}
 
 constexpr const char* kDeletedFolder = ".deleted";
 

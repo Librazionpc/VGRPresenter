@@ -107,6 +107,10 @@ public:
     Q_INVOKABLE QVariantMap preview(const QString &bibleId, const QString &bookId, int chapter, const QVariantList &verses) const;
     // Every slide the passage needs (verses shared out by the options): [{ title, blocks }] - what "Convert to show" builds.
     Q_INVOKABLE QVariantList slides(const QString &bibleId, const QString &bookId, int chapter, const QVariantList &verses) const;
+    // The same, but ONE GROUP PER VERSE - [{ number, slides }] - for a show that must represent each read piece on its
+    // own slides. The chapter and the template are read ONCE for the whole selection: building it by calling slides()
+    // once per verse re-read the chapter and re-cut the template for every verse of the passage.
+    Q_INVOKABLE QVariantList slidesEach(const QString &bibleId, const QString &bookId, int chapter, const QVariantList &verses) const;
 
     // ---- user data (REAL, engine-stored — docs/specs/24 §User data) -------
     // Notes and highlights live in the ENGINE (AddNote/SetHighlight, stored

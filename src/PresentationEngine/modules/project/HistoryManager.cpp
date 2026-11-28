@@ -4,15 +4,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include "core/common/Common.hpp"
 
 namespace bps::project {
 
 namespace {
-int64_t MsNow() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
 json::Value EntryToJson(const HistoryManager::Entry& e) {
     json::Value::Object o;
     o["projectId"] = json::Value::String(e.projectId);

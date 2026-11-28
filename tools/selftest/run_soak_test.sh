@@ -18,6 +18,11 @@
 # Usage:  bash tools/selftest/run_soak_test.sh [minutes=5] [burners=<cores/2>] [query=47-1100X]
 #         burners=0 is the quiet baseline; the default loads half the cores, 16 loads all of a 16-thread machine.
 #
+# A MODEST MACHINE ON A FAST ONE (tools/selftest/lowend_limits.ps1): LOWEND_CORES=N pins the app AND every burner to
+# the first N logical CPUs (a dual-core laptop: LOWEND_CORES=2 with burners=2), LOWEND_WS_MB=M caps the app's physical
+# memory so the rest pages, as on an 8 GB machine with a browser open. E.g.
+#         LOWEND_CORES=2 LOWEND_WS_MB=700 bash tools/selftest/run_soak_test.sh 4 2
+#
 # VERDICT (last line):
 #   SOAK: PASS  memory / handles / threads flat, lag under the limits
 #   SOAK: FAIL memory|handles|threads|lag|stalls|notrun — with the numbers above it
@@ -93,6 +98,21 @@ for _w in $(seq 1 60); do
     [ -n "$(app_pids)" ] && break
     sleep 1
 done
+if [ -n "${LOWEND_CORES:-}${LOWEND_WS_MB:-}" ]; then
+    LIMITS_PS="$(cygpath -w "$HERE/lowend_limits.ps1" 2>/dev/null || echo "$HERE/lowend_limits.ps1")"
+    for _pid in $(app_pids); do
+        powershell -NoProfile -ExecutionPolicy Bypass -File "$LIMITS_PS" -ProcessId "$_pid" \
+            -Cores "${LOWEND_CORES:-0}" -WorkingSetMB "${LOWEND_WS_MB:-0}" | tr -d '\r'
+    done
+    if [ -n "${LOWEND_CORES:-}" ]; then
+        for b in "${BURNER_PIDS[@]:-}"; do
+            [ -z "$b" ] && continue
+            WINPID="$(cat /proc/$b/winpid 2>/dev/null)"
+            [ -n "$WINPID" ] && powershell -NoProfile -ExecutionPolicy Bypass -File "$LIMITS_PS" -ProcessId "$WINPID" \
+                -Cores "$LOWEND_CORES" | tr -d '\r'
+        done
+    fi
+fi
 while :; do
     NOW=$(date +%s)
     [ "$NOW" -ge "$DEADLINE" ] && break

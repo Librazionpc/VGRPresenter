@@ -55,15 +55,6 @@ Result<void> AcceptBlocks(std::vector<ContentBlock>& blocks) {
     return CheckBlocks(blocks);
 }
 
-template <typename T>
-void MoveTo(std::vector<T>& items, size_t from, size_t to) {
-    to = std::min(to, items.size() - 1);
-    if (from == to) return;
-    T item = std::move(items[from]);
-    items.erase(items.begin() + static_cast<long>(from));
-    items.insert(items.begin() + static_cast<long>(to), std::move(item));
-}
-
 } // namespace
 
 // ============================================================================
@@ -81,22 +72,6 @@ Result<std::string> ShowEditor::AddCategory(Presentation& show, Category categor
     return show.categories.back().id;
 }
 
-Result<void> ShowEditor::UpdateCategory(Presentation& show, std::string_view id, const CategoryPatch& patch) {
-    auto it = FindById(show.categories, id);
-    if (it == show.categories.end()) return Missing("category", id);
-    if (patch.name && patch.name->empty()) return Invalid("a category needs a name");
-    if (patch.templateId && !patch.templateId->empty() &&
-        !SlideResolver::FindTemplate(show, *patch.templateId))
-        return Invalid(std::format("template '{}' does not exist", *patch.templateId));
-    // Validated above — everything below cannot fail, so the edit is atomic.
-    if (patch.name) it->name = *patch.name;
-    if (patch.contentType) it->contentType = *patch.contentType;
-    if (patch.templateId) it->templateId = *patch.templateId;
-    if (patch.outputs) it->outputs = *patch.outputs;
-    if (patch.metaJson) it->metaJson = *patch.metaJson;
-    return Ok();
-}
-
 Result<void> ShowEditor::RemoveCategory(Presentation& show, std::string_view id) {
     auto it = FindById(show.categories, id);
     if (it == show.categories.end()) return Missing("category", id);
@@ -107,30 +82,6 @@ Result<void> ShowEditor::RemoveCategory(Presentation& show, std::string_view id)
                        [&](const Overlay& o) { return o.scope == OverlayScope::Category && o.targetId == id; }),
         show.overlays.end());
     show.categories.erase(it);
-    return Ok();
-}
-
-Result<void> ShowEditor::MoveCategory(Presentation& show, std::string_view id, size_t newIndex) {
-    auto it = FindById(show.categories, id);
-    if (it == show.categories.end()) return Missing("category", id);
-    MoveTo(show.categories, static_cast<size_t>(it - show.categories.begin()), newIndex);
-    return Ok();
-}
-
-Result<void> ShowEditor::AssignTemplate(Presentation& show, std::string_view categoryId,
-                                        std::string_view templateId) {
-    CategoryPatch patch;
-    patch.templateId = std::string(templateId);
-    return UpdateCategory(show, categoryId, patch);
-}
-
-Result<void> ShowEditor::SetSlideCategory(Presentation& show, std::string_view slideId,
-                                          std::string_view categoryId) {
-    auto it = FindById(show.slides, slideId);
-    if (it == show.slides.end()) return Missing("slide", slideId);
-    if (!categoryId.empty() && !SlideResolver::FindCategory(show, categoryId))
-        return Invalid(std::format("category '{}' does not exist", categoryId));
-    it->categoryId = std::string(categoryId);
     return Ok();
 }
 
@@ -146,16 +97,6 @@ Result<std::string> ShowEditor::AddTemplate(Presentation& show, SlideTemplate tm
     tmpl.id = id.value();
     show.templates.push_back(std::move(tmpl));
     return show.templates.back().id;
-}
-
-Result<void> ShowEditor::UpdateTemplate(Presentation& show, std::string_view id, SlideTemplate tmpl) {
-    auto it = FindById(show.templates, id);
-    if (it == show.templates.end()) return Missing("template", id);
-    if (tmpl.name.empty()) return Invalid("a template needs a name");
-    if (auto ok = AcceptBlocks(tmpl.blocks); !ok.ok()) return ok;
-    tmpl.id = it->id;   // the id is the template's identity — never changed by an update
-    *it = std::move(tmpl);
-    return Ok();
 }
 
 Result<void> ShowEditor::RemoveTemplate(Presentation& show, std::string_view id, bool force) {
@@ -174,15 +115,6 @@ Result<void> ShowEditor::RemoveTemplate(Presentation& show, std::string_view id,
         if (c.templateId == id) c.templateId.clear();
     show.templates.erase(it);
     return Ok();
-}
-
-Result<std::string> ShowEditor::DuplicateTemplate(Presentation& show, std::string_view id) {
-    auto it = FindById(show.templates, id);
-    if (it == show.templates.end()) return Missing("template", id);
-    SlideTemplate copy = *it;
-    copy.id.clear();
-    copy.name += " copy";
-    return AddTemplate(show, std::move(copy));
 }
 
 // ============================================================================
@@ -207,30 +139,6 @@ Result<std::string> ShowEditor::AddOverlay(Presentation& show, Overlay overlay) 
     overlay.id = id.value();
     show.overlays.push_back(std::move(overlay));
     return show.overlays.back().id;
-}
-
-Result<void> ShowEditor::UpdateOverlay(Presentation& show, std::string_view id, Overlay overlay) {
-    auto it = FindById(show.overlays, id);
-    if (it == show.overlays.end()) return Missing("overlay", id);
-    if (auto t = CheckOverlayTarget(show, overlay); !t.ok()) return t;
-    if (auto ok = AcceptBlocks(overlay.blocks); !ok.ok()) return ok;
-    overlay.id = it->id;
-    *it = std::move(overlay);
-    return Ok();
-}
-
-Result<void> ShowEditor::RemoveOverlay(Presentation& show, std::string_view id) {
-    auto it = FindById(show.overlays, id);
-    if (it == show.overlays.end()) return Missing("overlay", id);
-    show.overlays.erase(it);
-    return Ok();
-}
-
-Result<void> ShowEditor::SetOverlayEnabled(Presentation& show, std::string_view id, bool enabled) {
-    auto it = FindById(show.overlays, id);
-    if (it == show.overlays.end()) return Missing("overlay", id);
-    it->enabled = enabled;
-    return Ok();
 }
 
 // ============================================================================
@@ -271,13 +179,6 @@ Result<void> ShowEditor::RemoveSlide(Presentation& show, std::string_view id) {
     return Ok();
 }
 
-Result<void> ShowEditor::MoveSlide(Presentation& show, std::string_view id, size_t newIndex) {
-    auto it = FindById(show.slides, id);
-    if (it == show.slides.end()) return Missing("slide", id);
-    MoveTo(show.slides, static_cast<size_t>(it - show.slides.begin()), newIndex);
-    return Ok();
-}
-
 Result<std::string> ShowEditor::DuplicateSlide(Presentation& show, std::string_view id) {
     auto it = FindById(show.slides, id);
     if (it == show.slides.end()) return Missing("slide", id);
@@ -297,13 +198,6 @@ Result<void> ShowEditor::SetNextTimer(Presentation& show, double seconds, const 
         if (picked) slide.durationMs = seconds * 1000.0;
     }
     return Ok();
-}
-
-double ShowEditor::TotalNextTimer(const Presentation& show) {
-    double total = 0.0;
-    for (const Slide& slide : show.slides)
-        if (!slide.hidden) total += slide.durationMs / 1000.0;
-    return total;
 }
 
 // ============================================================================
@@ -640,18 +534,6 @@ Result<std::string> ShowEditor::AddBlock(Presentation& show, std::string_view sl
     return s.blocks[at].id;
 }
 
-Result<void> ShowEditor::UpdateBlock(Presentation& show, std::string_view slideId,
-                                     std::string_view blockId, ContentBlock block) {
-    auto slide = SlideOrError(show, slideId);
-    if (!slide.ok()) return slide.error();
-    auto it = FindById(slide.value()->blocks, blockId);
-    if (it == slide.value()->blocks.end()) return Missing("block", blockId);
-    if (auto ok = CheckBlock(block, /*requireId=*/false); !ok.ok()) return ok;
-    block.id = it->id;
-    *it = std::move(block);
-    return Ok();
-}
-
 Result<void> ShowEditor::RemoveBlock(Presentation& show, std::string_view slideId, std::string_view blockId) {
     auto slide = SlideOrError(show, slideId);
     if (!slide.ok()) return slide.error();
@@ -659,17 +541,6 @@ Result<void> ShowEditor::RemoveBlock(Presentation& show, std::string_view slideI
     auto it = FindById(blocks, blockId);
     if (it == blocks.end()) return Missing("block", blockId);
     blocks.erase(it);
-    return Ok();
-}
-
-Result<void> ShowEditor::MoveBlock(Presentation& show, std::string_view slideId,
-                                   std::string_view blockId, size_t newIndex) {
-    auto slide = SlideOrError(show, slideId);
-    if (!slide.ok()) return slide.error();
-    auto& blocks = slide.value()->blocks;
-    auto it = FindById(blocks, blockId);
-    if (it == blocks.end()) return Missing("block", blockId);
-    MoveTo(blocks, static_cast<size_t>(it - blocks.begin()), newIndex);
     return Ok();
 }
 

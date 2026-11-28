@@ -23,6 +23,11 @@ bool LooksLikeZip(std::string_view bytes);
 // once decompressed is refused (a zip bomb must not eat the machine).
 Result<std::vector<ArchiveEntry>> ReadZip(std::string_view bytes, size_t maxEntryBytes = 64u * 1024u * 1024u);
 
+// A zip archive holding these files (deflated where zlib is built in and it helps, else stored). For the problem report the
+// operator sends from the field; no zip64, so the whole archive must stay under 4 GB.
+// `dosDateTime` stamps every entry (MS-DOS date in the high 16 bits, time in the low 16); 0 = 1980-01-01 00:00.
+Result<std::string> WriteZip(const std::vector<ArchiveEntry>& entries, uint32_t dosDateTime = 0);
+
 // The text as UTF-8: a UTF-8 or UTF-16 byte order mark is honoured, valid UTF-8 is kept, anything else is read as Windows-1252
 // (what the Windows song programs write).
 std::string ToUtf8(std::string_view bytes);

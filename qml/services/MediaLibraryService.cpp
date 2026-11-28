@@ -7,6 +7,7 @@
 #include "modules/media/MediaLibrary.hpp"
 #include "modules/media/ThumbnailCache.hpp"
 #include "platform/PlatformAccessor.hpp"
+#include "services/QmlStrings.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -23,7 +24,6 @@
 namespace bm = bps::media;
 
 namespace {
-QString qstr(const std::string &s) { return QString::fromStdString(s); }
 
 // QML hands over either a plain path or a file:// URL (what a file dialog gives).
 QString cleanPath(const QString &raw)

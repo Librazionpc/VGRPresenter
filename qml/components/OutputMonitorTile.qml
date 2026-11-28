@@ -61,13 +61,6 @@ Rectangle {
         if (EngineBridge.perfProbe)
             EngineBridge.perfNote("OutputMonitorTile.refreshOnAirSlide[" + root.styleId + "]", EngineBridge.perfNow() - t0)
     }
-    function composeFromSlides() {
-        const stagedRaw = LiveOutputService.stagedSlideRaw
-        const raw = (stagedRaw && Object.keys(stagedRaw).length > 0)
-            ? stagedRaw : LiveOutputService.onAirSlideRaw
-        return LiveOutputService.previewWithStyle(
-            (raw && typeof raw === "object") ? raw : ({}), root.styleId)
-    }
     function refreshOnAirSlideOnce() {
         // The key first, and only from scalars: a hit must not touch the slide (reading it
         // converts the whole passage into JS, once per handler, on the thread that draws).
@@ -104,9 +97,11 @@ Rectangle {
                     EngineBridge.perfNote("tile.keyfield" + i + " " + ["walk", "style", "pulse", "rev", "set", "serial", "page", "live", "mediaOnAir", "mediaRev", "input"][i], 0)
         }
         const tCompose = EngineBridge.perfProbe ? EngineBridge.perfNow() : 0
+        // A plain slide too: every tile (and output window) of one style shares ONE composition of the picture — the
+        // tiles used to compose it once each, the interface thread's top cost on air with several outputs.
         const composed = walking
             ? LiveOutputService.composedForStyle(root.styleId, key.slice(("walk|" + root.styleId + "|" + root.stylePulse + "|").length))
-            : root.composeFromSlides()
+            : LiveOutputService.composedForStyle(root.styleId, key.slice(("slide|" + root.styleId + "|" + root.stylePulse + "|").length))
         if (EngineBridge.perfProbe)
             EngineBridge.perfNote("tile.composedForStyle[" + root.styleId + "]", EngineBridge.perfNow() - tCompose)
         const tAssign = EngineBridge.perfProbe ? EngineBridge.perfNow() : 0

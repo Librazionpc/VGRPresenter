@@ -426,7 +426,7 @@ Item {
                 now: ticker.now
                 probeSink: root   // (scroll-cost probe: the cards' fit solvers are counted here)
                 dragKind: root.noun === "overlay" ? "overlay" : ""
-                picked: { void designPicks.map; return designPicks.isSelected(String(modelData.id)) }
+                picked: { Deps.on(designPicks.map); return designPicks.isSelected(String(modelData.id)) }
                 // A selected card drags every selected card along.
                 payloadProvider: function () {
                     if (!picked || designPicks.count < 2)

@@ -65,27 +65,9 @@ Item {
     // (The same revision trick the Media pane uses — the models' accessors are
     // Q_INVOKABLE, so QML does not track them as dependencies on its own.)
     property int rev: 0
-    Connections {
-        target: BusListModel
-        function onDataChanged() { root.rev++ }
-        function onRowsInserted() { root.rev++ }
-        function onRowsRemoved() { root.rev++ }
-        function onModelReset() { root.rev++ }
-    }
-    Connections {
-        target: VideoSourceListModel
-        function onDataChanged() { root.rev++; root.prunePick() }
-        function onRowsInserted() { root.rev++; root.prunePick() }
-        function onRowsRemoved() { root.rev++; root.prunePick() }
-        function onModelReset() { root.rev++; root.prunePick() }
-    }
-    Connections {
-        target: AudioInputListModel
-        function onDataChanged() { root.rev++; root.prunePick() }
-        function onRowsInserted() { root.rev++; root.prunePick() }
-        function onRowsRemoved() { root.rev++; root.prunePick() }
-        function onModelReset() { root.rev++; root.prunePick() }
-    }
+    ModelWatch { model: BusListModel; onTouched: root.rev++ }
+    ModelWatch { model: VideoSourceListModel; onTouched: { root.rev++; root.prunePick() } }
+    ModelWatch { model: AudioInputListModel; onTouched: { root.rev++; root.prunePick() } }
     Connections {
         target: LiveOutputService
         function onInputChanged() { if (root.open) root.rev++ }

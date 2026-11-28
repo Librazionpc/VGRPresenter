@@ -532,7 +532,7 @@ void WriteHangDump(const char *reason)
 // ---------------------------------------------------------------------------
 namespace {
 
-constexpr int kStallMaxFrames = 24;
+constexpr int kStallMaxFrames = 96;   // deep: a QML binding cascade is 40+ frames before it reaches the handler that started it
 constexpr int kStallMaxSamples = 6;   // per stall: enough to see what dominates, cheap enough not to perturb it
 
 #if defined(_WIN32)

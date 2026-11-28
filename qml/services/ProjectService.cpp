@@ -5,6 +5,7 @@
 #include "services/EngineBridge.h"
 #include "services/EventBus.h"
 #include "services/SettingsService.h"
+#include "services/QmlStrings.h"
 
 #include <QJSEngine>
 #include <QJsonDocument>
@@ -14,7 +15,6 @@
 namespace bl = bps::library;
 
 namespace {
-QString qstr(const std::string &s) { return QString::fromStdString(s); }
 
 QVariantMap metaOf(const std::string &json)
 {
@@ -226,12 +226,8 @@ void ProjectService::closeProject()
 #define FINISH(result) if (!(result).ok()) { report(qstr((result).error().message)); return false; } EngineBridge::write(QStringLiteral("info"), QStringLiteral("Projects"), QStringLiteral("%1 on project %2").arg(QLatin1String(__func__), activeId_)); refresh(); return true;
 
 bool ProjectService::setSectionsLocked(bool locked) { WITH_OPEN_PROJECT auto r = library_->SetSectionsLocked(project, locked); FINISH(r) }
-bool ProjectService::setSectionsCollapsed(bool collapsed) { WITH_OPEN_PROJECT auto r = library_->SetSectionsCollapsed(project, collapsed); FINISH(r) }
 bool ProjectService::removeItem(int index) { WITH_OPEN_PROJECT auto r = library_->RemoveItem(project, index); FINISH(r) }
 bool ProjectService::renameItem(int index, const QString &name) { WITH_OPEN_PROJECT auto r = library_->RenameItem(project, index, name.toStdString()); FINISH(r) }
-bool ProjectService::setItemLayout(int index, const QString &layout) { WITH_OPEN_PROJECT auto r = library_->SetItemLayout(project, index, layout.toStdString()); FINISH(r) }
-bool ProjectService::setItemColor(int index, const QString &color) { WITH_OPEN_PROJECT auto r = library_->SetItemColor(project, index, color.toStdString()); FINISH(r) }
-
 void ProjectService::selectItem(int index)
 {
     const int count = active_.value(QStringLiteral("items")).toList().size();

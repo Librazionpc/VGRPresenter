@@ -61,7 +61,8 @@ public:
 
     Q_INVOKABLE bool importBibleFile(const QString &path);
 
-    // Waits for a running Bible import to finish. Call before the engine shuts down.
+    // Cancels a running Bible import and joins it. Call before the engine shuts
+    // down: the import polls the cancel flag between verses, so this is short.
     void shutdown();
 
 signals:
@@ -110,6 +111,7 @@ private:
 
     QPointer<QThread> loader_;
     std::atomic<int> latestToken_{0};   // searchAsync: only the newest request emits
+    std::atomic<bool> closing_{false};  // set by shutdown(): a running import stops between verses
     bool loading_ = false;
     bool loadStarted_ = false;
     bool importing_ = false;

@@ -8,6 +8,8 @@
 //
 //   VGR_HEAP_PROFILE=1                  start at main()
 //   VGR_HEAP_PROFILE_AT=3,10,30         seconds after start at which to write a report (default 10)
+//   VGR_HEAP_PROFILE_MIN=1048576        follow only blocks of at least this many bytes: no stack walk for the rest, so the
+//                                       app runs near full speed (a live soak reaches go-live) and the big owners still show
 //
 // Frames are written as `module+0xRVA`; tools/heap_profile_report.mjs turns the exe's into function names with nm.
 // It slows the app (a stack walk per allocation) — use it to find a number, never to measure speed.
@@ -48,6 +50,7 @@ uint32_t gStackCount = 0;
 SRWLOCK gLock = SRWLOCK_INIT;
 DWORD gTls = TLS_OUT_OF_INDEXES;
 std::atomic<bool> gReady{false};
+SIZE_T gMinBytes = 0;   // VGR_HEAP_PROFILE_MIN: smaller blocks are not followed (no stack walk: the profiler runs near full speed)
 uint64_t gTrackedLive = 0, gOverflow = 0;
 std::atomic<DWORD> gOwner{0};
 std::atomic<bool> gStuck{false};
@@ -114,7 +117,7 @@ uint32_t StackId(void** frames, uint32_t depth) {   // lock held
 }
 
 void Track(void* p, SIZE_T size, bool virtualAlloc = false) {
-    if (!p || !gReady.load(std::memory_order_acquire)) return;
+    if (!p || !gReady.load(std::memory_order_acquire) || size < gMinBytes) return;
     if (TlsGetValue(gTls)) return;                 // an allocation made by the profiler itself
     TlsSetValue(gTls, reinterpret_cast<LPVOID>(1));
     void* frames[kFrames + 2];
@@ -298,6 +301,7 @@ void start() {
     if (!gRealVA || !gRealVF) return;
     if (!gRealAlloc || !gRealRealloc || !gRealFree || !gRealRtlAlloc || !gRealRtlRealloc || !gRealRtlFree) return;
     PatchAllModules();
+    if (const char* min = std::getenv("VGR_HEAP_PROFILE_MIN")) gMinBytes = static_cast<SIZE_T>(std::atoll(min));
     gReady.store(true, std::memory_order_release);
 
     std::vector<double> at;

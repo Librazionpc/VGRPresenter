@@ -21,6 +21,13 @@ unsigned QtThreading::HardwareConcurrency() const
     return ideal > 0 ? static_cast<unsigned>(ideal) : native_.HardwareConcurrency();
 }
 
+unsigned QtThreading::AvailableCpus() const
+{
+    const unsigned native = native_.AvailableCpus();
+    const unsigned all = HardwareConcurrency();
+    return native > 0 && native < all ? native : all;
+}
+
 Result<void> QtThreading::SetCurrentThreadName(std::string_view name)
 {
     return native_.SetCurrentThreadName(name);

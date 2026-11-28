@@ -8,14 +8,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include "core/common/Common.hpp"
 
 namespace bps::project {
 namespace {
-int64_t MsNow() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
 json::Value ItemToJson(const RecoveryItem& i) {
     json::Value::Object o;
     o["id"] = json::Value::String(i.kind);   // id = kind+timestamp derived on load

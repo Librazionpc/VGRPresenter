@@ -42,6 +42,7 @@
 
 #include "services/CallTrace.h"
 #include "services/CrashHandler.h"
+#include "services/FieldReportService.h"
 #include "services/FontService.h"
 #include "services/GuardedApplication.h"
 #include "services/EngineBridge.h"
@@ -55,6 +56,7 @@
 #include "services/SettingsService.h"
 #include "services/MediaThumbnailProvider.h"
 #include "services/EventBus.h"
+#include "platform/PlatformAccessor.hpp"
 
 #include "models/AudioInputListModel.h"
 #include "models/BusListModel.h"
@@ -153,8 +155,10 @@ void ForwardToEventBus(QtMsgType type, const QMessageLogContext &context, const 
         return;
     if (!bps::logging::QtMessageIsUserFacing(isQml, context.category, msg.toStdString()))
         return;
-    // Deployment mode: a raw Qt / QML warning is for the log, never for the operator's screen. A fatal still is.
-    if (deployment::enabled() && type != QtFatalMsg)
+    // A raw Qt / QML warning is for the log, never for the screen (deployment::technicalToasts). A fatal is no
+    // exception: qFatal aborts as soon as this returns, before any toast could paint — the crash recovery notice on
+    // the next start is what the operator sees, and the raw text is in the log line above.
+    if (!deployment::technicalToasts())
         return;
 
     // Logged, never published (see isProgress above).
@@ -908,6 +912,9 @@ int main(int argc, char *argv[])
                         QStringLiteral("QML load returned after %1 ms; root objects=%2")
                             .arg(qmlLoadClock.elapsed())
                             .arg(engine.rootObjects().size()));
+    // The field flight recorder (logs/health.csv, "Health:" warnings, Settings · General's problem report): started
+    // once the interface is up, so the services it reads (live state, the outputs list) already exist.
+    QTimer::singleShot(0, &app, [] { FieldReportService::instance().start(); });
 
     // ---- ONE OBJECT PER ROUTING MODEL -------------------------------------
     auto *buses = engine.singletonInstance<BusListModel *>(
@@ -942,6 +949,24 @@ int main(int argc, char *argv[])
     auto *rootWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
     if (rootWindow)
         rootWindow->setIcon(appIcon);
+
+    // THE OPERATOR'S WINDOW WINS THE CPU (bps::platform::InterfaceThreadPriority): this thread now, and the thread that
+    // draws the main window on its first frame (the threaded render loop gives the window its own; the check is per
+    // thread, so a render thread made again after a device loss is raised too). Output windows keep their own policy.
+    if (bps::platform::PlatformAccessor::Installed()) {
+        (void)bps::platform::PlatformAccessor::Get().Threading().SetCurrentThreadPriority(
+            bps::platform::InterfaceThreadPriority());
+        if (rootWindow) {
+            QObject::connect(rootWindow, &QQuickWindow::beforeFrameBegin, rootWindow, [] {
+                thread_local bool raised = false;
+                if (raised)
+                    return;
+                raised = true;
+                (void)bps::platform::PlatformAccessor::Get().Threading().SetCurrentThreadPriority(
+                    bps::platform::InterfaceThreadPriority());
+            }, Qt::DirectConnection);
+        }
+    }
 
     // SHOW FIRST, THEN HAND OVER. This used to hold the window back for a fixed
     // 350 ms beat (a nested event loop under the splash) "so the scene could
@@ -1005,7 +1030,8 @@ int main(int argc, char *argv[])
                         QStringLiteral("main window shown; visible=%1")
                             .arg(rootWindow && rootWindow->isVisible()));
 
-    // ---- TEMPORARY FRAME PROBE (deleted once the layout work is measured) ----
+    // ---- FRAME PROBE (VGR_FRAMEPROBE=1; read by tools/selftest/run_layout_probe.sh): frame-to-frame time of the
+    // interface's own drawing, one line a second — how smooth the window stays under load ----
     struct FrameProbe {
         std::atomic<qint64> lastNs{0};
         std::atomic<qint64> frames{0};
@@ -1160,12 +1186,6 @@ int main(int argc, char *argv[])
         QStringLiteral("SelfTestSearchProbe"),
         qEnvironmentVariableIsSet("VGR_SEARCH_PROBE") && qEnvironmentVariableIsSet("VGR_SELFTEST")
             ? qEnvironmentVariable("VGR_SEARCH_PROBE") : QString());
-    // The thumbnail probe: draws every Dynamic shows thumbnail, logs what it was handed, photographs it
-    // (build/thumb_<n>.png) and quits.
-    engine.rootContext()->setContextProperty(
-        QStringLiteral("SelfTestThumbs"),
-        QVariant(qEnvironmentVariableIsSet("VGR_THUMB_TEST")
-                 && qEnvironmentVariableIsSet("VGR_SELFTEST")));
     // The Functions section probe: set:<key> saves the section, check logs the one reopened.
     engine.rootContext()->setContextProperty(
         QStringLiteral("SelfTestFuncSection"),

@@ -265,43 +265,6 @@ void FlowService::refreshFlows()
     });
 }
 
-bool FlowService::loadFlow(const QString &document)
-{
-    registerDomainActions();
-    vgr::EngineWorker::instance().runOffThread([this, document] {
-        auto id = fa::FlowEngine::Instance().Load(document.toStdString(), "vgr");
-        const bool failed = !id.ok();
-        const QString detail = failed ? QString::fromStdString(id.error().message)
-                                      : QString::fromStdString(id.value());
-        vgr::EngineWorker::onInterfaceThread(this, [this, failed, detail] {
-            if (failed) {
-                toast(QStringLiteral("Flow refused: %1").arg(detail));
-                return;
-            }
-            toast(QStringLiteral("Flow '%1' loaded.").arg(detail), QStringLiteral("success"));
-            refreshFlows();
-        });
-    });
-    return true;
-}
-
-void FlowService::loadStarterFlow()
-{
-    registerDomainActions();
-    vgr::EngineWorker::instance().runOffThread([this] {
-        (void)fa::FlowEngine::Instance().Load(kStarterFlow, "vgr");
-        vgr::EngineWorker::onInterfaceThread(this, [this] { refreshFlows(); });
-    });
-}
-
-void FlowService::removeFlow(const QString &flowId)
-{
-    vgr::EngineWorker::instance().runOffThread([this, flowId] {
-        (void)fa::FlowEngine::Instance().RemoveFlow(flowId.toStdString());
-        vgr::EngineWorker::onInterfaceThread(this, [this] { refreshFlows(); });
-    });
-}
-
 // ---------------------------------------------------------------------------
 // Transport
 // ---------------------------------------------------------------------------
@@ -368,24 +331,6 @@ void FlowService::jumpTo(const QString &nodeId)
             emit executionChanged();
         });
     });
-}
-
-// Fire one action now (the pane's quick-action buttons). Engine work on the
-// worker; a refusal comes back as its toast. True means "accepted for firing".
-bool FlowService::executeAction(const QString &actionType, const QString &payload)
-{
-    registerDomainActions();
-    vgr::EngineWorker::instance().runOffThread([this, actionType, payload] {
-        auto r = fa::FlowEngine::Instance().ExecuteAction(actionType.toStdString(),
-                                                         payload.toStdString());
-        if (r.ok())
-            return;
-        const QString detail = QString::fromStdString(r.error().message);
-        vgr::EngineWorker::onInterfaceThread(this, [this, detail] {
-            toast(QStringLiteral("Action refused: %1").arg(detail));
-        });
-    });
-    return true;
 }
 
 // ---------------------------------------------------------------------------

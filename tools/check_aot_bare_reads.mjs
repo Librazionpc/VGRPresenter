@@ -83,10 +83,13 @@ for (const stats of walk(cacheDir, [])) {
             for (const e of f.entries ?? []) {
                 if (e.codegenResult !== 0)
                     continue;                      // interpreted: the read is kept
+                // (each statement on the line: a one-line block `{ void X.map; return … }` holds two, and
+                // its bare read was missed while only whole lines were judged)
                 for (const stmt of bodyAt(lines, e.line, e.column))
-                    if (BARE.test(stmt.text) && stmt.text.trim() !== "")
-                        findings.push({ file: path.relative(root, file).replace(/\\/g, "/"), line: stmt.line,
-                                        fn: e.functionName, text: stmt.text.trim() });
+                    for (const part of stmt.text.split(";"))
+                        if (BARE.test(part) && part.trim() !== "")
+                            findings.push({ file: path.relative(root, file).replace(/\\/g, "/"), line: stmt.line,
+                                            fn: e.functionName, text: part.trim() });
             }
         }
 }

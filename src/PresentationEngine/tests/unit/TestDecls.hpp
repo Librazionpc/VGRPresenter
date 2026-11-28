@@ -223,6 +223,7 @@ void TestDataProtection();
 void TestImportFormats();
 void TestSongText();
 void TestImportFiles();
+void TestZipRoundTrip();
 void TestShowFromImported();
 void TestVgrFormat();
 void TestSceneComposition();

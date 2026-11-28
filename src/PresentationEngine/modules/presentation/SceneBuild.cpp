@@ -224,6 +224,7 @@ Result<std::string> SceneBuilder::BuildGatedSlideScene(const Presentation& prese
     }
     auto scene = engine.CreateScene(sceneId, slide.title, size);
     if (!scene.ok()) return scene.error();
+    ForgetSceneState(engine, sceneId);   // a scene made again after it was retired starts clean (ScenePaint.hpp)
     (void)engine.AddLayer(sceneId, rendering::Layer("bg", "Background",
                                                     rendering::LayerKind::Background, 0));
     (void)engine.AddLayer(sceneId, rendering::Layer("media", "Media",
@@ -415,6 +416,7 @@ Result<std::string> SceneBuilder::BuildSlideScene(const Presentation& presentati
 
     auto scene = engine.CreateScene(sceneId, slide.title, size);
     if (!scene.ok()) return scene.error();
+    ForgetSceneState(engine, sceneId);   // a scene made again after it was retired starts clean (ScenePaint.hpp)
 
     (void)engine.AddLayer(sceneId, rendering::Layer("bg", "Background",
                                                     rendering::LayerKind::Background, 0));

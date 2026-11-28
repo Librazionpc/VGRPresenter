@@ -22,7 +22,6 @@
 #include "modules/presentation/PresentationEngine.hpp"
 #include "modules/presentation/PresentationTypes.hpp"
 #include "modules/presentation/SceneBuilder.hpp"
-#include "modules/presentation/TemplateTextMetrics.hpp"
 #include "modules/presentation/SlideRules.hpp"
 #include "modules/rendering/RenderOutputs.hpp"
 #include "modules/rendering/RenderEngine.hpp"
@@ -1096,12 +1095,52 @@ QVariantMap LiveOutputService::previewWithStyle(const QVariantMap &slide,
     static bps::timing::StageTiming timing("previewWithStyle", 5.0);
     const auto started = std::chrono::steady_clock::now();
     const pl::Slide engineSlide = ShowConverter::slideFromVariant(slide);
-    QVariantMap result = slideToVariantMap(&engineSlide,
-                                           outputStyleForPreview(styleId,
-                                                                 slide.value(QStringLiteral("tag")).toString()));
+    const QString tag = slide.value(QStringLiteral("tag")).toString();
+    ensurePreviewSpecInvalidation();
+    const QString specKey = styleId + QLatin1Char('|') + tag;
+    if (!previewSpecInvalidationConnected_)   // (no roster yet to watch: build it, keep nothing)
+        return slideToVariantMap(&engineSlide, outputStyleForPreview(styleId, tag));
+    std::shared_ptr<const pl::OutputStyleSpec> spec = previewSpecCache_.value(specKey);
+    if (!spec) {
+        spec = std::make_shared<const pl::OutputStyleSpec>(outputStyleForPreview(styleId, tag));
+        previewSpecCache_.insert(specKey, spec);
+    }
+    QVariantMap result = slideToVariantMap(&engineSlide, *spec);
     timing.Add("compose", bps::timing::MsSince(started));
     timing.EndUnit();
     return result;
+}
+
+void LiveOutputService::ensurePreviewSpecInvalidation() const
+{
+    auto *styles = StyleSpecBuilder::uiStyleRoster();
+    if (previewSpecInvalidationConnected_ && styles == previewSpecRoster_)
+        return;
+    // (first time, or QML handed over its own style roster since: watch that one, and forget what the old one built)
+    previewSpecCache_.clear();
+    previewSpecInvalidationConnected_ = false;
+    previewSpecRoster_ = styles;
+    auto *outputs = OutputListModel::instance();
+    auto *groups = GroupListModel::instance();
+    if (!outputs || !styles || !groups)
+        return;   // retried on the next ask: a cache that misses one of them would go stale
+    auto *self = const_cast<LiveOutputService *>(this);
+    const auto clear = [self]() { self->previewSpecCache_.clear(); };
+    connect(outputs, &OutputListModel::activeStyleChanged, self, clear);
+    connect(outputs, &OutputListModel::outputRosterChanged, self, clear);
+    connect(outputs, &QAbstractItemModel::dataChanged, self, clear);
+    connect(outputs, &QAbstractItemModel::modelReset, self, clear);
+    connect(styles, &StyleListModel::rosterChanged, self, clear);
+    connect(styles, &QAbstractItemModel::dataChanged, self, clear);
+    connect(styles, &QAbstractItemModel::modelReset, self, clear);
+    connect(styles, &QAbstractItemModel::rowsInserted, self, clear);
+    connect(styles, &QAbstractItemModel::rowsRemoved, self, clear);
+    connect(groups, &QAbstractItemModel::dataChanged, self, clear);
+    connect(groups, &QAbstractItemModel::modelReset, self, clear);
+    connect(groups, &QAbstractItemModel::rowsInserted, self, clear);
+    connect(groups, &QAbstractItemModel::rowsRemoved, self, clear);
+    connect(&TemplateLibraryService::instance(), &DesignLibraryService::changed, self, clear);
+    previewSpecInvalidationConnected_ = true;
 }
 
 void LiveOutputService::connectComposedInvalidation()
@@ -1446,6 +1485,8 @@ void LiveOutputService::pollTick()
     checkNdiFeedRate();
 
     auto &controller = bps::live::LiveOutputController::Instance();
+    // (read BEFORE the copy: a publish in between then reads as a change next tick, never as already converted)
+    const quint64 serial = controller.OnAirSnapshotSerial();
     pl::Slide onAirNow;
     const bool haveOnAir = controller.OnAirSlideSnapshot(onAirNow);
     const pl::Slide *slide = haveOnAir ? &onAirNow : nullptr;
@@ -1462,15 +1503,28 @@ void LiveOutputService::pollTick()
         refreshOnAirSlide();
         NotifyOnAirChanged();
     } else {
-        const QVariantMap next = slide
-            ? slideToVariantMap(slide, pl::PresentationEngine::Instance().ActiveOutputStyle())
-            : QVariantMap{};
-        const QVariantMap nextRaw = slide ? slideToVariantMap(slide, pl::OutputStyleSpec{})
-                                          : QVariantMap{};
-        if (next != onAirSlide_ || nextRaw != onAirSlideRaw_) {
-            onAirSlide_ = next;
-            onAirSlideRaw_ = nextRaw;
-            NotifyOnAirChanged();
+        // ONLY WHEN SOMETHING COULD HAVE CHANGED: this composed the slide twice (styled and raw, each a scene build
+        // and a JSON round trip) on every 100 ms tick just to find it equal to the last one — a steady cost on the
+        // interface thread that the low-end soak's freezes kept landing in. The engine's snapshot serial and the
+        // style revision say when the answer can differ; once a second it is checked anyway, for a style field the
+        // revision does not cover.
+        const quint64 styleRev = pl::PresentationEngine::Instance().Runtime().StyleRevision();
+        const qint64 nowMs = SteadyMsNow();
+        if (serial != onAirConvertedSerial_ || styleRev != onAirConvertedStyleRev_
+            || nowMs - onAirConvertedMs_ >= 1000) {
+            onAirConvertedSerial_ = serial;
+            onAirConvertedStyleRev_ = styleRev;
+            onAirConvertedMs_ = nowMs;
+            const QVariantMap next = slide
+                ? slideToVariantMap(slide, pl::PresentationEngine::Instance().ActiveOutputStyle())
+                : QVariantMap{};
+            const QVariantMap nextRaw = slide ? slideToVariantMap(slide, pl::OutputStyleSpec{})
+                                              : QVariantMap{};
+            if (next != onAirSlide_ || nextRaw != onAirSlideRaw_) {
+                onAirSlide_ = next;
+                onAirSlideRaw_ = nextRaw;
+                NotifyOnAirChanged();
+            }
         }
     }
 

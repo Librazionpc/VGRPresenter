@@ -39,6 +39,16 @@ std::string WindowsThreading::CurrentThreadName() const {
     return out;
 }
 
+unsigned WindowsThreading::AvailableCpus() const {
+    DWORD_PTR process = 0, system = 0;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &process, &system) || process == 0)
+        return HardwareConcurrency();
+    unsigned n = 0;
+    for (DWORD_PTR m = process; m != 0; m &= m - 1)
+        ++n;
+    return std::max(1u, std::min(n, HardwareConcurrency()));
+}
+
 uint64_t WindowsThreading::CurrentThreadId() const {
     return static_cast<uint64_t>(GetCurrentThreadId());
 }

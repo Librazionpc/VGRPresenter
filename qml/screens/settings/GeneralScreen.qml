@@ -975,6 +975,74 @@ Item {
                 }
             }
 
+            // PROBLEM REPORT: the app keeps its own health record (memory, freezes, what was live — FieldReportService);
+            // this packs it with the logs into one file on the Desktop, for the operator to send on.
+            SettingsSection {
+                id: problemReport
+                objectName: "selfTestCardProblemReport"
+                title: qsTr("Problem report")
+                readonly property var findings: FieldReportService.findings
+                readonly property var warnings: problemReport.findings.filter((f) => f.kind !== "golive")
+
+                Text {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Something went wrong during a service? Save a report and send it on. It holds what the app "
+                               + "recorded about itself — memory, freezes, what was live — and its logs. No shows, "
+                               + "songs or stream keys are included.")
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textSub
+                    bottomPadding: 10
+                }
+                Text {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    visible: problemReport.warnings.length > 0
+                    text: qsTr("Noticed this session: %1").arg(problemReport.warnings.slice(-3)
+                                                               .map((f) => f.time.slice(11, 16) + " " + f.text).join(" · "))
+                    color: Theme.warning
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textSub
+                    bottomPadding: 10
+                }
+                SettingsField {
+                    id: problemNote
+                    width: parent.width
+                    label: qsTr("What happened? (optional)")
+                    placeholder: qsTr("e.g. the lower third froze during the sermon, around 11:40")
+                }
+                Item { width: 1; height: 6 }
+                ActionRow {
+                    label: FieldReportService.lastExportPath !== ""
+                           ? qsTr("Saved: %1").arg(FieldReportService.lastExportPath.split(/[\\/]/).pop())
+                           : qsTr("Save a report to the Desktop")
+                    buttonText: FieldReportService.exporting ? qsTr("Saving…") : qsTr("Export report")
+                    last: FieldReportService.lastExportPath === ""
+                    onActivated: if (!FieldReportService.exporting) FieldReportService.exportReport(problemNote.text)
+                }
+                ActionRow {
+                    visible: FieldReportService.lastExportPath !== ""
+                    label: qsTr("Show the report in its folder")
+                    buttonText: qsTr("Show")
+                    last: true
+                    onActivated: FieldReportService.showLastExport()
+                }
+                Connections {
+                    target: FieldReportService
+                    function onExportFinished(ok, path, message) {
+                        if (ok) {
+                            problemNote.text = ""
+                            EventBus.notify(qsTr("Problem report saved to the Desktop."), "info", qsTr("Problem report"),
+                                            "settings.problemReport")
+                        } else {
+                            EventBus.notify(qsTr("The problem report could not be saved: %1").arg(message), "warning",
+                                            qsTr("Problem report"), "settings.problemReport")
+                        }
+                    }
+                }
+            }
+
             component ActionRow: Column {
                 id: actionRow
                 property string label: ""

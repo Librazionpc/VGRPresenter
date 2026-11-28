@@ -76,16 +76,12 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     Q_INVOKABLE void addBus(const QString &name, const QString &type);
-    Q_INVOKABLE int addBusOnBoard(const QString &name, const QString &type);
     // Add / take this bus off the Routing board. Never touches the bus itself.
     Q_INVOKABLE void setBusOnBoard(int index, bool onBoard);
     Q_INVOKABLE int addTemplateBus(const QString &name, const QString &templateId);
-    Q_INVOKABLE bool usesTemplate(const QString &templateId) const;
     Q_INVOKABLE void removeBus(int index);
     Q_INVOKABLE bool deleteBus(int index);
     Q_INVOKABLE bool restoreRemovedBus();
-    // The name the last delete removed ("" when there is none).
-    Q_INVOKABLE QString removedBusName() const;
     Q_INVOKABLE int duplicateBus(int index);
     Q_INVOKABLE void renameBus(int index, const QString &name);
     Q_INVOKABLE void setType(int index, const QString &type);

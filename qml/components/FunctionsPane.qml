@@ -188,7 +188,7 @@ Item {
                             // MULTI-SELECTION: the box (MarqueeSelect) finds the row by this key; Ctrl / Shift +
                             // click on the row (anywhere but its fields) adds it / a range.
                             readonly property string selectionKey: String(modelData.id)
-                            readonly property bool picked: { void varPicks.map; return varPicks.isSelected(varRow.selectionKey) }
+                            readonly property bool picked: { Deps.on(varPicks.map); return varPicks.isSelected(varRow.selectionKey) }
                             Rectangle {
                                 anchors.fill: parent
                                 anchors.leftMargin: -6

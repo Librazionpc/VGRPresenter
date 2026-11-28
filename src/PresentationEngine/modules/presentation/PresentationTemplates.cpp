@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <format>
+#include "core/common/Common.hpp"
 
 namespace bps::presentation {
 
@@ -33,10 +34,6 @@ bool OverlayApplies(const Overlay& overlay, const Slide& slide) {
     return false;
 }
 
-int64_t NowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch()).count();
-}
 
 } // namespace
 

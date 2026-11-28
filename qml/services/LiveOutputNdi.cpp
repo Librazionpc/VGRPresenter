@@ -278,13 +278,23 @@ void LiveOutputService::ndiWorkerSendAudio(void *providerVoid,
 
 void LiveOutputService::ndiWorkerTick()
 {
-    const auto plans = ndiFeedPlan_;
+    // (by reference: the plan is this thread's own — handOverNdiPlan replaces it by a call queued to this thread,
+    // never during a tick — so the old per-tick copy of every plan's shared pointers bought nothing)
+    const auto &plans = ndiFeedPlan_;
     if (plans.empty()) {
         if (ndiSendTimer_ && ndiSendTimer_->isActive())
             ndiSendTimer_->stop();
         ndiSendClock_.invalidate();
         ndiSendDueMs_.clear();
+        ndiSampledFrame_.clear();   // (no frame kept alive for senders that are gone)
         return;
+    }
+    if (ndiSampledFrame_.size() > qsizetype(plans.size())) {   // a sender left: let its last frame go
+        QSet<QString> live;
+        for (const auto &plan : plans)
+            live.insert(plan.outputName);
+        for (auto it = ndiSampledFrame_.begin(); it != ndiSampledFrame_.end();)
+            it = live.contains(it.key()) ? std::next(it) : ndiSampledFrame_.erase(it);
     }
     for (const auto &plan : plans)
         if (plan.audio)
@@ -303,11 +313,21 @@ void LiveOutputService::ndiWorkerTick()
     if (!ndiSendClock_.isValid())
         ndiSendClock_.start();
     const double nowMs = double(ndiSendClock_.elapsed());
+    // THE NEXT WAKE-UP IS THE NEXT DEADLINE. The clock used to tick every 2 ms whatever was due (500 wake-ups a
+    // second, each walking every sender); it now sleeps until the soonest sender is due. A sender whose previous
+    // send is still running is looked at again shortly, and audio keeps the wait short so its chunks stay small.
+    double wakeInMs = 50.0;
+    bool anyAudio = false;
     {
         std::lock_guard<std::mutex> lock(ndiInFlightMutex_);
         for (const auto &plan : plans) {
+            if (plan.audio)
+                anyAudio = true;
             if (!plan.provider || !plan.buffer) continue;
-            if (ndiInFlight_.contains(plan.outputName)) continue;   // its previous send is still running
+            if (ndiInFlight_.contains(plan.outputName)) {   // its previous send is still running
+                wakeInMs = std::min(wakeInMs, 2.0);
+                continue;
+            }
             double periodMs = 1000.0 / double(plan.fps > 0.0f ? plan.fps : 30.0f);
             // A picture that has not changed for a second is sent at the still beat (see ndiStillSince_), not at the
             // full rate. The identity is the buffer's last frame: it is replaced whenever a frame is composed.
@@ -317,13 +337,21 @@ void LiveOutputService::ndiWorkerTick()
                 // an identical picture in a new object. The sender always sends the LATEST frame, so a change the sample
                 // misses still goes out within one still beat (67 ms).
                 const std::shared_ptr<const bps::rendering::Frame> now = plan.buffer->LastFrameSnapshot();
-                uint64_t signature = 0;
-                if (now && !now->pixels.empty()) {
-                    const size_t n = now->pixels.size();
-                    const size_t stride = std::max<size_t>(1, n / 8192);
-                    signature = 1469598103934665603ull ^ n;
-                    for (size_t i = 0; i < n; i += stride)
-                        signature = (signature ^ now->pixels[i]) * 1099511628211ull;
+                // ONLY A NEW FRAME IS SAMPLED. The tick runs far more often than frames are composed, and sampling
+                // 8192 pixels scattered across an 8 MB frame on every tick, for every sender, was a steady stream
+                // of cache misses for nothing (the same frame object has the same pixels).
+                auto &sampled = ndiSampledFrame_[plan.outputName];
+                uint64_t signature = sampled.second;
+                if (!now || now != sampled.first.lock()) {
+                    signature = 0;
+                    if (now && !now->pixels.empty()) {
+                        const size_t n = now->pixels.size();
+                        const size_t stride = std::max<size_t>(1, n / 8192);
+                        signature = 1469598103934665603ull ^ n;
+                        for (size_t i = 0; i < n; i += stride)
+                            signature = (signature ^ now->pixels[i]) * 1099511628211ull;
+                    }
+                    sampled = { now, signature };
                 }
                 auto &seen = ndiStillSince_[plan.outputName];
                 if (seen.first != signature) {
@@ -337,10 +365,14 @@ void LiveOutputService::ndiWorkerTick()
             // burst at the SDK (the far machine shows that as a stutter, not as keeping up).
             if (nextDue <= 0.0 || nextDue < nowMs - 4.0 * periodMs)
                 nextDue = nowMs;
-            if (nowMs + 0.5 < nextDue) continue;   // 0.5 ms: the feed clock's own resolution
+            if (nowMs + 0.5 < nextDue) {           // 0.5 ms: the feed clock's own resolution
+                wakeInMs = std::min(wakeInMs, nextDue - nowMs);
+                continue;
+            }
             nextDue += periodMs;
             if (nextDue < nowMs)                   // a beat was already missed: resync, send this one
                 nextDue = nowMs + periodMs;
+            wakeInMs = std::min(wakeInMs, nextDue - nowMs);
             ndiInFlight_.insert(plan.outputName);
             due[plan.buffer.get()].push_back(plan);
         }
@@ -351,6 +383,10 @@ void LiveOutputService::ndiWorkerTick()
         const std::shared_ptr<bps::rendering::FrameBufferOutput> groupBuffer = group.second.front().buffer;
         postNdiSendGroup(groupBuffer, std::move(group.second));
     }
+    if (anyAudio)
+        wakeInMs = std::min(wakeInMs, 10.0);
+    if (ndiSendTimer_)
+        ndiSendTimer_->start(std::clamp(int(std::ceil(wakeInMs)), 1, 50));   // single-shot: re-armed every tick
 }
 
 void LiveOutputService::postNdiSendGroup(std::shared_ptr<bps::rendering::FrameBufferOutput> buffer,
@@ -376,7 +412,7 @@ void LiveOutputService::postNdiSendGroup(std::shared_ptr<bps::rendering::FrameBu
         {
             std::lock_guard<std::mutex> lock(ndiRgbaMutex_);
             const auto cached = ndiConverted_.constFind(buffer.get());
-            if (snapshot && cached != ndiConverted_.constEnd() && cached->source == std::shared_ptr<const void>(snapshot)
+            if (snapshot && cached != ndiConverted_.constEnd() && cached->source.lock() == std::shared_ptr<const void>(snapshot)
                 && cached->converted)
                 frame = cached->converted;
         }
@@ -400,7 +436,7 @@ void LiveOutputService::postNdiSendGroup(std::shared_ptr<bps::rendering::FrameBu
             bps::display::ConvertToNdiRgba(snapshot->pixels.data(), snapshot->width, snapshot->height, *slot);
             frame = slot;
             std::lock_guard<std::mutex> lock(ndiRgbaMutex_);
-            ndiConverted_[buffer.get()] = NdiConvertedFrame{std::shared_ptr<const void>(snapshot), slot};
+            ndiConverted_[buffer.get()] = NdiConvertedFrame{std::weak_ptr<const void>(std::shared_ptr<const void>(snapshot)), slot};
         }
         }   // end: convert only when the picture changed
         if (!frame) {
@@ -870,7 +906,10 @@ void LiveOutputService::ensureNdiWorker()
         // few distinct buffers converting and handing off at once.
         // VGR_NDI_POOL_THREADS lets the selftest measure the fan-out against a single send thread without a
         // rebuild: 1 = everything serialised on one worker, N = the ordinary pool.
-        int threads = qBound(2, QThread::idealThreadCount() / 2, 4);
+        // (the CPUs this process may use, not the machine's: see IThreading::AvailableCpus)
+        const int cpus = bps::platform::PlatformAccessor::Installed()
+            ? int(bps::platform::PlatformAccessor::Get().Threading().AvailableCpus()) : QThread::idealThreadCount();
+        int threads = qBound(2, cpus / 2, 4);
         if (qEnvironmentVariableIsSet("VGR_NDI_POOL_THREADS"))
             threads = qBound(1, qEnvironmentVariable("VGR_NDI_POOL_THREADS").toInt(), 8);
         ndiPool_->setMaxThreadCount(threads);
@@ -887,9 +926,12 @@ void LiveOutputService::ensureNdiWorker()
               ndiSendTimer_ != nullptr);
         ndiWorker_->deleteLater();
     });
-    // The feed thread paces and sends every NDI frame: High, so a loaded machine delays other work
-    // before it makes the stream stutter.
-    ndiThread_->start(QThread::HighPriority);
+    // The feed thread paces and sends every NDI frame: High where the machine has cores to spare, so other work waits
+    // before the stream stutters — but level with the interface on a small machine, where High handed the outputs every
+    // spare moment and the window stopped answering (bps::platform::OutputThreadPriority).
+    const bool roomy = !bps::platform::PlatformAccessor::Installed()
+        || bps::platform::OutputThreadPriority(bps::platform::PlatformAccessor::Get().Threading()) > 3;
+    ndiThread_->start(roomy ? QThread::HighPriority : QThread::NormalPriority);
 }
 
 void LiveOutputService::clearNdiPlan()
@@ -927,13 +969,13 @@ void LiveOutputService::setNdiPlan(const std::vector<NdiSendPlan> &plans)
         if (!ndiSendTimer_) {
             ndiSendTimer_ = new QTimer(ndiWorker_);
             ndiSendTimer_->setTimerType(Qt::PreciseTimer);
-            // 2 ms: the tick only has to land ON the deadline (60 Hz deadlines are 16.67 ms apart), and
-            // a finer grid keeps the send within ~2 ms of it without spinning the thread.
-            ndiSendTimer_->setInterval(2);
+            // SINGLE-SHOT, re-armed by every tick for the next sender's deadline (ndiWorkerTick): the tick lands
+            // ON the deadline without polling a fixed 2 ms grid in between.
+            ndiSendTimer_->setSingleShot(true);
             connect(ndiSendTimer_, &QTimer::timeout, ndiWorker_, [this] { ndiWorkerTick(); });
         }
         if (!ndiSendTimer_->isActive())
-            ndiSendTimer_->start();
+            ndiSendTimer_->start(0);
     }, Qt::QueuedConnection);
 }
 
@@ -1711,6 +1753,7 @@ void LiveOutputService::checkNdiFeedRate()
     }
     PruneNdiRateWindows();
 
+    bool windowClosed = false;
     for (auto it = ndiOutputStates_.cbegin(); it != ndiOutputStates_.cend(); ++it) {
         const QString name = it.key();
         NdiRateWindow &w = ndiRateWindows_[name];
@@ -1718,6 +1761,7 @@ void LiveOutputService::checkNdiFeedRate()
         float configured = 0.0f;
         if (!MeasureNdiRateWindow(name, it.value().toMap(), w, &measured, &configured))
             continue;
+        windowClosed = true;
         if (configured <= 0.0f) {
             w.tier = -1;
             w.configured = 0.0f;
@@ -1726,6 +1770,11 @@ void LiveOutputService::checkNdiFeedRate()
         w.measured = measured;   // what it actually sent — the figure the per-output record is built from
         ReportNdiRateStep(name, measured, configured, w);
     }
+
+    // Nothing below can change until a window closes: every figure it reads is a window's `measured`. It used to
+    // re-read the settings and rebuild every NDI row's load on each 100 ms tick of the interface thread for nothing.
+    if (!windowClosed)
+        return;
 
     // WHAT THIS SESSION IS PROVING THE MACHINE CAN CARRY. An output counts only once it has held its
     // configured rate through a window (tier 0), so a roster that is already struggling cannot inflate

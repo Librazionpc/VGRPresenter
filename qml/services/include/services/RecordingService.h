@@ -61,7 +61,6 @@ public:
     Q_INVOKABLE bool startPrimaryRecording();
     Q_INVOKABLE bool startRecordingOn(const QString &nodeId, const QVariantMap &settings);
     Q_INVOKABLE void stopRecording();
-    Q_INVOKABLE void togglePause();
     // A named marker at the current position (the service notes it).
     Q_INVOKABLE void addMarker(const QString &label);
 

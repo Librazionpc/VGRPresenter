@@ -173,8 +173,9 @@ Result<void> LiveOutputController::StartFromOpenShow() {
     auto& render = rendering::RenderEngine::Instance();
 
     std::lock_guard<std::mutex> lifecycleLock(lifecycle_);
-    std::lock_guard<std::mutex> lock(control_);
     if (running_.load()) return Ok();   // already live
+    WaitForRetiredLoop();               // lock-ok: bounded (250 ms) wait for a loop already told to stop; the reaper that ends it never takes lifecycle_ (before control_: that loop may need it for its last frame)
+    std::lock_guard<std::mutex> lock(control_);
 
     // The live loop owns the pipeline from here on; the idle preview would
     // only compete with it for the render engine.
@@ -198,17 +199,7 @@ Result<void> LiveOutputController::StartFromOpenShow() {
 
     liveContent_ = snapshot;
 
-    if (!preview_) {
-        auto existing = render.GetOutput(kPreviewName);
-        if (existing.ok())
-            preview_ = std::static_pointer_cast<rendering::FrameBufferOutput>(existing.value());
-        else
-            preview_ = std::make_shared<rendering::FrameBufferOutput>(
-                rendering::OutputKind::Preview, kPreviewName,
-                rendering::Size(kFrameBufferWidth, kFrameBufferHeight));
-        (void)render.AddOutput(preview_);
-    }
-    preview_->SetEnabled(true);
+    EnsurePreviewOutput(render);
 
     (void)pres.PutPresentation(liveContent_);
     auto live = pres.PresentLive(liveContent_);
@@ -222,8 +213,7 @@ Result<void> LiveOutputController::StartFromOpenShow() {
 
     // Render loop — one worker thread at the frame target. Detached cleanly:
     // Stop() joins, Kernel shutdown calls Stop().
-    running_.store(true);
-    worker_ = QtThread([this]() { Loop(); });
+    LaunchLoop();
 
     Logger::Instance().Info(
         std::format("live output started: show '{}' ({} slides)", liveContent_.name,
@@ -262,21 +252,12 @@ Result<void> LiveOutputController::StartFromSlides(std::string_view name,
     StopIdlePreviewLocked();
 
     if (!running_.load()) {
+        WaitForRetiredLoop();   // lock-ok: bounded (250 ms) wait for a loop already told to stop; its reaper never takes lifecycle_ (see StartFromOpenShow)
         std::lock_guard<std::mutex> lock(control_);
         pres_ = &pres;
 
         // The preview feed (same registration as StartFromOpenShow).
-        if (!preview_) {
-            auto existing = render.GetOutput(kPreviewName);
-            if (existing.ok())
-                preview_ = std::static_pointer_cast<rendering::FrameBufferOutput>(existing.value());
-            else
-                preview_ = std::make_shared<rendering::FrameBufferOutput>(
-                    rendering::OutputKind::Preview, kPreviewName,
-                    rendering::Size(kFrameBufferWidth, kFrameBufferHeight));
-            (void)render.AddOutput(preview_);
-        }
-        preview_->SetEnabled(true);
+        EnsurePreviewOutput(render);
 
         liveContent_ = std::move(content);
         (void)pres.PutPresentation(liveContent_);
@@ -296,8 +277,7 @@ Result<void> LiveOutputController::StartFromSlides(std::string_view name,
         // thread reads THIS, never the runtime's raw pointer the loop owns.
         PublishOnAirSnapshot();
 
-        running_.store(true);
-        worker_ = QtThread([this]() { Loop(); });
+        LaunchLoop();
         Logger::Instance().Info(
             std::format("live output started from content: '{}' ({} slides)", liveContent_.name,
                         liveContent_.slides.size()),
@@ -426,12 +406,49 @@ void LiveOutputController::StopLiveAsync() {
     // mop-up (or a later start) can then never see a joinable stale handle.
     QtThread doomed = std::move(worker_);
     worker_ = QtThread();
+    {
+        std::lock_guard<std::mutex> lock(retireMutex_);
+        ++retiring_;
+    }
     std::thread reaper([this, doomed = std::move(doomed)]() mutable {
         if (doomed.joinable())
             doomed.join();
+        {
+            std::lock_guard<std::mutex> lock(retireMutex_);
+            --retiring_;
+        }
+        retired_.notify_all();
         Logger::Instance().Info("live output stopped", "LiveOutputController");
     });
-    reaper.detach();   // lifecycle_ (held above) serializes any concurrent stop
+    reaper.detach();   // a start waits for it (WaitForRetiredLoop); the loop generation stops it either way
+}
+
+// A start right after StopLiveAsync: give the retiring loop its last frame to finish (it has already been told to
+// stop) so the new loop never composes beside it. Bounded — a loop stuck longer than that is stopped by the
+// generation check instead, the moment it looks.
+void LiveOutputController::WaitForRetiredLoop() {
+    std::unique_lock<std::mutex> lock(retireMutex_);
+    retired_.wait_for(lock, std::chrono::milliseconds(250), [this] { return retiring_ == 0; });
+}
+
+void LiveOutputController::LaunchLoop() {
+    const uint64_t generation = loopGeneration_.fetch_add(1) + 1;
+    running_.store(true);
+    worker_ = QtThread([this, generation]() { Loop(generation); });
+}
+
+void LiveOutputController::EnsurePreviewOutput(rendering::RenderEngine& render) {
+    if (!preview_) {
+        auto existing = render.GetOutput(kPreviewName);
+        if (existing.ok())
+            preview_ = std::static_pointer_cast<rendering::FrameBufferOutput>(existing.value());
+        else
+            preview_ = std::make_shared<rendering::FrameBufferOutput>(
+                rendering::OutputKind::Preview, kPreviewName,
+                rendering::Size(kFrameBufferWidth, kFrameBufferHeight));
+        (void)render.AddOutput(preview_);
+    }
+    preview_->SetEnabled(true);
 }
 
 // The shared off-air cleanup both stop paths run: unbind the runtime, clear
@@ -473,18 +490,20 @@ std::function<void()>& LoopStartHook() { static std::function<void()> hook; retu
 }
 void LiveOutputController::SetLoopStartHook(std::function<void()> hook) { LoopStartHook() = std::move(hook); }
 
-void LiveOutputController::Loop() {
+void LiveOutputController::Loop(uint64_t generation) {
     if (const auto& hook = LoopStartHook(); hook)
         hook();
-    // The thread that composes what goes to air. Above normal, so a busy machine (a browser, a
-    // build, the interface itself) delays the interface's own work before it delays the picture.
-    if (platform::PlatformAccessor::Installed())
-        (void)platform::PlatformAccessor::Get().Threading().SetCurrentThreadPriority(4);
+    // The thread that composes what goes to air: above normal where the machine has cores to spare, level with the
+    // interface on a small one — the window must keep answering there (platform::OutputThreadPriority).
+    if (platform::PlatformAccessor::Installed()) {
+        auto& threading = platform::PlatformAccessor::Get().Threading();
+        (void)threading.SetCurrentThreadPriority(platform::OutputThreadPriority(threading));
+    }
     auto& telemetry = settings::Telemetry::Instance();
     auto last = std::chrono::steady_clock::now();
     double syncAccum = 0.0;
     uint64_t styleRevision = pres_ ? pres_->Runtime().StyleRevision() : 0;
-    while (running_.load()) {
+    while (running_.load() && loopGeneration_.load() == generation) {
         const auto now = std::chrono::steady_clock::now();
         double dt = std::chrono::duration<double>(now - last).count();
         last = now;
@@ -576,6 +595,12 @@ void LiveOutputController::PublishOnAirSnapshot() {
     std::lock_guard<std::mutex> lock(snapshotMutex_);
     onAirSnapshot_ = std::move(slides);
     onAirIndexSnapshot_ = index;
+    ++onAirSnapshotSerial_;
+}
+
+uint64_t LiveOutputController::OnAirSnapshotSerial() const {
+    std::lock_guard<std::mutex> lock(snapshotMutex_);
+    return onAirSnapshotSerial_;
 }
 
 std::vector<presentation::Slide> LiveOutputController::OnAirSlidesSnapshot() const {

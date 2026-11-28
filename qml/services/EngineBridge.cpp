@@ -49,6 +49,7 @@
 #include <mutex>
 
 #include "services/EngineWorker.h"
+#include "services/QmlStrings.h"
 
 #include <atomic>
 
@@ -142,6 +143,11 @@ bool EngineBridge::canRedo() const
 bool EngineBridge::deploymentMode() const
 {
     return deployment::enabled();
+}
+
+bool EngineBridge::technicalToasts() const
+{
+    return deployment::technicalToasts();
 }
 
 bool EngineBridge::booted() const
@@ -600,7 +606,6 @@ private:
     EngineBridge *bridge_;   // raw — EngineBridge owns this sink's lifetime
 };
 
-QString qstr(const std::string &s) { return QString::fromStdString(s); }
 
 // The used-device labels QML handed over, in the PAL's own vocabulary
 // (std::string friendly names), for the TARGETED enumerations below.

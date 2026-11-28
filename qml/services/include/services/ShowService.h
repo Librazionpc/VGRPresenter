@@ -14,7 +14,7 @@
 #include "core/threading/JobTicket.hpp"
 #include "modules/presentation/PresentationTypes.hpp"
 
-namespace bps::presentation { class ShowLibrary; }
+namespace bps::presentation { class ShowLibrary; class PresentationDocument; }
 
 class QJSEngine;
 class QQmlEngine;
@@ -94,51 +94,26 @@ public:
 
     // ---- Editing the show: create / update / delete / duplicate ----------------
     Q_INVOKABLE QString addCategory(const QVariantMap &category);
-    // `patch` may hold any of: name, contentType, templateId, outputs, meta -- only
-    // the keys present change.
-    Q_INVOKABLE bool updateCategory(const QString &id, const QVariantMap &patch);
     // Its slides become uncategorised; overlays scoped to it are removed with it.
     Q_INVOKABLE bool removeCategory(const QString &id);
-    Q_INVOKABLE bool moveCategory(const QString &id, int index);
-    Q_INVOKABLE bool assignCategoryTemplate(const QString &categoryId, const QString &templateId);
-    Q_INVOKABLE bool setSlideCategory(const QString &slideId, const QString &categoryId);
-    // Templates:
-    Q_INVOKABLE QString addTemplate(const QVariantMap &tmpl);
-    Q_INVOKABLE bool updateTemplate(const QString &id, const QVariantMap &tmpl);
-    // Refused while categories still use it, unless `force` (they lose it).
-    Q_INVOKABLE bool removeTemplate(const QString &id, bool force = false);
-    Q_INVOKABLE QString duplicateTemplate(const QString &id);
-    // Overlays:
-    Q_INVOKABLE QString addOverlay(const QVariantMap &overlay);
-    Q_INVOKABLE bool updateOverlay(const QString &id, const QVariantMap &overlay);
-    Q_INVOKABLE bool removeOverlay(const QString &id);
-    Q_INVOKABLE bool setOverlayEnabled(const QString &id, bool enabled);
-    // Slides:
     Q_INVOKABLE QString addSlide(const QVariantMap &slide, int index = -1);
     Q_INVOKABLE bool updateSlide(const QString &id, const QVariantMap &slide);
     Q_INVOKABLE QVariantMap slideOf(const QString &id) const;        // {} if unknown
     Q_INVOKABLE QVariantMap blockOf(const QString &slideId, const QString &blockId) const;
     Q_INVOKABLE bool removeSlide(const QString &id);      // its scoped overlays go with it
-    Q_INVOKABLE bool moveSlide(const QString &id, int index);
     Q_INVOKABLE QString duplicateSlide(const QString &id);   // placed right after the original
     // Content blocks on a slide (what the canvas edits):
     Q_INVOKABLE QString addBlock(const QString &slideId, const QVariantMap &block, int index = -1);
-    Q_INVOKABLE bool updateBlock(const QString &slideId, const QString &blockId, const QVariantMap &block);
     Q_INVOKABLE bool removeBlock(const QString &slideId, const QString &blockId);
-    Q_INVOKABLE bool moveBlock(const QString &slideId, const QString &blockId, int index);
     Q_INVOKABLE QString duplicateBlock(const QString &slideId, const QString &blockId);   // offset copy above
 
-    // ---- Categories, templates, overlays at work --------------------------
+    // ---- Resolving a show's slides (preview, outputs) ----------------------
     Q_INVOKABLE QVariantMap resolveSlide(const QVariantMap &show, const QString &slideId,
                                          const QString &outputId = QString());
-    // Problems with the show's structure (a category pointing at a missing
-    // template, an overlay targeting a deleted slide...). Empty = consistent.
-    Q_INVOKABLE QStringList validateShow(const QVariantMap &show);
-    // Slide templates as their own .vgr files. Both queued (see above); the load's
-    // verdict carries { ok, error, template }.
-    Q_INVOKABLE int saveTemplateFile(const QVariantMap &tmpl, const QString &path);
-    Q_INVOKABLE int loadTemplateFile(const QString &path);
-
+    // Many slides of ONE show at once: slide id -> what resolveSlide answers for it. The show crosses into the
+    // engine once instead of once per slide (a grid of n slides converted the whole show n times).
+    Q_INVOKABLE QVariantMap resolveSlides(const QVariantMap &show, const QStringList &slideIds,
+                                          const QString &outputId = QString());
     // ---- Library ----------------------------------------------------------
     QString libraryPath() const { return libraryPath_; }
     void setLibraryPath(const QString &path);
@@ -166,7 +141,6 @@ public:
     Q_INVOKABLE QString duplicateShow(const QString &path, const QString &newName = QString());
     // Recoverable: moves the file into the library's .deleted folder; returns where.
     Q_INVOKABLE QString deleteShow(const QString &path);
-    Q_INVOKABLE bool emptyDeletedShows();   // removes the .deleted folder for good
     // A free .vgr path for a new show called `name` in `category` — sanitised
     // file name, never an existing file. "" on failure.
     Q_INVOKABLE QString newLibraryShowPath(const QString &category, const QString &name);
@@ -232,6 +206,14 @@ private:
                                 const std::function<JobResult()> &work);
     void applyJobState(const JobResult &r);
     void finishDocumentJob(const QString &kind, const JobResult &r);
+    // The tail every "put this show at this file" job ends with (saveShowFile, saveCurrentShow, writeShowFile):
+    // the Save itself, the failure the operator is shown, and the fields a landing write reports.
+    // Static because it needs nothing of the service — only the document and the job's context.
+    static bool saveShowDocumentAt(bps::presentation::PresentationDocument &doc, const std::string &target,
+                                   const JobContext &ctx, const QString &logFormat, JobResult &r);
+    // The tail a job that edited a show FILE (not the working document) ends with: the file at
+    // `path` is now the truth, so its published peek is dropped and the library is swept.
+    static void noteFileEdit(const QString &path, JobResult &r);
     JobResult applyEditOutcome(const QString &title,
                                const std::function<bps::Result<void>(bps::presentation::Presentation &)> &fn) const;
     JobResult editShowOutcome(const JobContext &ctx, const QString &path, const QString &title,

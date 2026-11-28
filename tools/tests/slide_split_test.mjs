@@ -133,6 +133,17 @@ check("contentBlockIndex picks the longest text block",
           ["something else", "something else", "something else"]);
 }
 check("split: a slide without text stays whole", S.split([{ title: "Pic", blocks: [{ kind: "image" }] }], 3, true).length, 1);
+// A list built line by line ends in a newline: that is not one more page (it used to play as an extra, blank slide).
+check("items: a trailing newline is not a page", S.itemPages("a\nb\nc\n", 3, 0), ["a\nb\nc"]);
+check("items: trailing blank lines are not pages", S.itemPages("a\nb\nc\n\n\n", 2, 0), ["a\nb", "c"]);
+check("items: a page of blank lines only is dropped", S.itemPages("a\n\n\n\nb", 2, 0), ["a\n", "b"]);
+{
+    const limited = { title: "L", blocks: [{ kind: "text", text: "a\nb\nc\nd\n", meta: { maxLines: 2 } }] };
+    check("items: a trailing newline adds no slide", S.splitByItems([limited]).length, 2);
+    const plain = [{ title: "P", blocks: [{ kind: "text", text: "x" }] }];
+    check("items: slides with no limit come back as they are (no copy)", S.splitByItems(plain), plain);
+    check("items: ...and split still tags their stored index", S.split(S.splitByItems(plain), 40, false)[0]._sourceIndex, 0);
+}
 
 if (failures.length > 0) {
     console.log(failures.join("\n"));

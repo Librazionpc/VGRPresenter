@@ -3,18 +3,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cctype>
+#include "core/common/Common.hpp"
 
 namespace bps::content {
 
 namespace {
 
-std::string Lower(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s)
-        out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return out;
-}
 
 } // namespace
 

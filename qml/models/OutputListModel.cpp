@@ -27,11 +27,6 @@
 #include <utility>
 
 namespace {
-constexpr auto kMainOutputName = "Main Output";
-// The Edit dialog's item-kind keys, in OutputContentToggle display order —
-// the same order the engine's OutputStore persists the toggles in.
-constexpr const char *kContentKeys[] = { "text", "camera", "media", "clock", "timer", "shape" };
-
 std::pair<int, int> parseResolution(const QString &res)
 {
     const QStringList parts = res.split(QChar(0x00D7));   // '×'
@@ -89,16 +84,18 @@ OutputListModel *OutputListModel::create(QQmlEngine *engine, QJSEngine *jsEngine
 OutputListModel::OutputListModel(QObject *parent)
     : QAbstractListModel(parent)
 {
-    // TEMPORARY, env-gated — the StyleListModel twin of this line.
+    // VGR_STYLEBG_TEST only (tools/selftest/run_style_bg_test.sh) — the StyleListModel twin of this line.
     if (qEnvironmentVariableIsSet("VGR_STYLEBG_TEST")) {
         EngineBridge::write(QStringLiteral("info"), QStringLiteral("StyleBgId"),
                             QStringLiteral("OutputListModel ctor this=%1 s_instance=%2")
                                 .arg(quintptr(this)).arg(quintptr(s_instance.data())));
     }
+    // Expected, not a fault: QML builds its own roster object and main.cpp adopts it. A note in the log only.
     if (s_instance && s_instance != this)
-        qWarning("OutputListModel: a second roster object was constructed (%p, existing %p) — "
-                 "instance() now follows the new one; main.cpp adopts the QML-side object explicitly",
-                 static_cast<void *>(this), static_cast<void *>(s_instance.data()));
+        EngineBridge::write(QStringLiteral("info"), QStringLiteral("OutputListModel"),
+                            QStringLiteral("a second roster object was constructed (%1, existing %2); instance() now "
+                                           "follows the new one")
+                                .arg(quintptr(this), 0, 16).arg(quintptr(s_instance.data()), 0, 16));
     s_instance = this;
 
     reloadFromStore();
@@ -579,12 +576,6 @@ void OutputListModel::removeOutput(int index)
         (void)wasStyleId;
 }
 
-bool OutputListModel::isMainOutput(int index) const
-{
-    return index >= 0 && index < m_outputs.size()
-        && m_outputs.at(index).name == QLatin1String(kMainOutputName);
-}
-
 void OutputListModel::setActive(int index)
 {
     if (index < 0 || index >= m_outputs.size())
@@ -744,23 +735,6 @@ void OutputListModel::setStyle(int index, const QString &styleId)
     if (m_outputs[index].active) {
         pushEngineStyle(normalized);
         emit activeStyleChanged();
-    }
-}
-
-void OutputListModel::toggleContent(int index, const QString &key)
-{
-    if (index < 0 || index >= m_outputs.size())
-        return;
-
-    QList<OutputContentToggle> &content = m_outputs[index].content;
-    for (int i = 0; i < content.size(); ++i) {
-        if (content[i].key != key)
-            continue;
-        content[i].enabled = !content[i].enabled;
-        const QModelIndex changed = this->index(index);
-        emit dataChanged(changed, changed, { ContentRole });
-        saveRoster();
-        return;
     }
 }
 
@@ -1027,23 +1001,6 @@ void OutputListModel::setAudioDevice(int index, const QString &deviceId)
         routing->refresh();
 }
 
-void OutputListModel::setVideoMode(int index, const QString &mode)
-{
-    if (index < 0 || index >= m_outputs.size())
-        return;
-    const QString normalized = mode == QStringLiteral("compose")
-        ? QStringLiteral("compose") : QStringLiteral("direct");
-    if (m_outputs[index].videoMode == normalized)
-        return;
-
-    m_outputs[index].videoMode = normalized;
-    const QModelIndex changed = this->index(index);
-    emit dataChanged(changed, changed, { VideoModeRole, FrameBufferRole });
-    saveRoster();
-    pushActiveEngineStyle();
-    emit activeStyleChanged();
-}
-
 void OutputListModel::setShowOverlay(int index, bool on)
 {
     if (index < 0 || index >= m_outputs.size())
@@ -1073,19 +1030,6 @@ void OutputListModel::setShowMedia(int index, bool on)
     // Same contract as setShowOverlay: the flag IS the wire, so the canvas is told.
     if (RoutingService *routing = RoutingService::instance())
         routing->refresh();
-}
-
-void OutputListModel::setFullscreenOutput(int index, bool fullscreen)
-{
-    if (index < 0 || index >= m_outputs.size())
-        return;
-    if (m_outputs[index].fullscreenOutput == fullscreen)
-        return;
-
-    m_outputs[index].fullscreenOutput = fullscreen;
-    const QModelIndex changed = this->index(index);
-    emit dataChanged(changed, changed, { FullscreenOutputRole });
-    saveRoster();
 }
 
 void OutputListModel::notifyFrameRateChanged(int row, const QString &oldRate, const QString &newRate)
@@ -1564,13 +1508,6 @@ QString OutputListModel::nextStableId() const
             highest = n;
     }
     return QStringLiteral("out-%1").arg(highest + 1);
-}
-
-QString OutputListModel::stableIdFor(int row) const
-{
-    if (row < 0 || row >= m_outputs.size())
-        return {};
-    return m_outputs.at(row).id;
 }
 
 int OutputListModel::rowForStableId(const QString &id) const

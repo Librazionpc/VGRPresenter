@@ -9,6 +9,7 @@
 // size probe returns) lives in pdhmsg.h — pdh.h alone does not define it.
 #include <pdhmsg.h>
 #include <tlhelp32.h>
+#include <psapi.h>
 
 #include <map>
 #include <mutex>
@@ -266,6 +267,29 @@ void WindowsPlatform::DeviceFingerprints(std::string& audioFp, std::string& vide
     deviceFpRead_ = true;
     audioFp = audioFpCache_;
     videoFp = videoFpCache_;
+}
+
+ProcessUsage WindowsPlatform::SampleProcess() {
+    ProcessUsage u;
+    HANDLE self = GetCurrentProcess();
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    pmc.cb = sizeof(pmc);
+    if (K32GetProcessMemoryInfo(self, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
+        u.privateBytes = pmc.PrivateUsage;
+        u.workingSetBytes = pmc.WorkingSetSize;
+        u.peakPrivateBytes = pmc.PeakPagefileUsage;
+    }
+    DWORD handles = 0;
+    if (GetProcessHandleCount(self, &handles))
+        u.handleCount = handles;
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (GetProcessTimes(self, &created, &exited, &kernel, &user)) {
+        auto asU64 = [](const FILETIME& f) {
+            return (static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime;
+        };
+        u.cpuSeconds = static_cast<double>(asU64(kernel) + asU64(user)) / 1e7;   // 100 ns ticks
+    }
+    return u;
 }
 
 Snapshot WindowsPlatform::Sample() {

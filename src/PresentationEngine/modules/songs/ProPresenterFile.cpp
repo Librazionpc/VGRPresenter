@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "core/common/Common.hpp"
 
 namespace bps::song {
 namespace {
@@ -361,14 +362,6 @@ void CollectMediaPaths(std::string_view message, std::vector<std::string>& out, 
     });
 }
 
-std::string Trim(std::string_view text) {
-    size_t begin = 0;
-    size_t end = text.size();
-    auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-    while (begin < end && space(text[begin])) ++begin;
-    while (end > begin && space(text[end - 1])) --end;
-    return std::string(text.substr(begin, end - begin));
-}
 
 std::string CueText(std::string_view cue) {
     std::vector<std::string_view> runs;
@@ -381,7 +374,7 @@ std::string CueText(std::string_view cue) {
         size_t start = 0;
         while (start <= text.size()) {
             const size_t end = text.find('\n', start);
-            const std::string line = Trim(std::string_view(text).substr(
+            const std::string line = TrimBreaks(std::string_view(text).substr(
                 start, end == std::string::npos ? std::string::npos : end - start));
             if (!line.empty()) {
                 if (!cleaned.empty()) cleaned.push_back('\n');
@@ -412,11 +405,6 @@ std::string SectionId(std::string_view name, size_t index) {
     return base + "-" + std::to_string(index + 1);
 }
 
-int64_t NowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
 
 struct CueEntry {
     std::string uuid;

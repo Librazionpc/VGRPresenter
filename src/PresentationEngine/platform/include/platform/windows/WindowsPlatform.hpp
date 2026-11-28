@@ -38,6 +38,7 @@ public:
     PlatformCapabilities Capabilities() const override;
 
     Snapshot Sample() override;
+    ProcessUsage SampleProcess() override;
     std::vector<OsEvent> PollChanges() override;
 
     uint64_t ThreadCount();

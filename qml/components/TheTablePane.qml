@@ -93,6 +93,8 @@ ReferencePane {
         readonly property var preview: (src, bookId, ch, nums) => TheTableService.preview(bookId, ch, nums)
         // The picked paragraphs as show slides, template-split by the tab's options.
         readonly property var slides: (src, bookId, ch, nums) => TheTableService.slides(bookId, ch, nums)
+        // One group of slides per paragraph, from ONE read of the sermon (the rail builds a show from the reads).
+        readonly property var slidesEach: (src, bookId, ch, nums) => TheTableService.slidesEach(bookId, ch, nums)
         readonly property var goLive: (name, slides) => LiveOutputService.stageSlides(name, slides, QStringLiteral("table"))
         readonly property var liveIsOurs: (refText) => LiveOutputService.live
                                              && refText !== "" && LiveOutputService.onAirTitle === refText

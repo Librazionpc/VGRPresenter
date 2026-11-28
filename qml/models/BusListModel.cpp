@@ -699,18 +699,6 @@ void BusListModel::addBus(const QString &name, const QString &type)
     endInsertRows();
 }
 
-int BusListModel::addBusOnBoard(const QString &name, const QString &type)
-{
-    const QString trimmed = name.trimmed();
-    const int row = m_buses.size();
-    beginInsertRows(QModelIndex(), row, row);
-    createBusRow(trimmed.isEmpty() ? QStringLiteral("New Bus %1").arg(row + 1) : trimmed,
-                 type.isEmpty() ? QStringLiteral("audio") : type, 75, false, QString(),
-                 true);
-    endInsertRows();
-    return row;
-}
-
 void BusListModel::setBusOnBoard(int index, bool onBoard)
 {
     if (index < 0 || index >= m_buses.size())
@@ -739,15 +727,6 @@ int BusListModel::addTemplateBus(const QString &name, const QString &templateId)
     createBusRow(busName, QStringLiteral("template"), 75, false, id);
     endInsertRows();
     return row;
-}
-
-bool BusListModel::usesTemplate(const QString &templateId) const
-{
-    if (templateId.isEmpty())
-        return false;
-    return std::any_of(m_buses.cbegin(), m_buses.cend(), [&](const BusItem &bus) {
-        return bus.templateId == templateId;
-    });
 }
 
 void BusListModel::removeBus(int index)
@@ -805,11 +784,6 @@ bool BusListModel::deleteBus(int index)
                                 QVariantMap{{ QStringLiteral("id"), QStringLiteral("buses.undoRemove") },
                                             { QStringLiteral("label"), tr("Undo") }});
     return true;
-}
-
-QString BusListModel::removedBusName() const
-{
-    return m_removedBus.has_value() ? m_removedBus->item.name : QString();
 }
 
 bool BusListModel::restoreRemovedBus()

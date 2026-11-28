@@ -133,6 +133,11 @@ public:
     // The picked paragraphs as show slides ({ title, background, blocks }) —
     // the chosen template split by the tab's own "table." options.
     Q_INVOKABLE QVariantList slides(const QString &bookId, int chapter, const QVariantList &verses) const;
+    // The same, but ONE GROUP PER PARAGRAPH — [{ number, slides }] — for a show that represents every read piece on
+    // its own slides. The sermon and the template are read ONCE for the whole selection: building such a show by
+    // calling slides() once per paragraph re-read the whole sermon (a full chapter copy plus four library lookups)
+    // and re-cut the template for each paragraph of the read.
+    Q_INVOKABLE QVariantList slidesEach(const QString &bookId, int chapter, const QVariantList &verses) const;
 
     Q_INVOKABLE QString templateId() const;
     Q_INVOKABLE QString defaultTemplateId() const;
@@ -154,10 +159,9 @@ public:
     Q_INVOKABLE bool setHighlighted(const QString &reference, bool on);
     Q_INVOKABLE bool isHighlighted(const QString &reference) const;
     Q_INVOKABLE QVariantList highlights() const;
-    // Id-shaped reads (no reference synthesis in QML) + the ONE batched call
-    // the verse rows read: { "5": { highlight: true, note: "..." } }.
-    Q_INVOKABLE bool isVerseHighlighted(const QString &bookId, int chapter, int verse) const;
-    Q_INVOKABLE QString verseNote(const QString &bookId, int chapter, int verse) const;
+    // Id-shaped reads (no reference synthesis in QML): the ONE batched call the rows read —
+    // { "5": { highlight: true, note: "..." } }. (It replaced isVerseHighlighted / verseNote, which
+    // asked the same two questions one paragraph at a time — a whole-library sweep for each row.)
     Q_INVOKABLE QVariantMap chapterUserData(const QString &bookId, int chapter) const;
 
     Q_INVOKABLE bool newSermonFolder();   // gui-ok: a modal native picker parks the interface thread on PURPOSE — the user is looking at the dialog, and its own event loop keeps the window painting; the work after the pick (import, scan, copy) already runs off the interface thread

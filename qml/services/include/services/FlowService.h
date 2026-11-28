@@ -48,11 +48,6 @@ public:
     // Re-reads the engine's flow registry (also called after a Load). The read
     // runs on the engine worker; the list lands here and emits flowsChanged.
     Q_INVOKABLE void refreshFlows();
-    Q_INVOKABLE bool loadFlow(const QString &document);
-    // Loads the built-in starter flow (idempotent — a re-load replaces it).
-    Q_INVOKABLE void loadStarterFlow();
-    // Removes a flow from the registry.
-    Q_INVOKABLE void removeFlow(const QString &flowId);
 
     // ---- Transport (docs/specs/26 §Manual Override — the operator wins) ----
     Q_INVOKABLE void start(const QString &flowId);
@@ -63,7 +58,6 @@ public:
     Q_INVOKABLE void jumpTo(const QString &nodeId);
     // Fire one action right now (the pane's quick-action buttons). True =
     // accepted for firing; a refusal arrives as its toast, from the worker.
-    Q_INVOKABLE bool executeAction(const QString &actionType, const QString &payload);
 
     // Waits out the poll pump before engine shutdown.
     void shutdown();

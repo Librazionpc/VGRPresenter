@@ -134,6 +134,12 @@ struct ImportOptions {
     bool index = true;           // auto-index into the Search Engine
     bool replace = false;        // replace an existing Bible with the same id
     std::function<void(size_t, size_t, std::string_view)> onProgress = {};
+    // Polled once after the parse and again per indexed verse: true abandons the
+    // import (nothing is installed; a cancelled index keeps what it had already
+    // upserted, and the next restore re-indexes the Bible). An app that is
+    // quitting sets it so the import cannot outlive the engine — see
+    // SearchService::shutdown().
+    std::function<bool()> cancelled = {};
 };
 
 struct FormatOptions {

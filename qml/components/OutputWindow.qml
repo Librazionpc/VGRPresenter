@@ -35,6 +35,8 @@ Window {
 
     property bool alphaLogged: false
     onVisibleChanged: {
+        // A HIDDEN WINDOW DOES NO WORK (see refreshOnAirSlide): it composes again the moment it is shown.
+        root.refreshOnAirSlide()
         if (!root.visible || root.alphaLogged)
             return
         root.alphaLogged = true
@@ -180,6 +182,16 @@ Window {
     property bool onAirSlideBusy: false
     property bool onAirSlidePending: false
     function refreshOnAirSlide() {
+        // A HIDDEN WINDOW COMPOSES NOTHING. Every output has one of these windows — an NDI output, a switched-off one, one
+        // whose screen is unplugged — and each used to recompose on every press and keep a DesignPreview of the slide laid
+        // out (its text blocks created, measured and re-shaped as the reading walked) for a window nobody could see: with
+        // three NDI outputs that was the largest share of the interface thread's frozen time in the low-end soak. It drops
+        // its picture when it hides and composes afresh when shown (onVisibleChanged); the memo makes that one call.
+        if (!root.visible) {
+            if (root.slideMemo.key !== "" || root.onAirSlide.valid !== undefined)
+                root.forgetPicture()
+            return
+        }
         if (root.onAirSlideBusy) {
             root.onAirSlidePending = true
             return
@@ -193,31 +205,29 @@ Window {
     }
     // Same memo as the monitor tile (OutputMonitorTile.qml): decide from scalars, and only
     // read the slide for a picture this window has not composed yet.
-    function composeFromSlides() {
-        const stagedRaw = LiveOutputService.stagedSlideRaw
-        const raw = (stagedRaw && Object.keys(stagedRaw).length > 0)
-            ? stagedRaw : LiveOutputService.onAirSlideRaw
-        return LiveOutputService.previewWithStyle(
-            (raw && typeof raw === "object") ? raw : ({}), root.outputStyleId)
-    }
     function refreshOnAirSlideOnce() {
         const walking = LiveOutputService.stagedHasFlow || LiveOutputService.onAirHasFlow
+        // A plain slide is keyed exactly as the tile keys it (after "slide|<style>|<pulse>|"), so a window and the
+        // tiles of its style share one composition; it used to have no key and recomposed on every event.
         const key = walking
             ? "walk|" + root.outputStyleId + "|rev:" + LiveOutputService.stagedRev
               + "|" + LiveOutputService.readingStageSerial + "|" + LiveOutputService.readingPage
               + "|" + LiveOutputService.live
               + "|" + LiveOutputService.mediaOnAir + "|" + LiveOutputService.mediaRev
               + "|" + LiveOutputService.inputLabel
-            : ""
+            : "slide|" + root.outputStyleId + "|" + root.stylePulse + "|" + LiveOutputService.stagedRev
+              + "|" + LiveOutputService.onAirRev + "|" + LiveOutputService.live
+              + "|" + LiveOutputService.mediaOnAir + "|" + LiveOutputService.mediaRev
+              + "|" + LiveOutputService.inputLabel + "|" + LiveOutputService.readingStageSerial
         const memo = root.slideMemo
-        if (key !== "" && key === memo.key) {
+        if (key === memo.key) {
             root.onAirSlide = memo.value
             return
         }
         // (composed once per style for every surface of it — see LiveOutputService.composedForStyle)
         const composed = walking
             ? LiveOutputService.composedForStyle(root.outputStyleId, key.slice(("walk|" + root.outputStyleId + "|").length))
-            : root.composeFromSlides()
+            : LiveOutputService.composedForStyle(root.outputStyleId, key.slice(("slide|" + root.outputStyleId + "|" + root.stylePulse + "|").length))
         memo.key = key
         memo.value = composed
         root.onAirSlide = composed
@@ -378,7 +388,7 @@ Window {
         anchors.fill: parent
         readonly property bool rosterImage: frameState.rosterStyleImage
         visible: frameState.styleImageVisible
-        source: frameState.styleImageSource
+        source: root.visible ? frameState.styleImageSource : ""   // a hidden window loads no picture
         fillMode: Image.PreserveAspectCrop
     }
 
@@ -387,7 +397,7 @@ Window {
     LiveInputSurface {
         id: inputSurface
         anchors.fill: parent
-        active: root.inputTaken
+        active: root.inputTaken && root.visible   // no tap for a window nobody sees
     }
     // THE FALLBACK IS A SYNCHRONOUS Image, like the monitor tile's: the `videopreview` provider reads the
     // interface thread's own tap table, so an ASYNCHRONOUS load (what a LiveFrameImage does) is served from
@@ -396,7 +406,8 @@ Window {
     Image {
         anchors.fill: parent
         visible: root.inputTaken && !inputSurface.pathGpu
-        source: inputSurface.pathGpu ? "" : root.inputSource
+        // (a hidden window asks for no frame: this load is synchronous, on the interface thread, once per input rev)
+        source: inputSurface.pathGpu || !root.visible ? "" : root.inputSource
         fillMode: Image.PreserveAspectCrop
         cache: false   // every rev IS a new frame
         // gui-ok: the camera/NDI tap map the provider reads is interface-thread state (only while an input is taken)
@@ -409,7 +420,7 @@ Window {
         anchors.fill: parent
         // the gate asks BY NAME (see LiveMediaSurface), re-resolved when the board republishes
         outputName: root.routeOutputName
-        active: root.mediaOnAir && !LiveOutputService.mediaIsAudio && !root.engineComposed
+        active: root.visible && root.mediaOnAir && !LiveOutputService.mediaIsAudio && !root.engineComposed
         fit: root.effectiveFit             // the file's own fill, else this output's
         sizeToItem: false                  // keep the file's own aspect on the provider path
     }

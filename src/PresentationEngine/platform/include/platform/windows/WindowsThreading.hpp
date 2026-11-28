@@ -12,5 +12,6 @@ public:
     Result<void> SetThreadAffinity(std::thread& thread, unsigned cpu) override;
     Result<void> SetThreadAffinityById(uint64_t nativeThreadId, unsigned cpu) override;
     Result<void> SetCurrentThreadPriority(int priority) override;
+    unsigned AvailableCpus() const override;
 };
 } // namespace bps::platform

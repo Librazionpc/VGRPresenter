@@ -1,6 +1,7 @@
 #include "modules/import/Archive.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -186,6 +187,111 @@ std::string Base64Decode(std::string_view text) {
     }
     if (count == 2) out += static_cast<char>((bits >> 4) & 0xFF);
     else if (count == 3) { out += static_cast<char>((bits >> 10) & 0xFF); out += static_cast<char>((bits >> 2) & 0xFF); }
+    return out;
+}
+
+namespace {
+uint32_t Crc32(std::string_view data) {
+    static const auto table = [] {
+        std::array<uint32_t, 256> t{};
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            t[i] = c;
+        }
+        return t;
+    }();
+    uint32_t crc = 0xFFFFFFFFu;
+    for (unsigned char ch : data) crc = table[(crc ^ ch) & 0xFFu] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFu;
+}
+void Put16(std::string& out, uint32_t v) {
+    out += static_cast<char>(v & 0xFF);
+    out += static_cast<char>((v >> 8) & 0xFF);
+}
+void Put32(std::string& out, uint32_t v) {
+    Put16(out, v & 0xFFFF);
+    Put16(out, v >> 16);
+}
+#ifdef BPS_HAVE_ZLIB
+// Raw deflate (no zlib header), what a zip entry of method 8 holds. Empty on failure: the caller stores.
+std::string Deflate(std::string_view in) {
+    z_stream zs{};
+    if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+        return {};
+    std::string out(deflateBound(&zs, static_cast<uLong>(in.size())), '\0');
+    zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));
+    zs.avail_in = static_cast<uInt>(in.size());
+    zs.next_out = reinterpret_cast<Bytef*>(out.data());
+    zs.avail_out = static_cast<uInt>(out.size());
+    const int rc = deflate(&zs, Z_FINISH);
+    const size_t written = zs.total_out;
+    deflateEnd(&zs);
+    if (rc != Z_STREAM_END) return {};
+    out.resize(written);
+    return out;
+}
+#endif
+} // namespace
+
+Result<std::string> WriteZip(const std::vector<ArchiveEntry>& entries, uint32_t dosDateTime) {
+    const uint32_t dosTime = dosDateTime ? (dosDateTime & 0xFFFF) : 0;
+    const uint32_t dosDate = dosDateTime ? (dosDateTime >> 16) : 0x21;
+    std::string out;
+    std::string central;
+    for (const ArchiveEntry& e : entries) {
+        if (e.name.empty() || e.name.size() > 0xFFFF)
+            return Error::Make(Err::InvalidArgument, kModule, "a zip entry needs a name");
+        if (e.data.size() >= 0xFFFFFFFFull || out.size() >= 0xFFFFFFFFull)
+            return Error::Make(Err::InvalidArgument, kModule, "zip64 is not written: an entry is over 4 GB");
+        const uint32_t crc = Crc32(e.data);
+        std::string packed;
+        uint16_t method = 0;
+#ifdef BPS_HAVE_ZLIB
+        packed = Deflate(e.data);
+        if (!packed.empty() && packed.size() < e.data.size()) method = 8;
+        else packed.clear();
+#endif
+        const std::string_view body = method == 8 ? std::string_view(packed) : std::string_view(e.data);
+        const uint32_t offset = static_cast<uint32_t>(out.size());
+        // local file header
+        Put32(out, 0x04034b50u);
+        Put16(out, 20);                 // version needed
+        Put16(out, 0x0800);             // flags: names are UTF-8
+        Put16(out, method);
+        Put16(out, dosTime); Put16(out, dosDate);
+        Put32(out, crc);
+        Put32(out, static_cast<uint32_t>(body.size()));
+        Put32(out, static_cast<uint32_t>(e.data.size()));
+        Put16(out, static_cast<uint32_t>(e.name.size()));
+        Put16(out, 0);
+        out += e.name;
+        out += body;
+        // its central directory record
+        Put32(central, 0x02014b50u);
+        Put16(central, 20); Put16(central, 20);
+        Put16(central, 0x0800);
+        Put16(central, method);
+        Put16(central, dosTime); Put16(central, dosDate);
+        Put32(central, crc);
+        Put32(central, static_cast<uint32_t>(body.size()));
+        Put32(central, static_cast<uint32_t>(e.data.size()));
+        Put16(central, static_cast<uint32_t>(e.name.size()));
+        Put16(central, 0); Put16(central, 0);   // extra, comment
+        Put16(central, 0); Put16(central, 0);   // disk, internal attributes
+        Put32(central, 0);                      // external attributes
+        Put32(central, offset);
+        central += e.name;
+    }
+    const uint32_t centralAt = static_cast<uint32_t>(out.size());
+    out += central;
+    Put32(out, 0x06054b50u);
+    Put16(out, 0); Put16(out, 0);
+    Put16(out, static_cast<uint32_t>(entries.size()));
+    Put16(out, static_cast<uint32_t>(entries.size()));
+    Put32(out, static_cast<uint32_t>(central.size()));
+    Put32(out, centralAt);
+    Put16(out, 0);
     return out;
 }
 

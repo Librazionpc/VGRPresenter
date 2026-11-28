@@ -24,8 +24,9 @@
 #include "modules/display/Providers.hpp"       // NdiDisplayProvider
 #include "modules/rendering/RenderOutputs.hpp" // FrameBufferOutput
 
-class LivePreviewProvider;
 class LiveMediaFrameProvider;
+class StyleListModel;
+namespace bps::presentation { struct OutputStyleSpec; }
 class QTimer;
 class QMediaPlayer;
 class QVariantAnimation;
@@ -272,8 +273,6 @@ public:
     Q_INVOKABLE void attachMediaSink(QVideoSink *sink);
     // The same for the CAMERA or SCREEN that is taken to the output (LiveInputSurface.qml).
     Q_INVOKABLE void attachInputSink(QVideoSink *sink);
-    // Frames handed to the attached surfaces since the app started (diagnostics + the self-test).
-    Q_INVOKABLE qulonglong inputFramesFed() const { return inputFramesFed_.load(std::memory_order_relaxed); }
     Q_INVOKABLE void clearMedia();
     // Update the current file's optional fill override and apply it to the
     // on-air frame. An empty value returns the file to the Outputs default.
@@ -474,7 +473,6 @@ public:
     // True once this style's table is the budget COLUMN's measured one (the table the outputs and the tiles
     // are drawn from during the walk), not the pre-seat grid stand-in. The break check only judges then.
     Q_INVOKABLE bool readingColumnTableMeasured(const QString &styleId) const;
-    Q_INVOKABLE int readingFlowCharStart() const { return readingTextWindowCharStart_; }
     Q_INVOKABLE qreal readingRunSizeForStyle(const QString &styleId) const;
     Q_INVOKABLE int readingCharOffset() const;
     Q_INVOKABLE int readingPassageChar() const;
@@ -491,7 +489,7 @@ public:
     Q_INVOKABLE QVariantMap composedForStyle(const QString &styleId, const QString &pictureKey);
     // A surface that is about to re-read after a style change calls this FIRST, so it can never be answered from a
     // composition made under the old styles whatever order the style signals reach the receivers in.
-    Q_INVOKABLE void invalidateComposed() { composedCache_.clear(); composedLru_.clear(); }
+    Q_INVOKABLE void invalidateComposed() { composedCache_.clear(); composedLru_.clear(); previewSpecCache_.clear(); }
 
     // The taken media's last decoded frame (the mediaplay provider reads it;
     // empty when nothing is on air / not yet decoded).
@@ -617,6 +615,11 @@ private:
     QString onAirSource_;
     int onAirIndex_ = -1;
     int onAirTotal_ = 0;
+    // What pollTick last converted the on-air snapshot for (see pollTick): the engine's snapshot serial, the style
+    // revision and when — an unchanged pair skips the copy-and-compose that used to run ten times a second.
+    quint64 onAirConvertedSerial_ = ~quint64(0);
+    quint64 onAirConvertedStyleRev_ = ~quint64(0);
+    qint64 onAirConvertedMs_ = 0;
     QVariantMap onAirSlide_;
     QString onAirGroupTag_;
     QVariantMap onAirSlideRaw_;
@@ -779,6 +782,14 @@ private:
     QHash<QString, QVariantMap> composedCache_;   // composedForStyle: by style|pictureKey (cleared with the styles)
     QStringList composedLru_;
     bool composedInvalidationConnected_ = false;
+    // previewWithStyle's style specs, by style|tag (interface thread only). Building one reads the whole style and
+    // converts its templates' blocks — measured as the interface thread's top cost while live under load, since every
+    // tile, the preview pane and the output windows ask for it on each picture. Dropped with any change to the
+    // styles, the outputs, the templates or the groups (see ensurePreviewSpecInvalidation).
+    mutable QHash<QString, std::shared_ptr<const bps::presentation::OutputStyleSpec>> previewSpecCache_;
+    mutable bool previewSpecInvalidationConnected_ = false;
+    mutable QPointer<StyleListModel> previewSpecRoster_;   // the style roster the cache watches
+    void ensurePreviewSpecInvalidation() const;
     void connectComposedInvalidation();
     qreal readingSpanFrom_ = -1.0;
     qreal readingSpanTo_ = -1.0;
@@ -914,7 +925,6 @@ private:
 
     QTimer *poll_ = nullptr;   // while live: onAir/frames refresh at 10Hz
     QTimer *previewTimer_ = nullptr;
-    std::unique_ptr<LivePreviewProvider> provider_;
 
     // ---- overlays-on-air state ----
     // {id,name} maps, insertion order = z-order (last taken = topmost).
@@ -1084,7 +1094,6 @@ private:
     std::vector<QPointer<QVideoSink>> inputMirrorSinks_;
     bps::QtThread inputFeedThread_;
     std::atomic<bool> inputFeedStop_{false};
-    std::atomic<quint64> inputFramesFed_{0};
     void startInputFeed(const QString &resolvedDeviceId);
     void spawnInputFeedWorker(const std::string &deviceId);   // starts the worker thread (see the .cpp)
     void stopInputFeed();
@@ -1171,7 +1180,6 @@ private:
     QSet<QString> ndiFirstFrameNames_;
     QSet<QString> ndiSlowNames_;
     QHash<QString, int> ndiFastStreaks_;
-    bool ndiWaitLogged_ = false;      // GUI thread only; "waiting for buffer/frame" note
     QElapsedTimer ndiSendClock_;
     // Feed thread: each sender's NEXT DEADLINE (ms on ndiSendClock_), advanced by exactly one period per
     // frame so a late tick delays one frame instead of shifting every later one.
@@ -1181,6 +1189,8 @@ private:
     // one sender); the receiver gets the same picture either way. After kNdiStillAfterMs unchanged the beat drops to
     // kNdiStillFps, and returns to the configured rate the moment the picture moves.
     QHash<QString, std::pair<uint64_t, double>> ndiStillSince_;   // sender -> (pixel-sample signature, since ms)
+    // sender -> (the frame last sampled, its signature): a frame is sampled once, not on every tick (feed thread only)
+    QHash<QString, std::pair<std::weak_ptr<const bps::rendering::Frame>, uint64_t>> ndiSampledFrame_;   // not owned (see NdiConvertedFrame)
     static constexpr double kNdiStillAfterMs = 1000.0;
     static constexpr float kNdiStillFps = 15.0f;
     // ---- The NDI feed: WHAT on the GUI thread, WHEN on the feed thread -----
@@ -1236,7 +1246,9 @@ private:
     // The last conversion per frame buffer: while the buffer still holds the SAME snapshot (a still slide,
     // a paused picture) the next tick re-sends the converted frame instead of converting 8 MB again.
     struct NdiConvertedFrame {
-        std::shared_ptr<const void> source;   // the snapshot that was converted (held, so its address stays unique)
+        // The snapshot that was converted, NOT owned: holding it kept a frame (8 MB) alive per sender after its output
+        // had moved on. lock() of a frame that is gone is null, so a new frame at the same address never matches.
+        std::weak_ptr<const void> source;
         std::shared_ptr<bps::display::NdiRgbaFrame> converted;
     };
     QHash<const void *, NdiConvertedFrame> ndiConverted_;   // guarded by ndiRgbaMutex_

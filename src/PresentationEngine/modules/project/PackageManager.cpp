@@ -10,14 +10,10 @@
 #include "platform/PlatformAccessor.hpp"
 
 #include <chrono>
+#include "core/common/Common.hpp"
 
 namespace bps::project {
 namespace {
-int64_t MsNow() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
 } // namespace
 
 PackageManager& PackageManager::Instance() {

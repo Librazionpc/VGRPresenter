@@ -6,12 +6,8 @@ Item {
 
     // Roster-change revision: rowCount() isn't notifyable from QML.
     property int _wallRev: 0
-    Connections {
-        target: OutputListModel
-        function onRowsInserted() { root._wallRev++ }
-        function onRowsRemoved() { root._wallRev++ }
-        function onDataChanged() { root._wallRev++ }
-    }
+    // (a reset too: the roster reloading used to leave the wall on the old outputs)
+    ModelWatch { model: OutputListModel; onTouched: root._wallRev++ }
 
     readonly property int frameRev: LiveOutputService.frameRev
     readonly property bool live: LiveOutputService.live

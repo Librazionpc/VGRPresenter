@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include "core/common/Common.hpp"
 
 namespace bps::media {
 namespace {
@@ -21,12 +22,6 @@ constexpr const char* kModule = "MediaLibrary";
 // A runaway scan (a whole drive added by mistake) must not fill memory.
 constexpr size_t kMaxItemsPerFolder = 20000;
 
-std::string Lower(std::string_view s) {
-    std::string out(s);
-    std::transform(out.begin(), out.end(), out.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return out;
-}
 
 // Path comparison key: one separator style, no trailing slash, case-folded.
 std::string Norm(std::string path) {
@@ -581,11 +576,6 @@ Result<void> MoveFileAcross(platform::IFilesystem& fs, const std::string& from,
 
 constexpr int64_t kTrashRetentionMs = 7LL * 24 * 60 * 60 * 1000;
 
-int64_t NowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
 } // namespace
 
 std::string MediaLibrary::TrashDir() const {

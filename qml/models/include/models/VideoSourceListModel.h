@@ -60,7 +60,6 @@ public:
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    Q_INVOKABLE void addSource();
     Q_INVOKABLE void addSourceWith(const QString &name, const QString &kind,
                                    const QString &sublabel, qreal level, bool muted);
     Q_INVOKABLE void removeSource(int index);

@@ -12,37 +12,20 @@ Item {
     // models' Q_INVOKABLE reads are not tracked by QML's binding system, so this
     // counter is the honest dependency, bumped by the models' own signals.
     property int modelsRev: 0
-    Connections {
-        target: BusListModel
-        function onDataChanged() { root.rostersChanged() }
-        function onRowsInserted() { root.rostersChanged() }
-        function onRowsRemoved() { root.rostersChanged() }
-        function onModelReset() { root.rostersChanged() }
-    }
+    ModelWatch { model: BusListModel; onTouched: root.rostersChanged() }
+    ModelWatch { model: OutputListModel; onTouched: root.rostersChanged() }
+    ModelWatch { model: StyleListModel; onTouched: root.rostersChanged() }
+    // The recording / streaming presets (Settings · Recording): a card's subtitle
+    // and the picker's list both read them.
+    ModelWatch { model: PresetListModel; onTouched: root.rostersChanged() }
+    // (the two rosters' own "whole roster changed" signals, beside their rows)
     Connections {
         target: OutputListModel
-        function onDataChanged() { root.rostersChanged() }
-        function onRowsInserted() { root.rostersChanged() }
-        function onRowsRemoved() { root.rostersChanged() }
-        function onModelReset() { root.rostersChanged() }
         function onOutputRosterChanged() { root.rostersChanged() }
     }
     Connections {
         target: StyleListModel
-        function onDataChanged() { root.rostersChanged() }
-        function onRowsInserted() { root.rostersChanged() }
-        function onRowsRemoved() { root.rostersChanged() }
-        function onModelReset() { root.rostersChanged() }
         function onRosterChanged() { root.rostersChanged() }
-    }
-    // The recording / streaming presets (Settings · Recording): a card's subtitle
-    // and the picker's list both read them.
-    Connections {
-        target: PresetListModel
-        function onDataChanged() { root.rostersChanged() }
-        function onRowsInserted() { root.rostersChanged() }
-        function onRowsRemoved() { root.rostersChanged() }
-        function onModelReset() { root.rostersChanged() }
     }
     Connections {
         target: RoutingService
@@ -2964,32 +2947,17 @@ Item {
     function routePicked(column) {
         return routePicks.keys.filter((k) => root.columnOf(k) === column && k.indexOf("gate:") !== 0)
     }
-    readonly property var routePickedBuses: { void routePicks.map; return root.routePicked(0).map((k) => root.busRowOf(k)).sort((a, b) => b - a) }
-    readonly property var routePickedStyles: { void routePicks.map; return root.routePicked(1).map((k) => root.styleRowOf(k)).sort((a, b) => b - a) }
+    readonly property var routePickedBuses: { Deps.on(routePicks.map); return root.routePicked(0).map((k) => root.busRowOf(k)).sort((a, b) => b - a) }
+    readonly property var routePickedStyles: { Deps.on(routePicks.map); return root.routePicked(1).map((k) => root.styleRowOf(k)).sort((a, b) => b - a) }
     readonly property var routePickedOutputs: {
         void routePicks.map
         return routePicks.keys.filter((k) => k.indexOf("out:") === 0 && !root.isSystem(k))
             .map((k) => Number(k.substring(4))).sort((a, b) => b - a)
     }
     // A roster that gained or lost a row renumbers it: the selection starts again.
-    Connections {
-        target: BusListModel
-        function onRowsInserted() { routePicks.clear() }
-        function onRowsRemoved() { routePicks.clear() }
-        function onModelReset() { routePicks.clear() }
-    }
-    Connections {
-        target: StyleListModel
-        function onRowsInserted() { routePicks.clear() }
-        function onRowsRemoved() { routePicks.clear() }
-        function onModelReset() { routePicks.clear() }
-    }
-    Connections {
-        target: OutputListModel
-        function onRowsInserted() { routePicks.clear() }
-        function onRowsRemoved() { routePicks.clear() }
-        function onModelReset() { routePicks.clear() }
-    }
+    ModelWatch { model: BusListModel; onRowsMoved: routePicks.clear() }
+    ModelWatch { model: StyleListModel; onRowsMoved: routePicks.clear() }
+    ModelWatch { model: OutputListModel; onRowsMoved: routePicks.clear() }
     SelectionBar {
         selection: routePicks
         anchors.horizontalCenter: canvas.horizontalCenter

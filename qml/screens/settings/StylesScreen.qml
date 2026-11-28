@@ -6,18 +6,8 @@ Item {
     id: root
 
     property int modelsRev: 0
-    Connections {
-        target: OutputListModel
-        function onDataChanged() { root.modelsRev++ }
-        function onRowsInserted() { root.modelsRev++ }
-        function onRowsRemoved() { root.modelsRev++ }
-    }
-    Connections {
-        target: StyleListModel
-        function onDataChanged() { root.modelsRev++ }
-        function onRowsInserted() { root.modelsRev++ }
-        function onRowsRemoved() { root.modelsRev++ }
-    }
+    ModelWatch { model: OutputListModel; onTouched: root.modelsRev++ }
+    ModelWatch { model: StyleListModel; onTouched: root.modelsRev++ }
 
     // How many outputs wear the style — by the style's STABLE id (outputs
     // reference styles by id; the old index reference died with reordering).
@@ -613,11 +603,7 @@ Item {
         }
         return rows.sort((a, b) => b.index - a.index)
     }
-    Connections {
-        target: StyleListModel
-        function onModelReset() { stylePicks.keepOnly(root.styleKeys()) }
-        function onRowsRemoved() { stylePicks.keepOnly(root.styleKeys()) }
-    }
+    ModelWatch { model: StyleListModel; onRowsMoved: stylePicks.keepOnly(root.styleKeys()) }
     SelectionBar {
         selection: stylePicks
         anchors.horizontalCenter: parent.horizontalCenter

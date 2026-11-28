@@ -64,10 +64,38 @@ public:
         RgbaImage atlas;
         std::map<uint8_t, FontGlyph> glyphs;
         TextureId texture;
+        // The GPU texture the renderer uploaded this atlas as (RenderEngine::DrawTextObject names it),
+        // so a retired atlas takes its texture with it. Both guarded by the cache's mutex.
+        mutable std::string textureName;
+        mutable int64_t lastUseMs = 0;
     };
     Result<const AtlasEntry*> GlyphAtlas(float sizePx);
     Result<const AtlasEntry*> GlyphAtlas(const TextStyle& style, const FontManager& fonts);
-    void InvalidateGlyphAtlas();
+    void NoteAtlasTexture(const AtlasEntry* entry, const std::string& textureName);
+    std::vector<std::string> InvalidateGlyphAtlas();   // -> the dropped atlases' texture names
+
+    // RETIRING WHAT NO FRAME DRAWS ANY MORE. An atlas is built per font, SIZE and weight, and the reading
+    // fit picks a new size for nearly every passage: a live soak built one 5-16 MB atlas (plus its
+    // texture's own CPU copy in the D3D11 backend) per pick and never let one go — the app's memory
+    // climbed ~300 MB in five minutes. A layout is cached per TEXT, so every passage window added one.
+    // Both are now trimmed, oldest first, down to the caps below — but never an entry used in the last
+    // kRetireIdleMs, so a busy frame cannot evict what it is drawing and nothing is rebuilt every frame.
+    // Call only between frames (RenderEngine::Render does, under its frame lock): a pointer GlyphAtlas
+    // handed out stays valid until the next trim. Returns the retired atlases' texture names, for the
+    // caller to release.
+    static constexpr size_t kAtlasKeep = 8;
+    static constexpr size_t kLayoutKeep = 256;
+    static constexpr int64_t kRetireIdleMs = 10000;
+    struct TrimReport {
+        std::vector<std::string> retiredTextures;
+        size_t atlasesRetired = 0;
+        uint64_t atlasBytesRetired = 0;
+        size_t atlasesLeft = 0;
+        uint64_t atlasBytesLeft = 0;
+        size_t layoutsRetired = 0;
+        size_t layoutsLeft = 0;
+    };
+    TrimReport Trim(int64_t nowMs);
 
     // Text layout cache (per text + style).
     Result<TextLayoutResult> Layout(const std::string& text, const TextStyle& style,
@@ -128,7 +156,11 @@ private:
             return fontWeight < o.fontWeight;
         }
     };
-    std::map<LayoutKey, TextLayoutResult> layouts_;
+    struct LayoutSlot {
+        TextLayoutResult result;
+        int64_t lastUseMs = 0;
+    };
+    std::map<LayoutKey, LayoutSlot> layouts_;
     FontManager fonts_;
 };
 

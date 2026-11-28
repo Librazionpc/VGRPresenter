@@ -29,8 +29,8 @@ Item {
     signal recordToggled()
     function activateItem(menuName, label) {
         closeMenu()
-        if (label === "Settings" || label === "Preferences…")
-            root.settingsRequested("general")
+        if (label === "Settings" || label === "Preferences…" || label === "Report a problem")
+            root.settingsRequested("general")   // (the problem report lives in Settings · General)
         else if (label === "New show")
             root.newShowRequested()
         else if (label === "Open project…")

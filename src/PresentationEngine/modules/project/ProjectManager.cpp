@@ -10,30 +10,35 @@
 #include <chrono>
 #include <cstring>
 #include <format>
+#include <functional>
+#include <thread>
+#include "core/common/Common.hpp"
 
 namespace bps::project {
 namespace {
-int64_t MsNow() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
 
-std::string GenerateId() {
-    // v4-style UUID without OS-specific calls (PAL DoD §1).
+// v4-shaped UUID without OS-specific calls (PAL DoD §1). Kept here, beside its only caller: in Common.hpp it pulled
+// <thread> into every translation unit that includes the core header.
+std::string GenerateUuid() {
     unsigned char b[16] = {0};
     auto t = std::chrono::high_resolution_clock::now().time_since_epoch().count();
-    uint64_t v = static_cast<uint64_t>(t);
-    v ^= static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&v)) << 3;
+    std::uint64_t v = static_cast<std::uint64_t>(t);
+    v ^= static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&v)) << 3;
     v ^= std::hash<std::thread::id>{}(std::this_thread::get_id());
     for (int i = 0; i < 16; ++i)
         b[i] = static_cast<unsigned char>((v >> ((i % 8) * 8)) & 0xFF);
     b[6] = static_cast<unsigned char>((b[6] & 0x0F) | 0x40);
     b[8] = static_cast<unsigned char>((b[8] & 0x3F) | 0x80);
-    return std::format("{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-"
-                       "{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-                       b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9],
-                       b[10], b[11], b[12], b[13], b[14], b[15]);
+
+    static const char* kHex = "0123456789abcdef";
+    std::string s;
+    s.reserve(36);
+    for (int i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) s += '-';
+        s += kHex[b[i] >> 4];
+        s += kHex[b[i] & 0xF];
+    }
+    return s;
 }
 
 std::string SanitizeName(std::string_view name) {
@@ -61,7 +66,7 @@ void ProjectManager::SetDataDir(std::string_view dir) {
 
 Result<Project> ProjectManager::Create(std::string_view name, std::string_view templateId) {
     Project p;
-    p.id = GenerateId();
+    p.id = GenerateUuid();
     p.name = std::string(name);
     if (p.name.empty()) p.name = "Untitled Project";
     p.createdAtMs = MsNow();
@@ -200,7 +205,7 @@ Result<Project> ProjectManager::Duplicate(std::string_view id) {
     auto p = registry_.Find(id);
     if (!p.ok()) return p.error();
     Project copy = p.value();
-    copy.id = GenerateId();
+    copy.id = GenerateUuid();
     copy.name = copy.name + " (copy)";
     copy.path.clear();   // unsaved until SaveAs
     copy.createdAtMs = MsNow();

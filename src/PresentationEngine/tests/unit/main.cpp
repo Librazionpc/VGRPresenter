@@ -225,6 +225,7 @@ static const Suite kSuites[] = {
     {"import", "import-formats", TestImportFormats},
     {"import", "song-text", TestSongText},
     {"import", "import-files", TestImportFiles},
+    {"import", "zip-round-trip", TestZipRoundTrip},
     {"import", "show-from-imported", TestShowFromImported},
     {"vgr", "vgr", TestVgrFormat},
     {"scene", "scene", TestSceneComposition},

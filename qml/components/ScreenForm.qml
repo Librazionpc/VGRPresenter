@@ -69,14 +69,12 @@ Item {
 
     // ---- Real displays ----
     property int displayRev: 0
+    ModelWatch { model: OutputListModel; onTouched: root.displayRev++ }
     Connections {
         target: OutputListModel
-        function onDataChanged() { root.displayRev++ }
-        function onRowsInserted() { root.displayRev++ }
-        function onRowsRemoved() { root.displayRev++ }
         function onScreensChanged() { root.displayRev++ }
     }
-    readonly property var displayList: { root.displayRev; return OutputListModel.displays() }
+    readonly property var displayList: { Deps.on(root.displayRev); return OutputListModel.displays() }
 
     // The one active output's display (setActive is exclusive) — the red
     // LIVE chip on a map tile means this display is on air.

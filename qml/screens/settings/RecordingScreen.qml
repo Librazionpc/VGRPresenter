@@ -8,19 +8,8 @@ Item {
     // Bumped on any change to either model so the usage counts and the empty
     // state recompute (plain Q_INVOKABLE reads in bindings are not tracked).
     property int modelsRev: 0
-    Connections {
-        target: OutputListModel
-        function onDataChanged() { root.modelsRev++ }
-        function onRowsInserted() { root.modelsRev++ }
-        function onRowsRemoved() { root.modelsRev++ }
-    }
-    Connections {
-        target: PresetListModel
-        function onDataChanged() { root.modelsRev++ }
-        function onRowsInserted() { root.modelsRev++ }
-        function onRowsRemoved() { root.modelsRev++ }
-        function onModelReset() { root.modelsRev++ }
-    }
+    ModelWatch { model: OutputListModel; onTouched: root.modelsRev++ }
+    ModelWatch { model: PresetListModel; onTouched: root.modelsRev++ }
 
     readonly property var kinds: [
         { key: "recording", label: qsTr("Recording") },

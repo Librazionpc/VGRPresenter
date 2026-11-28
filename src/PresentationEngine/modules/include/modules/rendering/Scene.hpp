@@ -169,18 +169,46 @@ private:
 };
 
 // --- SceneGraph facade: owns scenes by id -------------------------------
+//
+// RETIRING SCENES NOBODY DRAWS. A slide scene's id carries its content and style (a passage window, a
+// style's background, the media flag...), so every pick, every reading window and every output style
+// builds a NEW scene, and nothing ever destroyed one: a live soak with four outputs grew by hundreds of
+// MB of scenes no output would draw again. Scenes whose id starts with the retire prefix (the
+// builder's "pres:" slide scenes, rebuilt on demand from the same content) are kept in least-recently-
+// used order and the oldest go once there are more than the cap; a GetScene counts as a use, so a
+// scene an output is drawing stays. Anything else (bus and template-window scenes) is never retired.
+// A retired scene that a renderer still holds lives on through its shared_ptr until that frame ends.
 class SceneGraph {
 public:
     Result<std::shared_ptr<Scene>> CreateScene(std::string_view id, std::string_view name,
-                                               Size size);
+                                               Size size,
+                                               std::vector<std::string>* retired = nullptr);
     Result<std::shared_ptr<Scene>> GetScene(std::string_view id) const;
+    bool HasScene(std::string_view id) const;   // no use recorded (see the LRU above)
     Result<void> DestroyScene(std::string_view id);
     std::vector<std::shared_ptr<Scene>> Scenes() const;
-    size_t Count() const { return scenes_.size(); }
+    size_t Count() const;
     void Clear();
 
+    // 0 = never retire. The default holds every output's current, staged and previous scene with room
+    // to spare; VGR_SCENE_CAP overrides it (0 turns retiring off, for an A/B measurement).
+    static constexpr size_t kDefaultRetainCap = 48;
+    void SetRetainCap(size_t cap);
+    size_t RetainCap() const;
+    static constexpr std::string_view kRetirePrefix = "pres:";
+    // A scene drawn this recently is never retired, however many were made since: a burst of new
+    // scenes (a presentation prepared slide by slide) cannot push out what the outputs show now.
+    static constexpr int64_t kRetireIdleMs = 5000;
+    void SetRetireIdleMs(int64_t ms);   // (tests: 0 = any scene not just made may go)
+
 private:
+    struct Slot {
+        std::shared_ptr<Scene> scene;
+        mutable int64_t lastUseMs = 0;   // steady clock; guarded by mutex_
+    };
     mutable std::mutex mutex_;
-    std::map<std::string, std::shared_ptr<Scene>, std::less<>> scenes_;
+    std::map<std::string, Slot, std::less<>> scenes_;
+    size_t retainCap_ = kDefaultRetainCap;
+    int64_t retireIdleMs_ = kRetireIdleMs;
 };
 } // namespace bps::rendering

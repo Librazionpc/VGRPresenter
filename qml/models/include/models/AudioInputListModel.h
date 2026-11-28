@@ -104,7 +104,6 @@ public:
 
     Q_INVOKABLE QVariantMap getRouting(int index) const;
     Q_INVOKABLE void setRoutingAuto(int index, bool auto_);
-    Q_INVOKABLE void toggleChannelRoute(int index, int channel, int busIndex);
     Q_INVOKABLE void setChannelRoutes(int index, const QVariantList &perChannel);
 
     // Effects rack writes — per-effect by key, bounded-checked like every

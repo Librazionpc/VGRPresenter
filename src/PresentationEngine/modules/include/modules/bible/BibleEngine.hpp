@@ -131,8 +131,11 @@ private:
 
     // Indexes verse content into the Search Engine (docs/specs/24 §Search).
     // `onProgress`, when given, is called per verse (indexed, total, bookId).
+    // `cancelled`, when given, is polled before each verse: true stops the walk
+    // with Err::Content_Cancelled.
     Result<size_t> IndexBible(const BibleVersion& bible,
-                              const std::function<void(size_t, size_t, std::string_view)>* onProgress = nullptr);
+                              const std::function<void(size_t, size_t, std::string_view)>* onProgress = nullptr,
+                              const std::function<bool()>* cancelled = nullptr);
 
     struct Snapshot {
         std::string json;

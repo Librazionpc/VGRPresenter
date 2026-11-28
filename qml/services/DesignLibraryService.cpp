@@ -8,6 +8,7 @@
 #include "modules/library/DesignLibrary.hpp"
 #include "modules/presentation/BookFill.hpp"   // the placeholder vocabulary the metadata registry is checked against
 #include "platform/PlatformAccessor.hpp"
+#include "services/QmlStrings.h"
 
 #include <QJSEngine>
 #include <QQmlEngine>
@@ -15,7 +16,6 @@
 namespace bl = bps::library;
 
 namespace {
-QString qstr(const std::string &s) { return QString::fromStdString(s); }
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -196,11 +196,6 @@ bool DesignLibraryService::renameDesign(const QString &id, const QString &name)
     return apply([&](bl::DesignLibrary &l) { return l.Rename(id.toStdString(), name.toStdString()); });
 }
 
-bool DesignLibraryService::setDesignColor(const QString &id, const QString &color)
-{
-    return apply([&](bl::DesignLibrary &l) { return l.SetColor(id.toStdString(), color.toStdString()); });
-}
-
 bool DesignLibraryService::setDesignCategory(const QString &id, const QString &categoryId)
 {
     return apply([&](bl::DesignLibrary &l) { return l.SetCategory(id.toStdString(), categoryId.toStdString()); });
@@ -209,21 +204,6 @@ bool DesignLibraryService::setDesignCategory(const QString &id, const QString &c
 bool DesignLibraryService::setDesignContentType(const QString &id, const QString &contentType)
 {
     return apply([&](bl::DesignLibrary &l) { return l.SetContentType(id.toStdString(), contentType.toStdString()); });
-}
-
-bool DesignLibraryService::setDesignLocked(const QString &id, bool locked)
-{
-    return apply([&](bl::DesignLibrary &l) { return l.SetLocked(id.toStdString(), locked); });
-}
-
-bool DesignLibraryService::setDesignPlaceUnderSlide(const QString &id, bool under)
-{
-    return apply([&](bl::DesignLibrary &l) { return l.SetPlaceUnderSlide(id.toStdString(), under); });
-}
-
-bool DesignLibraryService::setDesignDuration(const QString &id, double seconds)
-{
-    return apply([&](bl::DesignLibrary &l) { return l.SetDisplayDuration(id.toStdString(), seconds); });
 }
 
 bool DesignLibraryService::deleteDesign(const QString &id)

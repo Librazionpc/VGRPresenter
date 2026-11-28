@@ -55,9 +55,7 @@ public:
     Q_INVOKABLE void removeAction(int index);
     Q_INVOKABLE void setName(int index, const QString &name);
     Q_INVOKABLE void setIcon(int index, const QString &icon);
-    Q_INVOKABLE void setEffect(int index, const QString &effectId, const QString &effectValue);
     Q_INVOKABLE void setSteps(int index, const QVariantList &steps);
-    Q_INVOKABLE void setVisibleInFunctions(int index, bool visible);
     Q_INVOKABLE void setShortcut(int index, const QString &shortcut);
     // "" clears the custom activation.
     Q_INVOKABLE void setTrigger(int index, const QString &triggerId);

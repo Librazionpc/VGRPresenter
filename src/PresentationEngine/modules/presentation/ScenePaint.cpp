@@ -695,6 +695,35 @@ void ReportLayerState(const std::string& sceneId, const std::string& label, std:
                                 "SceneBuilder");
 }
 
+void ForgetSceneState(rendering::RenderEngine& engine, const std::string& sceneId) {
+    // A sweep every 64 new scenes: the graph keeps a few dozen, so the tables stay a few dozen too.
+    // HasScene is a leaf map lookup (the graph's own mutex calls nothing): holding a table's mutex
+    // across it means an entry can never be judged stale while its scene is being made again.
+    static std::atomic<unsigned> made{0};
+    const bool sweep = (++made % 64) == 0;
+    {
+        std::lock_guard<std::mutex> lock(g_overlayCacheMutex);
+        g_overlayCache.erase(sceneId);
+        if (sweep)
+            std::erase_if(g_overlayCache, [&engine](const auto& kv) {
+                return !kv.second.building && !engine.HasScene(kv.first);
+            });
+    }
+    if (!sweep)
+        return;
+    {
+        std::lock_guard<std::mutex> lock(g_busPlaneMutex);
+        std::erase_if(g_busPlanes, [&engine](const auto& kv) { return !engine.HasScene(kv.first); });
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_mediaLogMutex);   // keys are "<sceneId>/<label>"
+        std::erase_if(g_mediaStateLog, [&engine](const auto& kv) {
+            const size_t slash = kv.first.rfind('/');
+            return slash != std::string::npos && !engine.HasScene(std::string_view(kv.first).substr(0, slash));
+        });
+    }
+}
+
 void AddCompositorLayers(rendering::RenderEngine& engine, const std::string& sceneId,
                          const rendering::Size& size, bool showOverlay, bool showMedia) {
     const auto taken = presentation::CompositorState::Instance().GetTakenInput();

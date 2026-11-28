@@ -13,6 +13,7 @@
 #include <format>
 #include <optional>
 #include <type_traits>
+#include "core/common/Common.hpp"
 
 namespace bps::library {
 namespace {
@@ -23,20 +24,6 @@ constexpr const char* kScratchSlide = "content";
 
 using J = json::Value;
 namespace pres = presentation;
-
-std::string Lower(std::string_view s) {
-    std::string out(s);
-    std::transform(out.begin(), out.end(), out.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return out;
-}
-
-std::string Trim(std::string_view s) {
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
-    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
-    return std::string(s.substr(a, b - a));
-}
 
 // "img2" < "img10": digit runs compare as numbers, everything else case-insensitively.
 bool NaturalLess(const std::string& a, const std::string& b) {

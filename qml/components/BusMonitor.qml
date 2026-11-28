@@ -17,27 +17,9 @@ QtObject {
 
     property int tick: 0
 
-    property Connections busConn: Connections {
-        target: BusListModel
-        function onDataChanged() { root.bump() }
-        function onRowsInserted() { root.bump() }
-        function onRowsRemoved() { root.bump() }
-        function onModelReset() { root.bump() }
-    }
-    property Connections videoConn: Connections {
-        target: VideoSourceListModel
-        function onDataChanged() { root.bump() }
-        function onRowsInserted() { root.bump() }
-        function onRowsRemoved() { root.bump() }
-        function onModelReset() { root.bump() }
-    }
-    property Connections audioConn: Connections {
-        target: AudioInputListModel
-        function onDataChanged() { root.bump() }
-        function onRowsInserted() { root.bump() }
-        function onRowsRemoved() { root.bump() }
-        function onModelReset() { root.bump() }
-    }
+    property ModelWatch busWatch: ModelWatch { model: BusListModel; onTouched: root.bump() }
+    property ModelWatch videoWatch: ModelWatch { model: VideoSourceListModel; onTouched: root.bump() }
+    property ModelWatch audioWatch: ModelWatch { model: AudioInputListModel; onTouched: root.bump() }
     property Connections deviceConn: Connections {
         target: EngineBridge
         function onDevicesChanged() { root.bump() }

@@ -29,6 +29,16 @@ Item {
     property bool aFront: true
     readonly property Image front: aFront ? imgA : imgB
 
+    // A PICTURE NOBODY SEES IS NOT LOADED. Every output window exists whether or not it is on a screen (an NDI
+    // output has none), and this layer is shown over a slide only for some content — but each one kept asking
+    // for the engine's frame on EVERY revision and held two of them: six hidden 1080p windows were ~126 MB
+    // (each frame plus Qt's premultiplied copy) and six full-frame conversions per frame on the image thread.
+    // `visible` is the item's EFFECTIVE visibility (a hidden window or parent hides it too). Hidden, both
+    // buffers let go; shown again, the newest frame is asked for at once (the slide drawn beneath shows
+    // until it is ready). A tile with no size yet would ask for the full frame: it waits for its size.
+    readonly property bool loading: root.visible && (!root.sizeToItem || (root.width > 0 && root.height > 0))
+    readonly property url activeSource: root.loading ? root.source : ""
+
     readonly property size requestSize: {
         if (!root.sizeToItem || root.width <= 0 || root.height <= 0)
             return Qt.size(0, 0)
@@ -52,8 +62,8 @@ Item {
         if (root.isPlaceholder(img)) {
             // A newer frame may have arrived while this full-resolution request was in flight.
             // Skip retrying the stale placeholder and ask for the newest revision instead.
-            if (String(img.source) !== String(root.source)) {
-                img.source = root.source
+            if (String(img.source) !== String(root.activeSource)) {
+                img.source = root.activeSource
             } else if (root.retries < root.maxRetries) {
                 retryTimer.restart()
             }
@@ -65,9 +75,9 @@ Item {
         // Full-screen HDMI frames take longer to load than the monitor tile's downscaled images.
         // Do not cancel an in-flight load for every revision; show the completed frame, then
         // immediately load the latest revision into the now-hidden buffer (dropping intermediates).
-        if (String(img.source) !== String(root.source)) {
+        if (String(img.source) !== String(root.activeSource)) {
             const back = root.aFront ? imgB : imgA
-            back.source = root.source
+            back.source = root.activeSource
         }
     }
     Timer {
@@ -76,16 +86,18 @@ Item {
         repeat: false
         onTriggered: {
             const back = root.aFront ? imgB : imgA
-            const s = String(root.source)
+            const s = String(root.activeSource)
+            if (s === "")
+                return   // hidden (or cleared) since the placeholder came back: nothing to retry
             ++root.retries
             back.source = s + (s.indexOf("?") >= 0 ? "&" : "?") + "r=" + root.retries
         }
     }
 
-    onSourceChanged: {
+    onActiveSourceChanged: {
         root.retries = 0
         retryTimer.stop()
-        if (String(root.source) === "") {            // nothing to show: drop both, so no stale frame lingers
+        if (String(root.activeSource) === "") {      // nothing to show (or hidden): drop both, so no stale frame lingers
             imgA.source = ""
             imgB.source = ""
             return
@@ -95,7 +107,7 @@ Item {
         // frame before it can finish. swapIfReady() will load the latest source after completion.
         if (back.status === Image.Loading)
             return
-        back.source = root.source
+        back.source = root.activeSource
     }
 
     Image {

@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 
 #include <algorithm>
 #include <string>
@@ -129,30 +130,40 @@ void ReaderRecord::save() const
         return;
     }
     savePending_ = false;
-    QJsonArray fav;
-    for (const QString &key : favourites_)
-        fav.append(key);
-    QJsonObject use;
-    for (auto it = uses_.constBegin(); it != uses_.constEnd(); ++it) {
-        QJsonObject rec;
-        rec.insert(QStringLiteral("uses"), it.value());
-        rec.insert(QStringLiteral("last"), static_cast<double>(lastUsed_.value(it.key())));
-        use.insert(it.key(), rec);
-    }
-    QJsonObject doc;
-    for (auto it = extra_.constBegin(); it != extra_.constEnd(); ++it)
-        doc.insert(it.key(), it.value());
-    doc.insert(kFavouritesKey, fav);
-    doc.insert(kUsageKey, use);
-    QJsonObject starred;
-    for (auto it = favouriteAt_.constBegin(); it != favouriteAt_.constEnd(); ++it)
-        if (favourites_.contains(it.key()))
-            starred.insert(it.key(), static_cast<double>(it.value()));
-    doc.insert(kFavouriteAtKey, starred);
-    const QByteArray body = QJsonDocument(doc).toJson(QJsonDocument::Compact);
-    const std::string payload(body.constData(), static_cast<size_t>(body.size()));
+    // SERIALISED ON THE WORKER. The record is the tab's whole history — every starred piece, every use,
+    // every read run — and building that JSON here charged each star, note and read step for all of it on
+    // the interface thread. The state is copied instead (Qt's implicit sharing keeps the copy cheap until
+    // one side writes), and the worker builds the document and writes it; the worker is one FIFO queue, so
+    // the writes still land in the order the calls were made.
+    const QStringList favourites = favourites_;
+    const QHash<QString, int> uses = uses_;
+    const QHash<QString, qint64> lastUsed = lastUsed_;
+    const QHash<QString, qint64> favouriteAt = favouriteAt_;
+    const QHash<QString, QJsonValue> extra = extra_;
     const QString file = fileName_;
-    vgr::EngineWorker::instance().runOffThread([payload, file]() {
+    vgr::EngineWorker::instance().runOffThread([favourites, uses, lastUsed, favouriteAt, extra, file]() {
+        QJsonArray fav;
+        for (const QString &key : favourites)
+            fav.append(key);
+        QJsonObject use;
+        for (auto it = uses.constBegin(); it != uses.constEnd(); ++it) {
+            QJsonObject rec;
+            rec.insert(QStringLiteral("uses"), it.value());
+            rec.insert(QStringLiteral("last"), static_cast<double>(lastUsed.value(it.key())));
+            use.insert(it.key(), rec);
+        }
+        QJsonObject doc;
+        for (auto it = extra.constBegin(); it != extra.constEnd(); ++it)
+            doc.insert(it.key(), it.value());
+        doc.insert(kFavouritesKey, fav);
+        doc.insert(kUsageKey, use);
+        QJsonObject starred;
+        for (auto it = favouriteAt.constBegin(); it != favouriteAt.constEnd(); ++it)
+            if (favourites.contains(it.key()))
+                starred.insert(it.key(), static_cast<double>(it.value()));
+        doc.insert(kFavouriteAtKey, starred);
+        const QByteArray body = QJsonDocument(doc).toJson(QJsonDocument::Compact);
+        const std::string payload(body.constData(), static_cast<size_t>(body.size()));
         (void)bps::platform::PlatformAccessor::Get().Filesystem().WriteAtomic(recordPath(file), payload);
     });
 }
@@ -204,12 +215,22 @@ void ReaderRecord::noteUsed(const QString &key, qint64 nowMs)
 QStringList ReaderRecord::keys() const
 {
     QStringList out = favourites_;
+    // One membership set for both walks: the list used to be scanned again for every key, which is
+    // quadratic on a record that names a thousand passages.
+    QSet<QString> seen;
+    seen.reserve(favourites_.size() + uses_.size() + lastUsed_.size());
+    for (const QString &key : std::as_const(favourites_))
+        seen.insert(key);
+    const auto add = [&out, &seen](const QString &key) {
+        if (seen.contains(key))
+            return;
+        seen.insert(key);
+        out.append(key);
+    };
     for (auto it = uses_.constBegin(); it != uses_.constEnd(); ++it)
-        if (!out.contains(it.key()))
-            out.append(it.key());
+        add(it.key());
     for (auto it = lastUsed_.constBegin(); it != lastUsed_.constEnd(); ++it)
-        if (!out.contains(it.key()))
-            out.append(it.key());
+        add(it.key());
     return out;
 }
 

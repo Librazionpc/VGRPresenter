@@ -209,12 +209,17 @@ Item {
         : root.allSectionRows.filter((r) => root.listDateOf(r) > 0
                                      && String(root.dayStartOf(root.listDateOf(r))) === root.listDay)
     // A row of Favourite / Frequently used: opened where sermons are read (a starred paragraph, at that paragraph).
-    function openListRow(row) {
-        if (!row)
-            return
+    // Back to where sermons are READ (the tab's first browsing section) — a History / Favourite / Frequently used
+    // row opens there.
+    function showBrowseSection() {
         const browse = root.browseSections.length > 0 ? String(root.browseSections[0]) : ""
         if (browse !== "")
             root.section = browse
+    }
+    function openListRow(row) {
+        if (!row)
+            return
+        root.showBrowseSection()
         if (row.number !== undefined)
             root.openFavouritePart(row)
         else
@@ -289,10 +294,13 @@ Item {
         const ad = root.adapter
         if (!(ad && ad.readParts))
             return 0
-        let ever = 0
+        // The record already counts what each run leaves out (`excludedCount`, see ReadLog::rows), so this adds
+        // up its answer instead of walking every run's range again — and it no longer silently treats the
+        // reader's own private picks as "read".
+        let off = 0
         for (const run of ad.readParts(String(row.bookId), Number(row.chapter)) || [])
-            ever += Math.max(0, Number(run.last) - Number(run.first) + 1)
-        return Math.max(0, ever - root.pickedNumbersOf(row).length)
+            off += Number(run.excludedCount ?? 0)
+        return Math.max(0, off)
     }
     // Drop one of the reader's own picks for a sermon (its paragraphs then follow the record again).
     function forgetPartPick(key, number) {
@@ -375,9 +383,9 @@ Item {
                 continue
             seen[String(n)] = true
             const inShow = held[String(n)] === true
-            out.push({ number: n, text: String(v.text ?? ""), picked: inShow,
-                       read: ever[String(n)] === true,
-                       excluded: ever[String(n)] === true && !inShow })
+            // (every row here is `ever` by the test above: `read` is what got it past the filter)
+            out.push({ number: n, text: String(v.text ?? ""), picked: inShow, read: true,
+                       excluded: !inShow })
         }
         return out
     }
@@ -751,19 +759,14 @@ Item {
     function openHistoryRow(row) {
         if (!row)
             return
-        const browse = root.browseSections.length > 0 ? String(root.browseSections[0]) : ""
-        if (browse !== "")
-            root.section = browse
+        root.showBrowseSection()
         root.openSermonRow(row)
     }
     // A paragraph's line in History: the sermon opens where sermons are read, AT that paragraph (picked).
     function openHistoryPart(row, number) {
         if (!row)
             return
-        EngineBridge.log("info", "History", "open " + String(row.citation ?? row.key) + " at " + Number(number))
-        const browse = root.browseSections.length > 0 ? String(root.browseSections[0]) : ""
-        if (browse !== "")
-            root.section = browse
+        root.showBrowseSection()
         root.column = 2
         root.goTo({ bookId: String(row.bookId), chapter: Number(row.chapter),
                     verseStart: Number(number), verseEnd: Number(number) })
@@ -1059,9 +1062,17 @@ Item {
             // EACH PARAGRAPH / VERSE THAT WAS READ IS ITS OWN SLIDE (or slides, when the tab's own max words splits a
             // long one) — never several read pieces folded onto one slide ("Genesis 1:1-3"): the show represents
             // what was read, piece by piece. The Shows tab's max words then divides any long one further.
+            // ONE READ OF THE SERMON, one template cut: the adapter hands back each number's slides in its own
+            // group (`slidesEach`). Calling slides() once per paragraph re-read the whole sermon (a copy of its
+            // verses, a copy of the book index, three citation lookups) and re-cut the template per paragraph.
             const made = []
-            for (const n of numbers)
-                for (const s of (root.adapter.slides(root.sourceId, String(row.bookId), Number(row.chapter), [n]) || []))
+            const groupsOf = root.adapter.slidesEach
+                  ? (root.adapter.slidesEach(root.sourceId, String(row.bookId), Number(row.chapter), numbers) || [])
+                  : numbers.map((n) => ({ number: n,
+                                          slides: root.adapter.slides(root.sourceId, String(row.bookId),
+                                                                      Number(row.chapter), [n]) || [] }))
+            for (const g of groupsOf)
+                for (const s of (g.slides || []))
                     made.push(s)
             if (made.length === 0)
                 continue
@@ -1355,6 +1366,7 @@ Item {
     // press and the frame that shows the new slide. So the notes are queued and written together once
     // the output has drawn: one batch per burst of presses, the same note only once per batch.
     property var pendingRecordNotes: ({})
+    property var pendingReadNumbers: ({})   // "read:<book>:<chapter>" -> the numbers the burst has read so far
     function queueRecordNote(key, write) {
         const next = root.pendingRecordNotes
         next[key] = write                       // a later note of the same kind replaces the earlier one
@@ -1397,10 +1409,21 @@ Item {
         if (id === "" || !(n > 0))
             return
         const numbers = root.selected.slice()
-        // (keyed by the selection too: a walk's steps are each a read, and each is kept)
-        root.queueRecordNote("read:" + id + ":" + n + ":" + numbers.join(","), function () {
+        // ONE NOTE PER SERMON, not one per selection: a walk's steps land inside the same 450 ms window, and a
+        // note keyed by the selection made every step its own record write — a 30-step walk then ran 30
+        // whole-record saves back to back in a single timer tick, because the batch only dedupes by key. The
+        // key is the sermon, and each step's numbers are merged into the note that is still waiting.
+        const key = "read:" + id + ":" + n
+        const seen = root.pendingReadNumbers
+        const merged = Array.from(new Set((seen[key] || []).concat(numbers))).sort((a, b) => a - b)
+        root.pendingReadNumbers = Object.assign({}, seen, { [key]: merged })
+        root.queueRecordNote(key, function () {
+            const held = root.pendingReadNumbers[key] || []
+            const next = Object.assign({}, root.pendingReadNumbers)
+            delete next[key]
+            root.pendingReadNumbers = next
             if (root.adapter && root.adapter.notePartsRead)
-                root.adapter.notePartsRead(id, n, numbers)
+                root.adapter.notePartsRead(id, n, held)
         })
     }
     // Where the passage on screen sits in the open section's list (-1 when it is not there).
@@ -2943,8 +2966,6 @@ Item {
     property var resolvedWords: []
     property int searchToken: 0
     property int resolveToken: 0
-    // TEMPORARY PERF TRACE (remove with the [SEARCHTIME] lines below).
-    property var searchTraceStart: 0
     property int hitCursor: -1
     function stepHit(delta) {
         const rows = root.searchResults
@@ -2968,7 +2989,6 @@ Item {
 
     function runSearch(text) {
         root.hitCursor = -1
-        root.searchTraceStart = Date.now()   // TEMPORARY PERF TRACE
         const t = text.trim()
         if (t === "") {
             root.resolvedWords = []
@@ -3023,14 +3043,6 @@ Item {
     function applySearchResults(token, rows) {
         if (token !== root.searchToken) return   // a stale keystroke's answer
         root.searchResults = rows
-        // TEMPORARY PERF TRACE: the wait for the answer, then a beat later the
-        // list's own rebuild (Qt.callLater runs after the rows are applied).
-        const traceWait = Date.now() - root.searchTraceStart
-        console.log("[SEARCHTIME] answer '" + searchInput.text + "' " + traceWait + " ms rows=" + rows.length)
-        Qt.callLater(function () {
-            console.log("[SEARCHTIME] built '" + searchInput.text + "' "
-                        + (Date.now() - root.searchTraceStart) + " ms")
-        })
         if (root.adapter && root.adapter.contentType === "table") {
             root.resolveToken++
             if (searchInput.text.trim() === "")

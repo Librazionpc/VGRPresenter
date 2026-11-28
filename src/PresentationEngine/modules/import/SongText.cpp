@@ -6,6 +6,7 @@
 #include <memory>
 #include <regex>
 #include <set>
+#include "core/common/Common.hpp"
 
 namespace bps::import {
 
@@ -34,18 +35,6 @@ std::string Join(const std::vector<std::string>& parts, const std::string& sep) 
 }
 
 bool IsSpace(char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; }
-
-std::string Trim(const std::string& s) {
-    size_t a = 0, b = s.size();
-    while (a < b && IsSpace(s[a])) ++a;
-    while (b > a && IsSpace(s[b - 1])) --b;
-    return s.substr(a, b - a);
-}
-
-std::string Lower(std::string s) {
-    for (char& c : s) if (static_cast<unsigned char>(c) < 0x80) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
 
 bool Contains(const std::string& s, const std::string& sub) { return s.find(sub) != std::string::npos; }
 

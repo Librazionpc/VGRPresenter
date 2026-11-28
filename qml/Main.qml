@@ -129,74 +129,11 @@ ApplicationWindow {
     property int forensicsTries: 0
     property int forensicsNoteTries: 0
     property bool forensicsNoteSeen: false
-    Timer {
-        id: selfTestForensicsPoll
-        running: typeof SelfTestForensics !== "undefined" && SelfTestForensics
-        interval: 700
-        repeat: true
-        onTriggered: {
-            const note = window.crashToolingNoteText()
-            const items = NotificationCenter.items
-            for (let i = 0; i < items.length; ++i)
-                if (items[i].message === note)
-                    window.forensicsNoteSeen = true
-            if (EngineBridge.crashToolingState === "checking" && window.forensicsTries++ < 20)
-                return
-            if (EngineBridge.crashToolingState === "incomplete"
-                && !window.forensicsNoteSeen && window.forensicsNoteTries++ < 6)
-                return
-            selfTestForensicsPoll.stop()
-            window.settingsSection = "general"
-            settingsScrim.visible = true
-            selfTestForensicsRead.restart()
-        }
-    }
-    Timer {
-        id: selfTestForensicsRead
-        interval: 1200          // let the General screen lay out and bind
-        onTriggered: {
-            const pill = SelfTest.findItem("selfTestCrashToolingPill")
-            const line = SelfTest.findItem("selfTestCrashToolingDetail")
-            console.log("[SELFTEST-FORENSICS] state=" + EngineBridge.crashToolingState
-                        + " problem=" + JSON.stringify(String(EngineBridge.crashToolingProblem))
-                        + " pill=" + (pill ? JSON.stringify(String(pill.text)) : "MISSING")
-                        + " detail=" + (line ? JSON.stringify(String(line.text)) : "MISSING")
-                        + " recovered=" + window.crashRecoveryReported
-                        + " noted=" + window.crashToolingNoted
-                        + " inToast=" + window.forensicsNoteSeen)
-            SelfTest.grab("selfTestCardStability", "forensics_card_" + EngineBridge.crashToolingState + ".png")
-            // Let the grab's saveToFile() land before the process goes away.
-            selfTestForensicsDone.restart()
-        }
-    }
-    Timer {
-        id: selfTestForensicsDone
-        interval: 1200
-        onTriggered: SelfTest.quit()
-    }
 
     // ---- The missing-device notice (the other half of the boot sweep) -------
-    Connections {
-        target: AudioInputListModel
-        function onRowsInserted() { window.requestBootDevices() }
-        function onRowsRemoved() { window.requestBootDevices() }
-        function onModelReset() { window.requestBootDevices() }
-        function onDataChanged() { window.requestBootDevices() }
-    }
-    Connections {
-        target: VideoSourceListModel
-        function onRowsInserted() { window.requestBootDevices() }
-        function onRowsRemoved() { window.requestBootDevices() }
-        function onModelReset() { window.requestBootDevices() }
-        function onDataChanged() { window.requestBootDevices() }
-    }
-    Connections {
-        target: OutputListModel
-        function onRowsInserted() { window.requestBootDevices() }
-        function onRowsRemoved() { window.requestBootDevices() }
-        function onModelReset() { window.requestBootDevices() }
-        function onDataChanged() { window.requestBootDevices() }
-    }
+    ModelWatch { model: AudioInputListModel; onTouched: window.requestBootDevices() }
+    ModelWatch { model: VideoSourceListModel; onTouched: window.requestBootDevices() }
+    ModelWatch { model: OutputListModel; onTouched: window.requestBootDevices() }
 
     property bool bootMissingNoticeShown: false
     function reportMissingDevices() {
@@ -882,54 +819,16 @@ ApplicationWindow {
         z: 40000
     }
 
-    // ---- Settings-inset self-test (VGR_SELFTEST=1 only) ----------------------
-    Timer {
-        id: selfTestInsetsOpen
-        running: typeof SelfTestInsets !== "undefined" && SelfTestInsets
-        interval: 2500          // let the first QML frame land before the inset capture
-        onTriggered: {
-            window.settingsSection = "general"
-            settingsScrim.visible = true
-            selfTestInsetsGrab.restart()
-        }
-    }
-    Timer {
-        id: selfTestInsetsGrab
-        interval: 1000          // let the General screen lay out and paint
-        onTriggered: {
-            const cards = ["selfTestCardAppearance", "selfTestCardStartup",
-                           "selfTestCardPreferences", "selfTestCardBackups",
-                           "selfTestCardNotifications", "selfTestCardLibraries",
-                           "selfTestCardReset"]
-            console.log("[SELFTEST-INSETS] grabbing", cards.length, "section cards")
-            for (let i = 0; i < cards.length; ++i)
-                SelfTest.grab(cards[i], "insets_" + cards[i] + ".png")
-            selfTestInsetsDone.restart()
-        }
-    }
-    Timer {
-        id: selfTestInsetsDone
-        interval: 1500          // let every async grab's saveToFile() land
-        onTriggered: {
-            console.log("[SELFTEST-INSETS] done - cards grabbed to insets_*.png")
-            SelfTest.quit()
-        }
-    }
-
     // ---- SCROLL MODE / SLIDE MODE: the switch every reading walk lives behind --
     function setReadingScrollMode(want, scenario) {
         const on = !!want
         let by = "already"
+        // Set on the service, never by clicking the wall's toggle: SelfTest.clickItem sends a real OS click, which
+        // arrives AFTER this returns — so the old "click, and set it directly if the click has not landed yet" flipped
+        // the mode twice whenever the click did land (the soak then sat in Slide mode with no presses, and read as fast).
         if (LiveOutputService.scrollMode !== on) {
             by = "service"
-            if (SelfTest.itemVisible("selfTestWallScrollMode")) {
-                SelfTest.activate()
-                SelfTest.clickItem("selfTestWallScrollMode")
-                if (LiveOutputService.scrollMode === on)
-                    by = "button"
-            }
-            if (by !== "button")
-                LiveOutputService.scrollMode = on
+            LiveOutputService.scrollMode = on
         }
         console.log("[SELFTEST-READING] scenario=" + scenario
                     + " mode=" + (on ? "scroll" : "slide") + " by=" + by
@@ -1014,33 +913,6 @@ ApplicationWindow {
                        + " text=" + JSON.stringify(text.slice(0, 20)))
         }
         return lines
-    }
-    Timer {
-        id: selfTestLineStepStage
-        running: typeof SelfTestLineStep !== "undefined" && SelfTestLineStep
-        interval: 2600          // let the first frame land
-        onTriggered: {
-            if (!window.setReadingScrollMode(true, "linestep"))
-                console.log("[SELFTEST-LINESTEP] FAIL not-scroll — the walk needs Scroll mode")
-            const words = ["alpha", "bravo", "charlie", "delta", "echo",
-                           "foxtrot", "golf", "hotel", "india", "juliet"]
-            const slides = []
-            // 24 pages: more than the run's own window (4 pages each way), so the
-            // walk makes the window SLIDE — see this scenario's header comment.
-            for (let p = 0; p < 24; ++p) {
-                let body = "p" + (p + 1) + " "
-                for (let i = 0; i < 12; ++i)
-                    body += words[(i + p) % words.length] + " "
-                slides.push({ valid: true, title: "Probe " + (p + 1), body: body,
-                              blocks: [], background: "" })
-            }
-            selfTestLineStepSlides = slides
-            LiveOutputService.stageSlideSet("LineStep probe", slides, 0)
-            console.log("[SELFTEST-LINESTEP] staged " + slides.length + " page(s)"
-                        + " mode=" + (LiveOutputService.scrollMode ? "scroll" : "slide"))
-            selfTestLineStepTick.restart()
-            selfTestLineStepSample.restart()
-        }
     }
     // 0.02 lines per millisecond, so even a sample delayed by 50 ms by a busy
     Timer {
@@ -1158,85 +1030,6 @@ ApplicationWindow {
     property bool stAnyTimer: false
 
     Timer {
-        id: selfTestShowTimerStage
-        running: typeof SelfTestShowTimer !== "undefined" && SelfTestShowTimer
-        interval: 3200
-        repeat: false
-        onTriggered: {
-            const shows = ShowService.libraryShows
-            let found = null
-            for (let i = 0; i < shows.length; ++i) {
-                const s = shows[i]
-                if (String(s.name ?? "") === window.stShowName
-                        || String(s.path ?? "").indexOf(window.stShowName) >= 0) { found = s; break }
-            }
-            if (!found) {
-                console.log("[SELFTEST-SHOWTIMER] FAIL noshow name='" + window.stShowName + "'")
-                SelfTest.quit(); return
-            }
-            window.stShow = found
-            window.stStart = Date.now()
-            console.log("[SELFTEST-SHOWTIMER] opening '" + found.name + "' path=" + found.path)
-            showScreen.centerItem = { type: "show", ref: found.path, name: found.name,
-                                      category: found.category ?? "", layout: "" }
-            selfTestShowTimerPoll.restart()
-        }
-    }
-    Timer {
-        id: selfTestShowTimerPoll
-        interval: 120
-        repeat: true
-        onTriggered: {
-            const sc = SelfTest.findItem("selfTestShowCenter")
-            if (!sc)
-                return
-            if (window.stStep === 0) {
-                if (sc.show === null || !sc.slides || sc.slides.length === 0)
-                    return
-                window.stLoadMs = Date.now() - window.stStart
-                console.log("[SELFTEST-SHOWTIMER] loaded slides=" + sc.slides.length + " loadMs=" + window.stLoadMs)
-
-                SelfTest.grab("selfTestShowCenter", "showtimer_center_loaded.png")
-                ShowService.setNextTimer(String(window.stShow.path), 2)
-                window.stStep = 1
-                selfTestShowTimerWait.restart()
-                return
-            }
-            if (window.stStep === 2) {
-                if (sc.show === null || !sc.slides || sc.slides.length === 0)
-                    return
-                window.stAnyTimer = sc.slides.some((s) => (s.nextTimer ?? 0) > 0)
-                console.log("[SELFTEST-SHOWTIMER] reloaded slides=" + sc.slides.length + " anyTimer=" + window.stAnyTimer)
-                const t0 = Date.now()
-                LiveOutputService.stageSlideSet(String(window.stShow.name), [sc.slides[0]], 0)
-                LiveOutputService.goLive()
-                window.stTakeMs = Date.now() - t0
-                console.log("[SELFTEST-SHOWTIMER] staged+goLive takeMs=" + window.stTakeMs + " live=" + LiveOutputService.live)
-                window.stStep = 3
-                return
-            }
-            if (window.stStep === 3) {
-                if (!LiveOutputService.live)
-                    return
-                window.stLastIndex = LiveOutputService.onAirIndex
-                window.stLastTitle = String(LiveOutputService.onAirTitle)
-                window.stStart = Date.now()
-                window.stTicks = 0
-                window.stAdvances = 0
-                if (!LiveOutputService.autoAdvancing)
-                    LiveOutputService.toggleAutoAdvance()
-                console.log("[SELFTEST-SHOWTIMER] armed advancing=" + LiveOutputService.autoAdvancing
-                            + " index=" + window.stLastIndex + " total=" + LiveOutputService.onAirTotal)
-                SelfTest.grab("selfTestShowCenter", "showtimer_center_live.png")
-                SelfTest.grab("selfTestMonitorWall", "showtimer_wall_0.png")
-                window.stStep = 4
-                selfTestShowTimerPoll.stop()
-                selfTestShowTimerSample.restart()
-                return
-            }
-        }
-    }
-    Timer {
         id: selfTestShowTimerWait
         interval: 1000
         repeat: false
@@ -1246,42 +1039,6 @@ ApplicationWindow {
             showScreen.centerItem = { type: "show", ref: window.stShow.path, name: window.stShow.name,
                                       category: window.stShow.category ?? "", layout: "" }
             window.stStep = 2
-        }
-    }
-    Timer {
-        id: selfTestShowTimerSample
-        interval: 250
-        repeat: true
-        onTriggered: {
-            const idx = LiveOutputService.onAirIndex
-            const title = String(LiveOutputService.onAirTitle)
-            window.stTicks += 1
-            if (window.stTicks === 8)
-                SelfTest.grab("selfTestShowCenter", "showtimer_center_filled.png")
-            // A single on-air pick steps by REPLACING the set with the next slide, so onAirIndex stays
-            // 0..0; the change is the slide TITLE. Either signal counts as the show advancing.
-            if (title !== window.stLastTitle || idx !== window.stLastIndex) {
-                window.stAdvances += 1
-                if (window.stFirstAdvanceMs < 0)
-                    window.stFirstAdvanceMs = Date.now() - window.stStart
-                console.log("[SELFTEST-SHOWTIMER] advance " + window.stAdvances + " index="
-                            + window.stLastIndex + "->" + idx + " title='" + window.stLastTitle
-                            + "'->'" + title + "' at " + (Date.now() - window.stStart) + " ms")
-                window.stLastIndex = idx
-                window.stLastTitle = title
-                SelfTest.grab("selfTestMonitorWall", "showtimer_wall_" + window.stAdvances + ".png")
-            }
-            if (window.stTicks >= 32) {   // 8 s
-                selfTestShowTimerSample.stop()
-                const pass = window.stAdvances >= 1
-                console.log("[SELFTEST-SHOWTIMER] result=" + (pass ? "PASS" : "FAIL")
-                            + " advances=" + window.stAdvances
-                            + " firstAdvanceMs=" + window.stFirstAdvanceMs
-                            + " loadMs=" + window.stLoadMs
-                            + " takeMs=" + window.stTakeMs
-                            + " anyTimer=" + window.stAnyTimer)
-                SelfTest.quit()
-            }
         }
     }
 
@@ -1380,108 +1137,6 @@ ApplicationWindow {
             + " selected=" + JSON.stringify(pane.selected)
             + " previewIndex=" + pane.previewSlideIndex
             + " ownerRef=" + JSON.stringify(String(pane.lineStepOwnerRef))
-    }
-    Timer {
-        id: selfTestTableWalkOpen
-        running: typeof SelfTestTableWalk !== "undefined" && SelfTestTableWalk
-        interval: 70000
-        onTriggered: {
-            console.log("[SELFTEST-TABLEWALK] query=" + JSON.stringify(window.twQuery))
-            quickSearch.openSearch()
-            selfTestTableWalkQuery.restart()
-        }
-    }
-    Timer {
-        id: selfTestTableWalkQuery
-        interval: 3000
-        repeat: true
-        onTriggered: {
-            if (window.twTries === 0 || window.twTries % 5 === 0) {
-                quickSearch.query = window.twQuery
-                quickSearch.refresh()
-            }
-            ++window.twTries
-            const r = window.twExpectBible
-                ? quickSearch.results.find((result) => result.kind === "bible")
-                : (quickSearch.results.length > 0 ? quickSearch.results[0] : null)
-            if (r) {
-                selfTestTableWalkQuery.stop()
-                console.log("[SELFTEST-TABLEWALK] picking kind=" + r.kind + " verse=" + r.verse
-                            + " title=" + JSON.stringify(String(r.title)))
-                quickSearch.choose(r)
-                selfTestTableWalkSettle.restart()
-            } else if (window.twTries >= 25) {
-                selfTestTableWalkQuery.stop()
-                console.log("[SELFTEST-TABLEWALK] FAIL no-results after " + window.twTries
-                            + " expectedKind=" + (window.twExpectBible ? "bible" : "any")
-                            + " tries token=" + quickSearch.searchToken
-                            + " pending=" + quickSearch.searchPending
-                            + " kinds=" + JSON.stringify(quickSearch.results.slice(0, 5)
-                                                         .map((result) => result.kind))
-                            + " dialogVisible=" + quickSearch.visible)
-                SelfTest.quit()
-            }
-        }
-    }
-    // The pane has a selection once the result is opened; taking it is the pane's
-    // OWN play (the Enter key's body), which stages the whole chapter as the pick.
-    Timer {
-        id: selfTestTableWalkSettle
-        interval: 3000
-        onTriggered: {
-            const pane = window.twPane()
-            if (window.twExpectBible && pane) {
-                const ref = pane.adapter.resolve(window.twQuery, pane.sourceId)
-                if (!ref.bookId) {
-                    if (++window.twBibleSettleTries < 20) {
-                        selfTestTableWalkSettle.restart()
-                        return
-                    }
-                    console.log("[SELFTEST-TABLEWALK] FAIL bible-reference-not-resolved query="
-                                + JSON.stringify(window.twQuery))
-                    SelfTest.quit()
-                    return
-                }
-                if (window.twExpectedBibleRef === null) {
-                    window.twExpectedBibleRef = ref
-                    pane.goTo(ref)
-                    selfTestTableWalkSettle.restart()
-                    return
-                }
-                if (!pane.book || pane.book.id !== ref.bookId
-                        || pane.chapterNumber !== Number(ref.chapter)
-                        || pane.chapterLoading || pane.selected.length === 0) {
-                    if (++window.twBibleSettleTries < 20) {
-                        selfTestTableWalkSettle.restart()
-                        return
-                    }
-                    console.log("[SELFTEST-TABLEWALK] FAIL bible-reference-not-open query="
-                                + JSON.stringify(window.twQuery)
-                                + " book=" + (pane.book ? pane.book.id : "-")
-                                + " chapter=" + pane.chapterNumber)
-                    SelfTest.quit()
-                    return
-                }
-            }
-            if (!pane || !pane.book || pane.selected.length === 0) {
-                console.log("[SELFTEST-TABLEWALK] FAIL no-pick pane=" + (pane ? "yes" : "no")
-                            + " book=" + (pane && pane.book ? pane.book.id : "-")
-                            + " selected=" + (pane ? JSON.stringify(pane.selected) : "[]"))
-                SelfTest.quit()
-                return
-            }
-            if (!window.setReadingScrollMode(true, "tablewalk"))
-                console.log("[SELFTEST-TABLEWALK] FAIL not-scroll — the walk needs Scroll mode")
-            pane.playPicked()
-            if (window.twPreview) {
-                twPreviewCheck.restart()   // single click vs double click: the pane preview's size (nothing live)
-                return
-            }
-            if (window.twGoLive)
-                LiveOutputService.goLive()
-            window.twRewound = 0
-            selfTestTableWalkRewind.restart()
-        }
     }
     Timer {
         id: selfTestTableWalkRewind
@@ -1597,47 +1252,6 @@ ApplicationWindow {
                 }
             }
             selfTestTableWalkPress.restart()
-        }
-    }
-    Timer {
-        id: twPreviewCheck
-        interval: 2500
-        property int stage: 0
-        property real single: 0
-        repeat: true
-        function previewFit() {
-            const dp = SelfTest.findItem("selfTestPanePreviewtable")
-            return dp ? Number(dp.readingFitSize) : -1
-        }
-        onTriggered: {
-            const pane = window.twPane()
-            if (!pane) { console.log("[SELFTEST-TABLEWALK] previewfit FAIL no-pane"); twPreviewCheck.stop(); SelfTest.quit(); return }
-            if (stage === 0) {
-                // NOTHING STAGED: the pick that opened the pane is cleared, so the click below is a bare selection
-                LiveOutputService.stageSlideSet("", [], 0)
-                stage = 1
-                return
-            }
-            if (stage === 1) {
-                console.log("[SELFTEST-TABLEWALK] previewfit live=" + LiveOutputService.live + " scroll=" + LiveOutputService.scrollMode
-                            + " budgetFitBefore=" + LiveOutputService.readingBudgetFitActive
-                            + " clicked=" + pane.selfTestClickRow(5))
-                stage = 2
-                return
-            }
-            if (stage === 2) {
-                single = previewFit()
-                console.log("[SELFTEST-TABLEWALK] previewfit single=" + single.toFixed(2)
-                            + " budgetFit=" + LiveOutputService.readingBudgetFitActive)
-                pane.selfTestDoubleClickRow(5)
-                stage = 3
-                return
-            }
-            const dbl = previewFit()
-            console.log("[SELFTEST-TABLEWALK] previewfit double=" + dbl.toFixed(2) + " single=" + single.toFixed(2)
-                        + " same=" + (Math.abs(dbl - single) < 0.6) + " budgetFit=" + LiveOutputService.readingBudgetFitActive)
-            twPreviewCheck.stop()
-            SelfTest.quit()
         }
     }
     Timer {
@@ -2614,16 +2228,6 @@ ApplicationWindow {
     }
 
     Timer {
-        id: selfTestModalFitOpen
-        running: typeof SelfTestModalFit !== "undefined" && SelfTestModalFit
-        interval: 2500          // let the first QML frame land, as the inset test does
-        onTriggered: {
-            window.settingsSection = "general"
-            settingsScrim.visible = true
-            selfTestModalFitLaunch.restart()
-        }
-    }
-    Timer {
         id: selfTestModalFitLaunch
         interval: 1200          // let the card lay out at the launch size
         onTriggered: {
@@ -2648,40 +2252,6 @@ ApplicationWindow {
 
     // ---- sidebar split drag (VGR_SPLIT_TEST=1) -------------------------------
     property real splitBefore: -1
-    Timer {
-        id: selfTestSplitDrag
-        running: typeof SelfTestSplit !== "undefined" && SelfTestSplit
-        interval: 2500          // let the main screen finish laying out
-        onTriggered: {
-            const strip = SelfTest.findItem("selfTestProjectSplit")
-            if (!strip) {
-                console.log("[SELFTEST-SPLIT] split MISSING saved=false")
-                SelfTest.quit()
-                return
-            }
-            window.splitBefore = Number(SettingsService.values["session.projectsColumnWidth"] ?? -1)
-            const h = SelfTest.itemCenter("selfTestProjectSplit")
-            SelfTest.move(8, 8)
-            SelfTest.press(h.x, h.y)
-            SelfTest.move(h.x + 20, h.y)
-            SelfTest.move(h.x + 40, h.y)
-            SelfTest.move(h.x + 60, h.y)
-            SelfTest.move(h.x + 80, h.y)
-            SelfTest.release(h.x + 80, h.y)
-            console.log("[SELFTEST-SPLIT] dragged override=" + Math.round(showScreen.projectsColumnOverride))
-            selfTestSplitCheck.restart()
-        }
-    }
-    Timer {
-        id: selfTestSplitCheck
-        interval: 2000          // the 500ms save timer, then the store write
-        onTriggered: {
-            const after = Number(SettingsService.values["session.projectsColumnWidth"] ?? -1)
-            console.log("[SELFTEST-SPLIT] split before=" + window.splitBefore + " after=" + after
-                        + " saved=" + (after > 0 && after !== window.splitBefore))
-            SelfTest.quit()
-        }
-    }
 
     // ---- Media pane L/R pills (VGR_PILL_TEST=1) ------------------------------
     property var pillCases: [{ name: "bus" }]
@@ -2737,137 +2307,6 @@ ApplicationWindow {
         window.pillResults[window.pillModelName()] = closed && otherOpen
         window.pillSet(0, window.pillBefore[0])
         window.pillSet(1, window.pillBefore[1])
-    }
-    Timer {
-        id: selfTestPillBoot
-        running: typeof SelfTestPill !== "undefined" && SelfTestPill
-        interval: 15000
-        onTriggered: selfTestPill.start()
-    }
-    Timer {
-        id: selfTestPill
-        running: false
-        interval: 2500          // a click, then its deferred model write, per tick
-        repeat: true
-        onTriggered: {
-            if (window.pillCase >= window.pillCases.length) {
-                if (!window.pillCleaning) {
-                    if (window.pillAddedVideo >= 0
-                            && VideoSourceListModel.getSource(window.pillAddedVideo).name
-                               === "SelfTest Pill Media")
-                        VideoSourceListModel.removeSource(window.pillAddedVideo)
-                    if (window.pillAddedBus >= 0
-                            && BusListModel.getBus(window.pillAddedBus).name === "SelfTest Pill Bus")
-                        BusListModel.removeBus(window.pillAddedBus)
-                    window.pillCleaning = true
-                    return
-                }
-                selfTestPill.stop()
-                let verdict = ""
-                for (let i = 0; i < window.pillCases.length; ++i) {
-                    const n = window.pillCases[i].name
-                    verdict += (verdict === "" ? "" : " ") + n
-                               + "=" + (window.pillResults[n] === true ? "PASS" : "FAIL")
-                }
-                console.log("[SELFTEST-PILL] result " + verdict)
-                SelfTest.quit()
-                return
-            }
-            const c = window.pillCases[window.pillCase]
-            if (window.pillStep === 0) {
-                if (!SelfTest.findItem("selfTestMediaPane")) {
-                    console.log("[SELFTEST-PILL] pane=missing")
-                    window.pillResults[c.name] = false
-                    window.pillCase = window.pillCases.length
-                    return
-                }
-                if (!window.pillOpenPane())
-                    return              // next tick: the pane is coming up
-                if (BusListModel.rowCount() === 0) {
-                    BusListModel.addBus("SelfTest Pill Bus", "audio")
-                    window.pillAddedBus = BusListModel.rowCount() - 1
-                }
-                window.pillRow = BusListModel.rowCount() - 1
-                {
-                    const pane = SelfTest.findItem("selfTestMediaPane")
-                    if (pane) {
-                        try {
-                            const pillBusId = Number(BusListModel.getBus(window.pillRow).id)
-                            pane.toggleBusMonitorPreview(window.pillRow)
-                            const opened = pane.busMonitorAudioBusId === pillBusId
-                            const taps = pane.meteredLabels.length
-                            pane.toggleBusMonitorPreview(window.pillRow)
-                            console.log("[SELFTEST-PILL] busmon bus=" + window.pillRow
-                                        + " id=" + pillBusId
-                                        + " opened=" + opened + " audioTaps=" + taps
-                                        + " released=" + (pane.busMonitorAudioBusId === -1))
-                        } catch (e) {
-                            console.log("[SELFTEST-PILL] busmon bus=" + window.pillRow
-                                        + " threw: " + e)
-                        }
-                    }
-                }
-                if (!SelfTest.itemVisible(window.pillItemName(0)))
-                    return
-                window.pillBefore = [window.pillGain(0), window.pillGain(1)]
-                // Both sides open to begin with: "clicking L closes L" needs L open.
-                window.pillSet(0, 1.0)
-                window.pillSet(1, 1.0)
-                window.pillBy = ""
-                window.pillClickTries = 0
-                window.pillSetupTries = 0
-                window.pillStep = 1
-                return
-            }
-            if (window.pillStep === 1) {
-                if (!SelfTest.itemVisible(window.pillItemName(0))) {
-                    // The card scrolled away or the roster changed under us: go
-                    // back to setup rather than clicking at a stale point.
-                    window.pillSetupTries = 0
-                    window.pillStep = 0
-                    return
-                }
-                // The driver raises the window first, so this is a REAL click
-                // delivered to this control (see SelfTestDriver::activate).
-                SelfTest.activate()
-                SelfTest.clickItem(window.pillItemName(0))
-                window.pillBy = "click"
-                window.pillClickTries++
-                window.pillStep = 2
-                return
-            }
-            if (window.pillStep === 2) {
-                if (Db.isChannelOff(window.pillGain(0))) {   // the click landed
-                    window.pillReadCase()
-                    window.pillStep = 0
-                    window.pillCase++
-                    return
-                }
-                if (window.pillClickTries < 3) {
-                    window.pillStep = 1
-                    return
-                }
-                if (window.pillBy === "click") {
-                    const pill = SelfTest.findItem(window.pillItemName(0))
-                    window.pillBy = "toggled()"
-                    if (pill) {
-                        try { pill.toggled() }
-                        catch (e) { window.pillBy = "toggled() failed: " + e }
-                    } else {
-                        window.pillBy = "pillMissing"
-                    }
-                    window.pillStep = 3
-                    return
-                }
-                window.pillReadCase()       // nothing moved at all: it fails
-                window.pillStep = 0
-                window.pillCase++
-                return
-            }
-            window.pillReadCase()           // the fallback's reading
-            window.pillStep = 0
-            window.pillCase++
-        }
     }
 
     // ---- "New bus" needs its source (VGR_NEWBUS_TEST=1) ----------------------
@@ -3167,12 +2606,6 @@ ApplicationWindow {
     }
 
     Timer {
-        id: selfTestNewBus
-        running: typeof SelfTestNewBus !== "undefined" && SelfTestNewBus
-        interval: 8000          // boot, then the rosters' own restore
-        onTriggered: selfTestNewBusTick.start()
-    }
-    Timer {
         id: selfTestNewBusTick
         interval: 900           // one click, then read it back, per tick
         repeat: true
@@ -3242,12 +2675,6 @@ ApplicationWindow {
                     + " busStatus=" + (ok ? "PASS" : "FAIL")
                     + " buses=" + BusListModel.rowCount() + " err=" + err)
         SelfTest.quit()
-    }
-    Timer {
-        id: selfTestBusLightBoot
-        running: typeof SelfTestBusLight !== "undefined" && SelfTestBusLight
-        interval: 15000         // boot, then the rosters' own restore
-        onTriggered: selfTestBusLight.start()
     }
     Timer {
         id: selfTestBusLight
@@ -3454,13 +2881,6 @@ ApplicationWindow {
         window.busLightStep = 3
         selfTestBusLight.stop()   // one reading per run, from here on
     }
-    Timer {
-        id: selfTestBusLightGrabTail
-        running: typeof SelfTestBusLight !== "undefined" && SelfTestBusLight
-                    && window.busLightStep === 3
-        interval: 2500         // the grab's ready signal, then its save
-        onTriggered: window.busLightFinish("")
-    }
 
     // ---- Media rows' own audio meters (VGR_MEDIAMETER_TEST=1) ----------------
     property int mediaMeterPhase: 0
@@ -3528,181 +2948,10 @@ ApplicationWindow {
         const channels = screen.videoChannelLevels(row, sublabel, "media", false, level)
         return Math.max(channels[0], channels[1]) * 100
     }
-    Timer {
-        id: selfTestMediaMeterStart
-        running: typeof SelfTestMediaMeter !== "undefined" && SelfTestMediaMeter
-        // Boot AND the rosters' own restore, which retries on the event loop —
-        // the same wait the pill scenario uses before it touches a roster.
-        interval: 15000
-        onTriggered: selfTestMediaMeter.start()
-    }
-    Timer {
-        id: selfTestMediaMeter
-        running: false
-        interval: 700            // several samples inside one system sound's worth of audio
-        repeat: true
-        onTriggered: {
-            const files = window.mediaMeterFileList()
-            if (window.mediaMeterPhase === 0) {
-                for (let r = VideoSourceListModel.rowCount() - 1; r >= 0; --r) {
-                    const n = VideoSourceListModel.getSource(r).name
-                    if (n === "SelfTest Meter Live" || n === "SelfTest Meter Silent")
-                        VideoSourceListModel.removeSource(r)
-                }
-                window.mediaMeterFile = files[0]
-                window.mediaMeterEndFile = window.mediaMeterFile
-                const before = VideoSourceListModel.rowCount()
-                VideoSourceListModel.addSourceWith("SelfTest Meter Live", "media",
-                                                   window.mediaMeterFile, 100, false)
-                window.mediaMeterLiveRow = before
-                VideoSourceListModel.addSourceWith("SelfTest Meter Silent", "media",
-                                                   window.mediaMeterMissingFile,
-                                                   window.mediaMeterMissingLevel, false)
-                window.mediaMeterSilentRow = before + 1
-                window.openSettings("av")
-                window.mediaMeterPhase = 1
-                return
-            }
-            if (window.mediaMeterPhase === 1) {
-                if (!SelfTest.findItem("selfTestAvBoard"))
-                    return
-                if (window.mediaMeterBar(window.mediaMeterLiveRow) < 0
-                        || window.mediaMeterBar(window.mediaMeterSilentRow) < 0)
-                    return
-                console.log("[SELFTEST-MEDIAMETER] measuring file=" + window.mediaMeterFile
-                            + " liveRow=" + window.mediaMeterLiveRow
-                            + " silentRow=" + window.mediaMeterSilentRow)
-                window.mediaMeterPhase = 2
-                return
-            }
-            if (window.mediaMeterPhase === 2) {
-                const live = window.mediaMeterBar(window.mediaMeterLiveRow)
-                const silent = window.mediaMeterBar(window.mediaMeterSilentRow)
-                if (live > window.mediaMeterLiveMax)
-                    window.mediaMeterLiveMax = live
-                if (silent > window.mediaMeterSilentMax)
-                    window.mediaMeterSilentMax = silent
-                const dLive = window.mediaMeterDialog(window.mediaMeterLiveRow,
-                                                      window.mediaMeterFile, 100)
-                const dSilent = window.mediaMeterDialog(window.mediaMeterSilentRow,
-                                                        window.mediaMeterMissingFile,
-                                                        window.mediaMeterMissingLevel)
-                if (dLive !== null && dSilent !== null) {
-                    window.mediaMeterDialogSeen = true
-                    if (dLive > window.mediaMeterLiveDialogMax)
-                        window.mediaMeterLiveDialogMax = dLive
-                    if (dSilent > window.mediaMeterSilentDialogMax)
-                        window.mediaMeterSilentDialogMax = dSilent
-                }
-                window.mediaMeterSamples++
-                if (window.mediaMeterLiveMax === 0 && window.mediaMeterSamples % 3 === 0
-                        && window.mediaMeterSamples < 15) {
-                    window.mediaMeterFilePick = (window.mediaMeterFilePick + 1) % files.length
-                    window.mediaMeterFile = files[window.mediaMeterFilePick]
-                    window.mediaMeterEndFile = window.mediaMeterFile
-                    VideoSourceListModel.setSublabel(window.mediaMeterLiveRow,
-                                                     window.mediaMeterFile)
-                    console.log("[SELFTEST-MEDIAMETER] no level yet - moving the live row to "
-                                + window.mediaMeterFile)
-                }
-                if (window.mediaMeterSamples < 18)
-                    return
-                window.mediaMeterPhase = 3
-                return
-            }
-            if (window.mediaMeterPhase === 3) {
-                const live = window.mediaMeterLiveMax > 0 ? "PASS" : "FAIL"
-                const silent = window.mediaMeterSilentMax === 0
-                               && window.mediaMeterMissingLevel > 0 ? "PASS" : "FAIL"
-                let agree = "SKIP"
-                if (window.mediaMeterDialogSeen)
-                    agree = (Math.abs(window.mediaMeterLiveMax - window.mediaMeterLiveDialogMax)
-                                <= 0.5
-                             && Math.abs(window.mediaMeterSilentMax
-                                         - window.mediaMeterSilentDialogMax) <= 0.5)
-                            ? "PASS" : "FAIL"
-                console.log("[SELFTEST-MEDIAMETER] file=" + window.mediaMeterEndFile
-                            + " samples=" + window.mediaMeterSamples
-                            + " barLive=" + window.mediaMeterLiveMax.toFixed(2)
-                            + " barSilent=" + window.mediaMeterSilentMax.toFixed(2)
-                            + " dialogLive=" + window.mediaMeterLiveDialogMax.toFixed(2)
-                            + " dialogSilent=" + window.mediaMeterSilentDialogMax.toFixed(2)
-                            + " storedSilent=" + window.mediaMeterMissingLevel
-                            + " oldFill="
-                            + Math.round(Db.pct(window.mediaMeterMissingLevel) * 100) + "%")
-                console.log("[SELFTEST-MEDIAMETER] result live=" + live
-                            + " silent=" + silent + " agree=" + agree)
-                window.mediaMeterPhase = 4
-                return
-            }
-            if (window.mediaMeterPhase === 4) {
-                if (window.mediaMeterSilentRow >= 0
-                        && VideoSourceListModel.getSource(window.mediaMeterSilentRow).name
-                           === "SelfTest Meter Silent")
-                    VideoSourceListModel.removeSource(window.mediaMeterSilentRow)
-                if (window.mediaMeterLiveRow >= 0
-                        && VideoSourceListModel.getSource(window.mediaMeterLiveRow).name
-                           === "SelfTest Meter Live")
-                    VideoSourceListModel.removeSource(window.mediaMeterLiveRow)
-                window.mediaMeterPhase = 5
-                return
-            }
-            selfTestMediaMeter.stop()
-            SelfTest.quit()
-        }
-    }
 
     // ---- click-to-open timing (VGR_OPEN_TEST=1) ------------------------------
     property real openTestT0: 0
-    Timer {
-        id: selfTestOpenDialog
-        running: typeof SelfTestOpen !== "undefined" && SelfTestOpen
-        interval: 45000
-        onTriggered: {
-            const t0 = Date.now()
-            quickSearch.openSearch()
-            console.log("[SELFTEST-OPEN] dialog open=" + (Date.now() - t0) + "ms")
-            selfTestOpenQuery.restart()
-        }
-    }
     property int openTestTries: 0
-    Timer {
-        id: selfTestOpenQuery
-        interval: 2000
-        repeat: true
-        onTriggered: {
-            const t0 = Date.now()
-            quickSearch.query = "64-0617 54"
-            quickSearch.refresh()
-            window.openTestTries++
-            console.log("[SELFTEST-OPEN] query try=" + window.openTestTries
-                        + " refresh=" + (Date.now() - t0) + "ms")
-            if (quickSearch.results.length > 0) {
-                const r = quickSearch.results[0]
-                selfTestOpenQuery.stop()
-                console.log("[SELFTEST-OPEN] picking kind=" + r.kind + " verse=" + r.verse + " title=" + r.title)
-                window.openTestT0 = Date.now()
-                quickSearch.choose(r)
-                selfTestOpenCheck.restart()
-            } else if (window.openTestTries >= 20) {
-                selfTestOpenQuery.stop()
-                console.log("[SELFTEST-OPEN] no results after " + window.openTestTries + " tries")
-                SelfTest.quit()
-            }
-        }
-    }
-    Timer {
-        id: selfTestOpenCheck
-        interval: 2500
-        onTriggered: {
-            const pane = SelfTest.findItem("selfTestTablePane")
-            console.log("[SELFTEST-OPEN] state pane=" + (pane && pane.book ? pane.book.id : "-")
-                        + ":" + (pane ? pane.chapterNumber : "-") + " verses=" + (pane ? pane.chapterVerses.length : -1)
-                        + " selected=" + (pane ? JSON.stringify(pane.selected) : "[]")
-                        + " total=" + (Date.now() - window.openTestT0) + "ms")
-            SelfTest.quit()
-        }
-    }
 
     // ---- exact-word lock (VGR_EXACT_TEST=1) ---------------------------------
     readonly property string exactProbeWord: "frien"
@@ -3764,325 +3013,7 @@ ApplicationWindow {
                         + " | " + String(text).replace(/\s+/g, " ").substring(0, 260))
         }
     }
-    Timer {
-        id: selfTestSearchProbe
-        running: typeof SelfTestSearchProbe !== "undefined" && SelfTestSearchProbe !== ""
-        interval: 40000   // boot and the sermon indexing
-        repeat: true
-        onTriggered: {
-            if (window.probeStep === 0) {
-                quickSearch.openSearch()
-                if (quickSearch.exact) quickSearch.toggleExact()
-                quickSearch.query = SelfTestSearchProbe
-                quickSearch.refresh()
-                window.probeStep = 1
-                selfTestSearchProbe.interval = 6000
-            } else if (window.probeStep === 1) {
-                window.probeDump("loose")
-                quickSearch.toggleExact()
-                quickSearch.refresh()
-                window.probeStep = 2
-            } else if (window.probeStep === 2) {
-                window.probeDump("locked")
-                selfTestSearchProbe.stop()
-                SelfTest.quit()
-            }
-        }
-    }
-    // ---- THUMBNAIL PROBE (VGR_SELFTEST=1 VGR_THUMB_TEST=1) -------------------------------------------
-    // Draws every Dynamic shows thumbnail (ShowSlideThumb, as DynamicShowsPage does) on top of the window,
-    // logs what each was handed — the stored blocks, the composed blocks, each text block's words as drawn —
-    // photographs it to build/thumb_<n>.png and quits. The check that a show's picture is really drawn.
-    Item {
-        id: thumbProbeHost
-        z: 100000
-        x: 20; y: 20
-        width: 440; height: 260
-        visible: typeof SelfTestThumbs !== "undefined" && SelfTestThumbs
-        property var paths: []
-        property int at: -1
-        property int waited: 0
-        ShowSlideThumb {
-            id: thumbProbe
-            width: 440
-            asDrawn: true
-            category: "Dynamic shows"
-            path: thumbProbeHost.at >= 0 && thumbProbeHost.at < thumbProbeHost.paths.length
-                  ? thumbProbeHost.paths[thumbProbeHost.at] : ""
-        }
-    }
-    Loader {
-        id: thumbProbePage
-        property bool photographed: false
-        z: 100001
-        x: 20; y: 300
-        width: 900; height: 320
-        // Built AT START, like the Functions tab's own page (it exists before the engine has booted).
-        active: typeof SelfTestThumbs !== "undefined" && SelfTestThumbs
-        sourceComponent: Rectangle {
-            color: Theme.panelBg
-            DynamicShowsPage { anchors.fill: parent }
-        }
-    }
-    function thumbProbeReport() {
-        const n = thumbProbeHost.at
-        const tag = "thumb " + n + " " + thumbProbe.path
-        EngineBridge.log("info", "SelfTestThumbs", tag + " pending=" + thumbProbe.pending + " empty=" + thumbProbe.empty
-                         + " peekOk=" + (thumbProbe.peeked ? thumbProbe.peeked.ok : "none")
-                         + " peekError=" + (thumbProbe.peeked ? String(thumbProbe.peeked.error ?? "") : ""))
-        const src = thumbProbe.source
-        for (const b of (src ? (src.blocks ?? []) : []))
-            EngineBridge.log("info", "SelfTestThumbs", tag + " stored " + b.kind + " at " + b.x + "," + b.y + " " + b.width + "x" + b.height
-                             + " text=" + JSON.stringify(String(b.text ?? "")))
-        const c = thumbProbe.composed
-        EngineBridge.log("info", "SelfTestThumbs", tag + " composed background=" + (c ? c.background : "-")
-                         + " frameTransparent=" + (c ? c.frameTransparent : "-") + " refused=" + (c ? c.refusedByStyle : "-")
-                         + " blocks=" + (c ? (c.blocks ?? []).length : 0))
-        for (const b of (c ? (c.blocks ?? []) : []))
-            EngineBridge.log("info", "SelfTestThumbs", tag + " drawn " + b.kind + " at " + b.x + "," + b.y + " " + b.width + "x" + b.height
-                             + " fontSize=" + (b.meta ? b.meta.fontSize : "-") + " color=" + (b.meta ? b.meta.color : "-")
-                             + " text=" + JSON.stringify(String(b.text ?? ""))
-                             + " resolved=" + JSON.stringify(MetadataFields.resolveVariables(String(b.text ?? ""))))
-        thumbProbe.grabToImage(function (result) {
-            const file = "thumb_" + n + ".png"
-            EngineBridge.log("info", "SelfTestThumbs", tag + " picture " + file + " saved=" + result.saveToFile(file))
-        })
-    }
-    Timer {
-        id: selfTestThumbs
-        running: typeof SelfTestThumbs !== "undefined" && SelfTestThumbs
-        interval: 1500
-        repeat: true
-        onTriggered: {
-            if (thumbProbeHost.at < 0) {
-                // Wait for the engine and the library, then take the Dynamic shows category.
-                const paths = ShowService.libraryShowsIn("Dynamic shows").map((s) => String(s.path))
-                if (paths.length === 0 && ++thumbProbeHost.waited < 20)
-                    return
-                EngineBridge.log("info", "SelfTestThumbs", "dynamic shows: " + paths.length)
-                if (paths.length === 0) {
-                    selfTestThumbs.stop()
-                    SelfTest.quit()
-                    return
-                }
-                thumbProbeHost.paths = paths
-                thumbProbeHost.at = 0
-                return
-            }
-            if (thumbProbe.pending)
-                return                   // the read is still in flight
-            if (thumbProbeHost.waited >= 0) {
-                window.thumbProbeReport()
-                thumbProbeHost.waited = -1   // photographed; the next tick moves on
-                return
-            }
-            thumbProbeHost.waited = 0
-            if (thumbProbeHost.at + 1 < thumbProbeHost.paths.length) {
-                thumbProbeHost.at++
-                return
-            }
-            // Then the real page, as the Functions tab hosts it: photographed whole (thumb_page.png).
-            if (!thumbProbePage.active) {
-                thumbProbePage.active = true
-                return
-            }
-            if (!thumbProbePage.photographed) {
-                thumbProbePage.photographed = true
-                // Every thumbnail the page holds, as it stands.
-                const walk = (item) => {
-                    for (const child of item.children) {
-                        if (child.objectName === "showSlideThumb")
-                            EngineBridge.log("info", "SelfTestThumbs", "page card path=" + child.path
-                                             + " pending=" + child.pending + " empty=" + child.empty
-                                             + " peek=" + JSON.stringify(child.peeked ? { ok: child.peeked.ok, pending: child.peeked.pending, error: child.peeked.error } : null)
-                                             + " source=" + !!child.source + " composedBlocks=" + (child.composed ? (child.composed.blocks ?? []).length : -1)
-                                             + " size=" + child.width + "x" + child.height + " visible=" + child.visible)
-                        walk(child)
-                    }
-                }
-                walk(thumbProbePage.item)
-                thumbProbePage.item.grabToImage(function (result) {
-                    EngineBridge.log("info", "SelfTestThumbs", "page picture thumb_page.png saved=" + result.saveToFile("thumb_page.png"))
-                })
-                return
-            }
-            selfTestThumbs.stop()
-            SelfTest.quit()
-        }
-    }
-    Timer {
-        id: selfTestExactOpen
-        running: typeof SelfTestExact !== "undefined" && SelfTestExact
-        // Waits out boot AND the background sermon indexing (see the open test).
-        interval: 45000
-        onTriggered: {
-            quickSearch.openSearch()
-            quickSearch.query = window.exactProbeWord
-            quickSearch.refresh()
-            window.exactPhase = 0
-            window.exactTries = 0
-            window.exactDone = false
-            window.exactDone2 = false
-            window.exactDone3 = false
-            selfTestExactPoll.restart()
-        }
-    }
-    Timer {
-        id: selfTestExactPoll
-        interval: 2000
-        repeat: true
-        onTriggered: {
-            window.exactTries++
-            const rows = window.exactSermonRows()
-            if (window.exactPhase === 0) {
-                if (rows.length === 0 && window.exactTries < 25) {
-                    quickSearch.refresh()   // still indexing: ask again
-                    return
-                }
-                console.log("[SELFTEST-EXACT] unlocked word=" + window.exactProbeWord
-                            + " rows=" + rows.length
-                            + " violations=" + window.exactViolations(rows)
-                            + " all=" + quickSearch.results.length
-                            + window.exactDiag(rows))
-                SelfTest.clickItem("selfTestSearchExactLock")
-                window.exactPhase = 1
-                window.exactTries = 0
-                return
-            }
-            if (window.exactTries < 2) {
-                if (window.exactTries === 1 && window.exactPhase === 1) {
-                    if (quickSearch.exact)
-                        window.exactToggleBy = "click"
-                    else {
-                        window.exactToggleBy = "toggleExact()"
-                        quickSearch.toggleExact()   // the control's own handler
-                    }
-                    console.log("[SELFTEST-EXACT] toggle by=" + window.exactToggleBy
-                                + " shown=" + quickSearch.shown)
-                }
-                return
-            }
-            if (window.exactPhase === 1) {
-                window.exactFilteredLocked = rows.length
-                console.log("[SELFTEST-EXACT] filtered word=" + window.exactProbeWord
-                            + " locked=" + (quickSearch.exact === true)
-                            + " rows=" + rows.length)
-                window.exactPhase = 2
-                window.exactTries = 0
-                quickSearch.query = window.exactRealWord
-                quickSearch.refresh()   // still locked: the real word, exact
-                return
-            }
-            if (window.exactPhase === 2) {
-                if (rows.length === 0 && window.exactTries < 8)
-                    return
-                const bad = window.exactViolations(rows)
-                console.log("[SELFTEST-EXACT] result word=" + window.exactRealWord
-                            + " locked=" + (quickSearch.exact === true)
-                            + " rows=" + rows.length + " violations=" + bad
-                            + " all=" + quickSearch.results.length
-                            + " lockedProbe=" + window.exactFilteredLocked)
-                window.exactPhase = 3
-                window.exactTries = 0
-                quickSearch.query = window.exactSentenceWord
-                quickSearch.refresh()   // still locked: the sentence, as typed
-                return
-            }
-            // phase 3 — the sentence probe's own read, then the pane phase (the
-            // poll must stop re-reading here: a phase with no exit logs forever)
-            if (window.exactPhase === 3) {
-                if (window.exactDone || (rows.length === 0 && window.exactTries < 8))
-                    return
-                window.exactDone = true
-                const sentBad = window.exactViolations(rows)
-                window.exactSentence = { rows: rows.length, bad: sentBad }
-                console.log("[SELFTEST-EXACT] sentence word=" + window.exactSentenceWord
-                            + " locked=" + (quickSearch.exact === true)
-                            + " rows=" + rows.length + " violations=" + sentBad
-                            + " all=" + quickSearch.results.length
-                            + window.exactDiag(rows))
-                window.exactPhase = 4
-                window.exactTries = 0
-                quickSearch.query = window.exactTypoWord
-                quickSearch.refresh()
-                return
-            }
-            if (window.exactPhase === 4 && !window.exactDone2 && window.exactTries >= 2) {
-                window.exactDone2 = true
-                const h = SelfTest.findItem("selfTestSearchHint")
-                window.exactHint = h && h.text !== undefined ? String(h.text) : "(no hint item)"
-                console.log("[SELFTEST-EXACT] hint locked=" + (quickSearch.exact === true)
-                            + " text=" + JSON.stringify(window.exactHint))
-                window.exactPhase = 5
-                window.exactTries = 0
-                if (quickSearch.exact)
-                    quickSearch.toggleExact()   // the general (unlocked) case
-                quickSearch.query = window.exactOrderWord
-                quickSearch.refresh()
-            }
-            // phase 5 — the group-order read, then the pane phase
-            if (window.exactPhase === 5 && !window.exactDone3 && window.exactTries >= 2) {
-                if (quickSearch.results.length === 0 && window.exactTries < 8)
-                    return
-                window.exactDone3 = true
-                const first = quickSearch.results.length > 0 ? quickSearch.results[0].kind : "-"
-                const srcWords = String(quickSearch.highlightSource).trim().toLowerCase()
-                    .split(/\s+/).filter((w) => w !== "")
-                const esc = srcWords.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-                const re = new RegExp("\\b" + esc.join("\\b\\W+(?:\\w+\\W+){0,2}") + "\\b", "i")
-                let tablePhrase = false
-                for (const r of quickSearch.results)
-                    if (r.kind === "table" && re.test(String(window.exactRowText(r))))
-                        tablePhrase = true
-                console.log("[SELFTEST-EXACT] order locked=" + (quickSearch.exact === true)
-                            + " first=" + first + " tablePhrase=" + tablePhrase
-                            + " kinds=" + JSON.stringify(quickSearch.results.slice(0, 5).map((r) => r.kind)))
-                quickSearch.close()
-                window.currentView = "show"
-                showScreen.showInLibrary("table", "")
-                selfTestExactPane.restart()
-            }
-        }
-    }
     property int exactPaneLoose: -1
-    Timer {
-        id: selfTestExactPane
-        interval: 5000   // let the pane build its view + library first
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            if (!p) {
-                console.log("[SELFTEST-EXACT] pane missing — the pane lock was not exercised")
-                SelfTest.quit()
-                return
-            }
-            p.searching = true
-            p.exact = false
-            p.runSearch(window.exactProbeWord)
-            selfTestExactPaneLoose.restart()
-        }
-    }
-    Timer {
-        id: selfTestExactPaneLoose
-        interval: 5000
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            window.exactPaneLoose = p.searchResults.length
-            p.toggleExact()   // the pill padlock's own handler
-            p.runSearch(window.exactProbeWord)
-            selfTestExactPaneLocked.restart()
-        }
-    }
-    Timer {
-        id: selfTestExactPaneLocked
-        interval: 5000
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            console.log("[SELFTEST-EXACT] pane locked=" + (p.exact === true)
-                        + " loose=" + window.exactPaneLoose
-                        + " exactRows=" + p.searchResults.length)
-            SelfTest.quit()
-        }
-    }
 
     // ---- chapter lock (VGR_SCOPELOCK_TEST=1) --------------------------------
     readonly property string scopeWord: "faith"
@@ -4108,133 +3039,6 @@ ApplicationWindow {
     function scopeReport(tag, m, by, scopeText) {
         console.log("[SELFTEST-SCOPE] " + tag + " by=" + by + " scope=" + scopeText
                     + " rows=" + m.rows + " outside=" + m.outside + " places=" + m.places)
-    }
-    Timer {
-        id: selfTestScopeOpen
-        running: typeof SelfTestScopeLock !== "undefined" && SelfTestScopeLock
-        // Waits out boot AND the background sermon indexing.
-        interval: 45000
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            if (!p) {
-                console.log("[SELFTEST-SCOPE] table pane missing")
-                SelfTest.quit()
-                return
-            }
-            p.searching = true
-            p.exact = false
-            p.scopeLock = false
-            p.openBook(0, 1)   // the first year, its first sermon
-            selfTestScopeGo.restart()
-        }
-    }
-    Timer {
-        id: selfTestScopeGo
-        interval: 4000   // the chapter has to load before its scope is real
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            window.scopeOpen = String(p.book.id) + ":" + p.chapterNumber
-            p.runSearch(window.scopeWord)
-            selfTestScopeLoose.restart()
-        }
-    }
-    Timer {
-        id: selfTestScopeLoose
-        interval: 8000   // the worker answers with the whole-library rows
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            window.scopeLoose = window.scopeMeasure(p.searchResults, p.book.id, p.chapterNumber)
-            window.scopeReport("table loose", window.scopeLoose, "-", window.scopeOpen)
-            SelfTest.activate()
-            SelfTest.clickItem("selfTestChapterLock-table")
-            window.scopeBy = p.scopeLock === true ? "click" : ""
-            if (p.scopeLock !== true) {
-                p.toggleScopeLock()   // the pill's own handler
-                window.scopeBy = p.scopeLock === true ? "handler" : "missed"
-            }
-            p.runSearch(window.scopeWord)
-            selfTestScopeLocked.restart()
-        }
-    }
-    Timer {
-        id: selfTestScopeLocked
-        interval: 8000
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            window.scopeLocked = window.scopeMeasure(p.searchResults, p.book.id, p.chapterNumber)
-            window.scopeReport("table locked", window.scopeLocked, window.scopeBy, window.scopeOpen)
-            selfTestScopeScripture.restart()
-        }
-    }
-    Timer {
-        id: selfTestScopeScripture
-        interval: 2000
-        onTriggered: {
-            const s = SelfTest.findItem("selfTestScripturePane")
-            if (!s || !s.books || s.books.length === 0) {
-                console.log("[SELFTEST-SCOPE] scripture pane/books missing — table pass only")
-                console.log("[SELFTEST-SCOPE] result tableLoose=" + window.scopeLoose.places
-                            + " tableOutside=" + window.scopeLocked.outside
-                            + " tableRows=" + window.scopeLocked.rows
-                            + " tableBy=" + window.scopeBy + " scripture=skipped")
-                SelfTest.quit()
-                return
-            }
-            s.searching = true
-            s.exact = false
-            s.scopeLock = false
-            s.openBook(0, 1)
-            selfTestScopeScriptureGo.restart()
-        }
-    }
-    Timer {
-        id: selfTestScopeScriptureGo
-        interval: 4000
-        onTriggered: {
-            const s = SelfTest.findItem("selfTestScripturePane")
-            window.scopeScriptureOpen = String(s.book.id) + ":" + s.chapterNumber
-            s.runSearch(window.scopeScriptureWord)
-            selfTestScopeScriptureLoose.restart()
-        }
-    }
-    Timer {
-        id: selfTestScopeScriptureLoose
-        interval: 8000
-        onTriggered: {
-            const s = SelfTest.findItem("selfTestScripturePane")
-            window.scopeScriptureLoose = window.scopeMeasure(s.searchResults, s.book.id, s.chapterNumber)
-            window.scopeReport("scripture loose", window.scopeScriptureLoose, "-", window.scopeScriptureOpen)
-            SelfTest.activate()
-            SelfTest.clickItem("selfTestChapterLock-scripture")
-            window.scopeScriptureBy = s.scopeLock === true ? "click" : ""
-            if (s.scopeLock !== true) {
-                s.toggleScopeLock()
-                window.scopeScriptureBy = s.scopeLock === true ? "handler" : "missed"
-            }
-            s.runSearch(window.scopeScriptureWord)
-            selfTestScopeScriptureLocked.restart()
-        }
-    }
-    Timer {
-        id: selfTestScopeScriptureLocked
-        interval: 8000
-        onTriggered: {
-            const s = SelfTest.findItem("selfTestScripturePane")
-            window.scopeScriptureLocked = window.scopeMeasure(s.searchResults, s.book.id, s.chapterNumber)
-            window.scopeReport("scripture locked", window.scopeScriptureLocked, window.scopeScriptureBy,
-                               window.scopeScriptureOpen)
-            console.log("[SELFTEST-SCOPE] result tableLoose=" + window.scopeLoose.places
-                        + " tableOutside=" + window.scopeLocked.outside
-                        + " tableRows=" + window.scopeLocked.rows
-                        + " tableBy=" + window.scopeBy
-                        + " tableScope=" + window.scopeOpen
-                        + " scriptureLoose=" + window.scopeScriptureLoose.places
-                        + " scriptureOutside=" + window.scopeScriptureLocked.outside
-                        + " scriptureRows=" + window.scopeScriptureLocked.rows
-                        + " scriptureBy=" + window.scopeScriptureBy
-                        + " scriptureScope=" + window.scopeScriptureOpen)
-            SelfTest.quit()
-        }
     }
 
     // ---- a mark on a verse (VGR_MARK_TEST=1) --------------------------------
@@ -4264,116 +3068,6 @@ ApplicationWindow {
                     + " noteRemoveMs=" + window.markMs.noteOff
                     + " restored=" + restored + " detail='" + window.markDetail + "'")
     }
-    Timer {
-        id: selfTestMarkOpen
-        running: typeof SelfTestMark !== "undefined" && SelfTestMark
-        interval: 45000   // boot, the store restore and the background re-index
-        onTriggered: {
-            const s = SelfTest.findItem("selfTestScripturePane")
-            if (!s) {
-                window.markSkip = "scripture pane missing"
-                window.markReport(false)
-                SelfTest.quit()
-                return
-            }
-            s.searching = false
-            s.openBook(0, 1)   // the first Bible, its first book, chapter 1
-            selfTestMarkGo.restart()
-        }
-    }
-    Timer {
-        id: selfTestMarkGo
-        interval: 4000   // the chapter has to load before a verse can be marked
-        onTriggered: {
-            const s = SelfTest.findItem("selfTestScripturePane")
-            window.markWhere = String(s.sourceId) + " " + String(s.book.id)
-                                + " " + s.chapterNumber
-            window.markVerse = window.markPickVerse()
-            if (window.markVerse === 0) {
-                window.markSkip = "no unmarked verse in the open chapter"
-                window.markReport(false)
-                SelfTest.quit()
-                return
-            }
-            // ---- the star: the row control's own handler, as the interface
-            // thread feels it (the JSON build AND the write are inside it).
-            let t0 = Date.now()
-            s.toggleHighlight(window.markVerse)
-            window.markMs.on = Date.now() - t0
-            selfTestMarkOn.restart()
-        }
-    }
-    Timer {
-        id: selfTestMarkOn
-        interval: 700   // the pane's batched mark map lands on the next revision
-        onTriggered: {
-            const s = SelfTest.findItem("selfTestScripturePane")
-            if (s.markFor(window.markVerse).highlight !== true) {
-                window.markDetail = "the highlight never reached the pane"
-                window.markReport(false)
-                SelfTest.quit()
-                return
-            }
-            const t0 = Date.now()
-            s.toggleHighlight(window.markVerse)
-            window.markMs.off = Date.now() - t0
-            selfTestMarkOff.restart()
-        }
-    }
-    Timer {
-        id: selfTestMarkOff
-        interval: 700
-        onTriggered: {
-            const s = SelfTest.findItem("selfTestScripturePane")
-            if (s.markFor(window.markVerse).highlight === true) {
-                window.markDetail = "the highlight did not clear again"
-                window.markReport(false)
-                SelfTest.quit()
-                return
-            }
-            // ---- the note: the editor's own open/save pair, timed.
-            s.openNoteEditor(window.markVerse)
-            const t0 = Date.now()
-            s.saveNoteDraft(window.markNoteText)
-            window.markMs.note = Date.now() - t0
-            selfTestMarkNote.restart()
-        }
-    }
-    Timer {
-        id: selfTestMarkNote
-        interval: 700
-        onTriggered: {
-            const s = SelfTest.findItem("selfTestScripturePane")
-            if (s.markFor(window.markVerse).note !== window.markNoteText) {
-                window.markDetail = "the note never reached the pane"
-                window.markReport(false)
-                SelfTest.quit()
-                return
-            }
-            s.openNoteEditor(window.markVerse)
-            const t0 = Date.now()
-            s.saveNoteDraft("")   // empty = the delete gesture
-            window.markMs.noteOff = Date.now() - t0
-            selfTestMarkDone.restart()
-        }
-    }
-    Timer {
-        id: selfTestMarkDone
-        interval: 700
-        onTriggered: {
-            const s = SelfTest.findItem("selfTestScripturePane")
-            const m = s.markFor(window.markVerse)
-            if (m.highlight || m.note) {
-                window.markDetail = "the verse is still marked (highlight="
-                                    + !!m.highlight + " note='" + (m.note || "") + "')"
-                window.markReport(false)
-                SelfTest.quit()
-                return
-            }
-            window.markReport(true)
-            SelfTest.quit()
-        }
-    }
 
     // ---- the list is divided BEFORE it is clicked (VGR_PRESPLIT_TEST=1) -----
     property var preSplitOpenRow: null
@@ -4395,102 +3089,6 @@ ApplicationWindow {
             return
         SettingsService.setValue("table.splitLongVerses", window.preSplitRestore.split)
         SettingsService.setValue("table.wordsPerSlide", window.preSplitRestore.words)
-    }
-    Timer {
-        id: selfTestPreSplitOpen
-        running: typeof SelfTestPreSplit !== "undefined" && SelfTestPreSplit
-        // Boot AND the background sermon indexing, as the chapter-lock scenario
-        // waits them out.
-        interval: 45000
-        onTriggered: {
-            window.currentView = "show"
-            showScreen.showInLibrary("table", "")
-            selfTestPreSplitOpened.restart()
-        }
-    }
-    Timer {
-        id: selfTestPreSplitOpened
-        interval: 1500   // a beat for the tab switch to lay the pane out
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            if (!p || p.books.length === 0) {
-                console.log("[SELFTEST-PRESPLIT] table pane/books missing — no sermon to cut")
-                SelfTest.quit()
-                return
-            }
-            window.preSplitRestore = {
-                split: SettingsService.value("table.splitLongVerses"),
-                words: SettingsService.value("table.wordsPerSlide")
-            }
-            // A budget of 20 words guarantees a sermon paragraph divides (its own
-            // shipped number is 40, and its paragraphs run to hundreds).
-            SettingsService.setValue("table.splitLongVerses", true)
-            SettingsService.setValue("table.wordsPerSlide", 20)
-            p.searching = false
-            window.preSplitOpenAt = Date.now()
-            p.openBook(p.bookIndex === 0 ? 1 : 0, 1)
-            selfTestPreSplitPoll.restart()
-        }
-    }
-    Timer {
-        id: selfTestPreSplitPoll
-        interval: 25
-        repeat: true
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            if (!p || window.preSplitTries++ > 800)
-                return
-            // A row ITEM, not just the model: the verse list's own delegate is what the
-            // operator sees, so its existence is the list having been built.
-            if (p.chapterLoading || p.chapterVerses.length === 0
-                    || !SelfTest.findItem("selfTestVerseRow_1"))
-                return
-            const splitNow = p.mainRows.filter((r) => r.continuation === true).length
-            if (window.preSplitFacts.openMs < 0) {
-                window.preSplitFacts.openMs = Date.now() - window.preSplitOpenAt
-                window.preSplitFacts.openSplit = splitNow
-            }
-            if (splitNow !== window.preSplitFacts.lastSplit) {
-                window.preSplitFacts.lastSplit = splitNow
-                window.preSplitFacts.lastChangeAt = Date.now()
-                window.preSplitTries = 0   // an arriving half resets the patience, not the poll
-                return
-            }
-            const lastChange = window.preSplitFacts.lastChangeAt || window.preSplitOpenAt
-            if (Date.now() - lastChange < 600)
-                return
-            window.preSplitFacts.finalSplit = splitNow
-            window.preSplitFacts.settledMs = Date.now() - window.preSplitOpenAt
-            selfTestPreSplitPoll.stop()
-            window.preSplitFacts.hadPick = p.selected.length > 0
-            p.selected = []
-            p.previewSlideIndex = 0
-            const rows = p.mainRows
-            const split = rows.filter((r) => r.continuation === true)
-            window.preSplitFacts.rows = rows.length
-            window.preSplitFacts.split = split.length
-            console.log("[SELFTEST-PRESPLIT] opened book=" + p.book.name + " " + p.chapterNumber
-                        + " rows=" + rows.length + " splitRows=" + split.length
-                        + " openMs=" + window.preSplitFacts.openMs
-                        + " openSplitRows=" + window.preSplitFacts.openSplit
-                        + " settledMs=" + window.preSplitFacts.settledMs
-                        + " pickedBefore=" + (window.preSplitFacts.hadPick ? 1 : 0)
-                        + " pickedNow=" + p.selected.length)
-            if (split.length === 0) {
-                console.log("[SELFTEST-PRESPLIT] result rows=" + rows.length
-                            + " splitRows=0 openMs=" + window.preSplitFacts.openMs
-                            + " — the list was NOT divided before the click")
-                window.preSplitRestoreSettings()
-                SelfTest.quit()
-                return
-            }
-            window.preSplitOpenRow = split[0]
-            window.preSplitRowReady = false
-            p.revealRow(p.mainRows.findIndex((r) => Number(r.number) === Number(split[0].number)
-                                               && Number(r.partIndex ?? 0) === Number(split[0].partIndex ?? 0)))
-            SelfTest.activate()
-            selfTestPreSplitClicked.restart()
-        }
     }
     // ---- THE LAYOUT PROBE SCENARIO (VGR_LAYOUT_TEST, tools/selftest/run_layout_probe.sh) ----
     property var layoutProbeSteps: [
@@ -4796,25 +3394,6 @@ ApplicationWindow {
         if (window.layoutProbePendingStep === step)
             window.scrollStep = null
     }
-    Timer {
-        id: selfTestLayoutHeartbeat
-        interval: 16
-        repeat: true
-        running: typeof SelfTestLayout !== "undefined" && SelfTestLayout
-        onTriggered: {
-            const now = Date.now()
-            const last = window.layoutProbeBeat
-            window.layoutProbeBeat = now
-            if (last <= 0)
-                return
-            const lost = (now - last) - 16
-            if (lost < 8)
-                return
-            window.layoutProbeStallSum += lost
-            if (lost > window.layoutProbeStallMax)
-                window.layoutProbeStallMax = lost
-        }
-    }
     FrameAnimation {
         id: selfTestScrollMeter
         running: window.scrollMeterOn
@@ -4862,143 +3441,6 @@ ApplicationWindow {
         repeat: true
         onTriggered: window.layoutProbeStartScroll()
     }
-    Timer {
-        id: selfTestLayoutProbe
-        interval: 1000
-        repeat: true
-        running: typeof SelfTestLayout !== "undefined" && SelfTestLayout
-        onTriggered: {
-            const pending = window.layoutProbePendingStep
-            const wasScroll = pending !== null && pending !== undefined && pending.scroll !== undefined
-            if (window.layoutProbePending !== "" && !wasScroll)
-                EngineBridge.log("info", "LayoutProbe",
-                                 window.layoutProbeLine(window.layoutProbePending,
-                                                        Date.now() - window.layoutProbeT0))
-            else if (wasScroll) {
-                if (window.scrollStep !== null && !window.scrollArmed) {
-                    EngineBridge.log("info", "LayoutProbe",
-                                     window.layoutProbeLine(window.layoutProbePending,
-                                                            Date.now() - window.layoutProbeT0))
-                    selfTestScrollStart.stop()
-                    window.scrollStep = null
-                }
-                // The next step's line still has to measure its own step, not what the scroll left
-                // behind, so the baseline moves here even though nothing was printed.
-                window.layoutProbePrev = window.layoutProbeSnapshot()
-            }
-            window.scrollMeterOn = false
-            window.layoutProbeStallMax = 0
-            window.layoutProbeStallSum = 0
-            if (window.layoutProbeStep >= window.layoutProbeSteps.length) {
-                const now = window.layoutProbeSnapshot()
-                EngineBridge.log("info", "LayoutProbe",
-                                 "phase=done showsRows=" + now.showsRows + " showsBuilt=" + now.showsBuilt
-                                 + " mediaRows=" + now.mediaRows + " mediaBuilt=" + now.mediaBuilt
-                                 + " overlayRows=" + now.overlayRows + " overlayBuilt=" + now.overlayBuilt
-                                 + " templateRows=" + now.templateRows + " templateBuilt=" + now.templateBuilt
-                                 + " verseRows=" + now.verseRows + " verseBuilt=" + now.verseBuilt
-                                 + " hitBuilt=" + now.hitBuilt)
-                SelfTest.quit()
-                return
-            }
-            const step = window.layoutProbeSteps[window.layoutProbeStep++]
-            window.layoutProbePending = step.tag
-            window.layoutProbePendingStep = step
-            window.layoutProbeT0 = Date.now()
-            // The library dock has to be the view on screen for any of this to lay out
-            // (see the presplit scenario's own note on the launch state).
-            if (window.layoutProbeStep === 1)
-                window.currentView = "show"
-            if (step.pane !== undefined)
-                showScreen.showInLibrary(step.pane, step.query === undefined ? "" : step.query)
-            else if (step.body !== undefined) {
-                // The pane's OWN search box (see the pane-highlight scenario): the magnifier's
-                // click reveals it, then the query is typed into it.
-                const pane = SelfTest.findItem(step.body === "table" ? "selfTestTablePane" : "selfTestScripturePane")
-                if (pane && step.search === true)
-                    pane.searching = true
-                const box = SelfTest.findItem("selfTestSearchBox-" + step.body)
-                if (box)
-                    box.text = step.text
-            }
-            if (step.scroll !== undefined) {
-                window.layoutProbeFlushScroll()
-                window.scrollListName = step.scroll
-                window.scrollStep = step
-                window.scrollFound = false
-                window.scrollArmed = false
-                window.scrollLogArmed = false
-                window.scrollTries = 0
-                window.scrollMeterReset()
-                selfTestScrollStart.restart()
-            }
-        }
-    }
-
-    Timer {
-        id: selfTestPreSplitClicked
-        interval: 250
-        repeat: true
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            const row = window.preSplitOpenRow
-            const name = window.preSplitRowName(row)
-            if (!window.preSplitRowReady) {
-                if (!SelfTest.itemVisible(name)) {
-                    const waited = ++window.preSplitWaitTicks
-                    if (waited % 40 === 0)
-                        console.log("[SELFTEST-PRESPLIT] still waiting for " + name
-                                    + " to be on screen: model=" + p.mainRows.length
-                                    + " rows=" + p.chapterVerses.length
-                                    + " rowAt=" + p.mainRows.findIndex((r) => Number(r.number) === Number(row.number)
-                                                                       && Number(r.partIndex ?? 0) === Number(row.partIndex ?? 0))
-                                    + " paneVisible=" + p.visible
-                                    + " paneSize=" + Math.round(p.width) + "x" + Math.round(p.height)
-                                    + " row1Visible=" + SelfTest.itemVisible("selfTestVerseRow_1")
-                                    + " exists=" + (SelfTest.findItem(name) ? 1 : 0)
-                                    + " selected=" + p.selected.join(","))
-                    if (waited > 240) {
-                        selfTestPreSplitClicked.stop()
-                        console.log("[SELFTEST-PRESPLIT] result rows=" + window.preSplitFacts.rows
-                                    + " splitRows=" + window.preSplitFacts.split
-                                    + " openMs=" + window.preSplitFacts.openMs
-                                    + " openSplitRows=" + window.preSplitFacts.openSplit
-                                    + " finalSplitRows=" + window.preSplitFacts.finalSplit
-                                    + " settledMs=" + window.preSplitFacts.settledMs
-                                    + " agreement=false notclicked=" + name)
-                        window.preSplitRestoreSettings()
-                        SelfTest.quit()
-                    }
-                    return
-                }
-                SelfTest.clickItem(name)
-                window.preSplitRowReady = true
-                return   // judged from the next tick, once the click has arrived
-            }
-            if (p.selected.indexOf(Number(row.number)) < 0 && window.preSplitClickTries++ < 60)
-                return
-            selfTestPreSplitClicked.stop()
-            let part = -1
-            for (const piece of p.previewSlideParts || [])
-                if (Number(piece.number) === Number(row.number))
-                    part = Number(piece.partIndex ?? 0)
-            const agreed = p.selected.indexOf(Number(row.number)) >= 0 && part === Number(row.partIndex)
-            console.log("[SELFTEST-PRESPLIT] clicked " + window.preSplitRowName(row)
-                        + " selected=" + p.selected.join(",") + " previewPart=" + part)
-            window.preSplitRestoreSettings()
-            console.log("[SELFTEST-PRESPLIT] result rows=" + window.preSplitFacts.rows
-                        + " splitRows=" + window.preSplitFacts.split
-                        + " openMs=" + window.preSplitFacts.openMs
-                        + " openSplitRows=" + window.preSplitFacts.openSplit
-                        + " finalSplitRows=" + window.preSplitFacts.finalSplit
-                        + " settledMs=" + window.preSplitFacts.settledMs
-                        + " pickedBefore=" + (window.preSplitFacts.hadPick ? 1 : 0)
-                        + " clickedPart=" + Number(row.partIndex)
-                        + " previewPart=" + part
-                        + " agreement=" + agreed)
-            SelfTest.quit()
-        }
-    }
 
     // ---- app-wide search ranking (VGR_RANK_TEST=1) --------------------------
     readonly property string rankQuery: "compelling that you recieve"
@@ -5029,17 +3471,6 @@ ApplicationWindow {
                      + quickSearch.matchRating(r) + "% " + String(r.title).substring(0, 40))
         }
         return out
-    }
-    Timer {
-        id: selfTestRank
-        running: typeof SelfTestRank !== "undefined" && SelfTestRank
-        interval: 45000   // boot + the background sermon indexing
-        onTriggered: {
-            quickSearch.openSearch()
-            quickSearch.query = window.rankQuery
-            quickSearch.refresh()
-            selfTestRankRead.restart()
-        }
     }
     Timer {
         id: selfTestRankRead
@@ -5163,17 +3594,6 @@ ApplicationWindow {
             SelfTest.quit()
         }
     }
-    Connections {
-        target: SearchService
-        function onResultsReady(token, rows) {
-            if (token !== window.diagSearchToken)
-                return
-            console.log("[SELFTEST-RANK] serviceRows=" + rows.length
-                        + " (the service's own answer for the same query)")
-            selfTestRankDiagWait.stop()
-            SelfTest.quit()
-        }
-    }
 
     // ---- The show document JOBS: save / open / peek / timer / copy ----------
     property var showIo: ({ savePath: "showio_probe\u2019s.vgr", copyPath: "showio_probe\u2019s_recovery.vgr",
@@ -5234,27 +3654,6 @@ ApplicationWindow {
                          + " timerPeekPending=" + window.showIo.timerPeekPending + " copy=" + ok)
         selfTestShowIoQuit.restart()
     }
-    Connections {
-        target: ShowService
-        function onDocumentJobFinished(token, kind, ok, error, payload) {
-            if (!(typeof SelfTestShowIo !== "undefined" && SelfTestShowIo))
-                return
-            if (kind === "save" && token === window.showIo.saveToken)
-                window.showIoSaveLanded(ok)
-            else if (kind === "open" && token === window.showIo.openToken)
-                window.showIoOpenLanded(ok, (payload && payload.show && payload.show.slides) ? payload.show.slides.length : -1)
-            else if (kind === "timer" && token === window.showIo.timerToken)
-                window.showIoTimerLanded(ok)
-            else if (kind === "saveCopy" && token === window.showIo.copyToken)
-                window.showIoCopyLanded(ok)
-        }
-    }
-    Timer {
-        id: selfTestShowIo
-        running: typeof SelfTestShowIo !== "undefined" && SelfTestShowIo
-        interval: 18000   // boot, then the engine's stores
-        onTriggered: window.showIoBegin()
-    }
     Timer { id: selfTestShowIoPeek; interval: 2500; onTriggered: window.showIoPeekLanded() }
     Timer { id: selfTestShowIoPeekAgain; interval: 2500; onTriggered: window.showIoTimerReadLanded() }
     Timer { id: selfTestShowIoQuit; interval: 500; onTriggered: SelfTest.quit() }
@@ -5312,41 +3711,10 @@ ApplicationWindow {
         window.quitLog("after", "dialogVisible=" + unsavedDialog.shown
                        + " closeConfirmed=" + window.closeConfirmed + " visible=" + window.visible)
     }
-    Connections {
-        target: ShowService
-        function onDocumentJobFinished(token, kind, ok) {
-            if (!(typeof SelfTestQuit !== "undefined" && SelfTestQuit))
-                return
-            if (kind !== "save")
-                return
-            if (token === window.quitProbe.seedToken) {
-                window.quitSeeded(ok)
-            } else if (window.quitProbe.armed) {
-                // The close-time save's verdict, the one that gates the close.
-                window.quitLog("saved", "ok=" + ok + " file=" + SettingsService.fileExists("quit_probe.vgr")
-                               + " closeConfirmed=" + window.closeConfirmed)
-            }
-        }
-    }
-    Timer {
-        id: selfTestQuit
-        running: typeof SelfTestQuit !== "undefined" && SelfTestQuit
-        interval: 18000   // boot, then the engine's stores
-        onTriggered: window.quitBegin()
-    }
     Timer { id: selfTestQuitClose; interval: 900; onTriggered: window.quitClose() }
     Timer { id: selfTestQuitAnswer; interval: 900; onTriggered: window.quitAnswer() }
     Timer { id: selfTestQuitAnswered; interval: 1500; onTriggered: window.quitAnswered() }
     Timer { id: selfTestQuitConfirmed; interval: 1500; onTriggered: window.quitConfirmed() }
-    Timer {
-        id: selfTestQuitWatchdog
-        running: typeof SelfTestQuit !== "undefined" && SelfTestQuit
-        interval: 45000
-        onTriggered: {
-            window.quitLog("timeout", "the window never closed — quitting so the harness reports the hang")
-            SelfTest.quit()
-        }
-    }
 
     // ---- GO LIVE latency as the load grows -----------------------------------
     property var liveLat: ({ step: 0, firstFrameMs: -1 })
@@ -5606,35 +3974,6 @@ ApplicationWindow {
                     + " serviceBibles=" + ScriptureService.bibles.length
                     + " serviceBooks=" + (id !== "" ? ScriptureService.books(id).length : -1))
     }
-    Timer {
-        id: selfTestScripture
-        running: typeof SelfTestScripture !== "undefined" && SelfTestScripture
-        interval: 22000   // boot, the Bible restore and the sermon indexing
-        onTriggered: {
-            window.currentView = "show"
-            showScreen.showInLibrary("scripture", "")
-            selfTestScriptureFirst.restart()
-        }
-    }
-    Timer {
-        id: selfTestScriptureFirst
-        interval: 8000    // the pane's own reads land while the tab comes up
-        onTriggered: {
-            window.scriptureProbe("first")
-            const p = SelfTest.findItem("selfTestScripturePane")
-            if (p)
-                p.syncSources()   // what a tab switch does to this pane
-            selfTestScriptureSecond.restart()
-        }
-    }
-    Timer {
-        id: selfTestScriptureSecond
-        interval: 5000
-        onTriggered: {
-            window.scriptureProbe("re-ask")
-            SelfTest.quit()
-        }
-    }
 
     // ---- PICK LATENCY: a verse pick, measured to the tile ----------------------
     property int plNumber: -1
@@ -5654,61 +3993,6 @@ ApplicationWindow {
         const fromTile = tile ? window.lsCompText(tile.onAirSlide) : ""
         const fromService = window.lsCompText(LiveOutputService.stagedSlide)
         return fromTile.length > 0 ? fromTile : fromService
-    }
-    Timer {
-        id: selfTestPickLat
-        running: typeof SelfTestPickLat !== "undefined" && SelfTestPickLat
-        interval: 22000      // boot, the Bible restore and the sermon indexing
-        onTriggered: {
-            window.currentView = "show"
-            showScreen.showInLibrary("scripture", "")
-            selfTestPickLatReady.restart()
-        }
-    }
-    Timer {
-        id: selfTestPickLatReady
-        interval: 8000       // the pane's own reads land while the tab comes up
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestScripturePane")
-            const verses = p ? (p.chapterVerses || []) : []
-            if (!p || verses.length < 2) {
-                console.log("[SELFTEST-PICKLAT] FAIL no-pane pane=" + (p ? "yes" : "no")
-                            + " verses=" + verses.length)
-                SelfTest.quit()
-                return
-            }
-            // The SECOND verse: the first is what a fresh tab already has staged,
-            // and a pick that changes nothing measures nothing.
-            const v = verses[1]
-            window.plNumber = Number(v.number ?? 0)
-            window.plPart = Number(v.partIndex ?? 0)
-            window.plNeed = String(v.text ?? "").trim().slice(0, 24)
-            if (window.plNeed === "") {
-                console.log("[SELFTEST-PICKLAT] FAIL no-text verse=" + window.plNumber)
-                SelfTest.quit()
-                return
-            }
-            const t0 = Date.now()
-            const pickOk = p.stageOutputPart(window.plNumber, window.plPart)
-            const syncMs = Date.now() - t0
-            window.plT0 = t0
-            const hit = window.plLandedOn(window.plNeed)
-            console.log("[SELFTEST-PICKLAT] kind=scripture verse=" + window.plNumber
-                        + " syncMs=" + syncMs + " pickOk=" + pickOk
-                        + " landedOn=" + (hit === "" ? "none" : hit)
-                        + " tile=" + (SelfTest.findItem("selfTestMonitorTile0") ? "yes" : "missing")
-                        + " staged='" + String(LiveOutputService.stagedName ?? "") + "'"
-                        + " paneRef=" + JSON.stringify(String(p.referenceText ?? ""))
-                        + " allows=" + OutputListModel.activeStyleAllows("scripture")
-                        + " need=" + JSON.stringify(window.plNeed))
-            if (hit !== "") {
-                console.log("[SELFTEST-PICKLAT] tileMs=" + (Date.now() - window.plT0)
-                            + " (the tile already held it when the pick returned)")
-                selfTestPickLatQuit.restart()   // ...the poll owns the quit otherwise
-            } else {
-                selfTestPickLatPoll.restart()
-            }
-        }
     }
     Timer {
         id: selfTestPickLatPoll
@@ -5806,106 +4090,6 @@ ApplicationWindow {
                                       ? "(" + w.candidates.slice(0, 3).join("/") + ")" : ""))
                               .join(" ")
     }
-    Timer {
-        id: selfTestPaneHighlight
-        running: typeof SelfTestPaneHighlight !== "undefined" && SelfTestPaneHighlight
-        interval: 45000   // boot + the background sermon indexing
-        onTriggered: {
-            window.currentView = "show"
-            showScreen.showInLibrary("table", "")
-            const p = SelfTest.findItem("selfTestTablePane")
-            if (!p) {
-                console.log("[SELFTEST-PANEHL] table pane missing")
-                SelfTest.quit()
-                return
-            }
-            const box = SelfTest.findItem("selfTestSearchBox-table")
-            if (!box) {
-                console.log("[SELFTEST-PANEHL] pane search box missing")
-                SelfTest.quit()
-                return
-            }
-            p.searching = true       // the magnifier's click: the box appears
-            p.exact = false
-            p.scopeLock = false
-            box.text = window.paneQuery   // typing — the box's debounce searches
-            selfTestPaneHighlightRead.restart()
-        }
-    }
-    Timer {
-        id: selfTestPaneHighlightRead
-        interval: 12000   // the worker answers with the whole-library rows
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            // The width a row ACTUALLY shows: read it off a rendered row rather
-            // than assuming one (the row's own text object is named for this).
-            const probe = SelfTest.findItem("selfTestPaneHitSnippet")
-            const rowWidth = probe && probe.width > 0 ? probe.width : 700
-            console.log("[SELFTEST-PANEHL] pass1 query='" + window.paneQuery + "' rowWidth="
-                        + Math.round(rowWidth) + " hint='" + window.paneHint(p) + "'")
-            const pass1 = window.panePass(p, window.paneQuery, rowWidth)
-            SelfTest.grab("selfTestTablePane", "panehl_pass1.png")
-            SelfTest.grab("selfTestPaneHitSnippet", "panehl_row0.png")
-            selfTestPaneHighlightTypo.pass1 = pass1
-            selfTestPaneHighlightTypo.restart()
-        }
-    }
-    // One beat after the grab request: grabToImage renders asynchronously, so the
-    // query changes only once the picture of pass one is in flight.
-    Timer {
-        id: selfTestPaneHighlightTypo
-        property var pass1: ({ rows: 0, unmarked: 0, firstHitPct: -1, worstHitPct: -1,
-                               renderedUnmarked: "" })
-        interval: 1500
-        onTriggered: {
-            const box = SelfTest.findItem("selfTestSearchBox-table")
-            if (!box) {
-                console.log("[SELFTEST-PANEHL] pane search box vanished")
-                SelfTest.quit()
-                return
-            }
-            // Pass two: the same query with a misspelling, typed into the same
-            // box — the fixer's correction has to reach this pane's hint.
-            box.text = window.paneTypoQuery
-            selfTestPaneHighlightTypoRead.restart()
-        }
-    }
-    Timer {
-        id: selfTestPaneHighlightTypoRead
-        interval: 14000   // the typo query searches AND resolves afresh
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            const probe = SelfTest.findItem("selfTestPaneHitSnippet")
-            const rowWidth = probe && probe.width > 0 ? probe.width : 700
-            const hint = window.paneHint(p)
-            const hintItem = SelfTest.findItem("selfTestPaneSearchHint-table")
-            const hintShown = hintItem ? (hintItem.visible && hintItem.text !== "") : false
-            console.log("[SELFTEST-PANEHL] pass2 query='" + window.paneTypoQuery
-                        + "' hint='" + hint + "' hintShown=" + hintShown
-                        + " hintText='" + (hintItem ? hintItem.text : "-") + "'")
-            const pass2 = window.panePass(p, window.paneTypoQuery, rowWidth)
-            const p1 = selfTestPaneHighlightTypo.pass1
-            console.log("[SELFTEST-PANEHL] result rows=" + p1.rows
-                        + " unhiglightedRows=" + p1.unmarked
-                        + " renderedUnmarked='" + p1.renderedUnmarked + "'"
-                        + " firstHitAt=" + (p1.firstHitPct < 0 ? "none" : p1.firstHitPct + "%")
-                        + " worstHitAt=" + (p1.worstHitPct < 0 ? "none" : p1.worstHitPct + "%")
-                        + " typoRows=" + pass2.rows
-                        + " typoRenderedUnmarked='" + pass2.renderedUnmarked + "'"
-                        + " typoHint='" + hint + "'"
-                        + " typoHintShown=" + hintShown)
-            // Pass two's pixels (the misspelled query's rows + the correction).
-            SelfTest.grab("selfTestTablePane", "panehl_pass2.png")
-            selfTestPaneHighlightDone.restart()
-        }
-    }
-    // quit() DESTROYS the window while grabToImage's async render is still in
-    // flight (the pattern run_exact_test.sh learned), so quit one beat later.
-    Timer {
-        id: selfTestPaneHighlightDone
-        interval: 2000
-        onTriggered: SelfTest.quit()
-    }
 
     // ---- Quiet Time pick -> the WALL'S OWN PIXELS (VGR_QUIETTIME_TEST=1) ------
     // The C++ scenario stages the pick and presses GO LIVE; this side photographs what the wall
@@ -5928,27 +4112,6 @@ ApplicationWindow {
             + " category='" + (s.showCategory || "") + "'"
             + " enabled=" + ((OutputListModel.getOutput(i) || {}).isEnabled === true)
     }
-    Timer {
-        id: selfTestQuietTimeGrab
-        running: typeof SelfTestQuietTime !== "undefined" && SelfTestQuietTime
-        interval: 14000   // boot + the C++ scenario's stage/GO LIVE, then a settled frame
-        onTriggered: {
-            const count = OutputListModel.rowCount()
-            for (let i = 0; i < count; ++i) {
-                const ok = SelfTest.grab("selfTestMonitorTile" + i, "qt_tile_" + i + ".png")
-                console.log("[SELFTEST-QUIETTIME] grabbed ok=" + ok
-                            + " live=" + LiveOutputService.live
-                            + " onAir='" + LiveOutputService.onAirTitle + "'"
-                            + " " + window.quietTimeFacts(i))
-            }
-            selfTestQuietTimeDone.restart()
-        }
-    }
-    Timer {
-        id: selfTestQuietTimeDone
-        interval: 2500    // grabToImage renders asynchronously; quit() would destroy the picture
-        onTriggered: SelfTest.quit()
-    }
 
     // ---- The tab search's SEED: does the open sermon fill the box, and do the
     function seedState(tag, paneName) {
@@ -5967,87 +4130,6 @@ ApplicationWindow {
                     + " selected=[" + (p ? p.selected.join(",") : "") + "]"
                     + " ref='" + (p ? p.referenceText : "") + "'")
     }
-    Timer {
-        id: selfTestSeed
-        running: typeof SelfTestSeed !== "undefined" && SelfTestSeed
-        interval: 25000   // boot (the pane opens a sermon well before the indexing ends)
-        onTriggered: {
-            window.currentView = "show"
-            showScreen.showInLibrary("table", "")
-            selfTestSeedOpen.restart()
-        }
-    }
-    Timer {
-        id: selfTestSeedOpen
-        interval: 6000
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            if (!p || !p.books || p.books.length === 0) {
-                console.log("[SELFTEST-SEED] pane/books missing")
-                SelfTest.quit()
-                return
-            }
-            // A NAMED sermon (the user's own 55-0117 when the library has it), so the
-            // seed line a failure prints is one a person can compare to their screen.
-            let target = null
-            for (const b of p.books) {
-                if (String(b.id || "").indexOf("0117") >= 0) { target = b; break }
-            }
-            if (!target)
-                target = p.books[0]
-            const chapter = target.chapters && target.chapters.length > 0 ? target.chapters[0] : 0
-            console.log("[SELFTEST-SEED] opening book='" + target.id + "' chapter=" + chapter)
-            p.goTo({ bookId: target.id, chapter: chapter, verseStart: 0, verseEnd: 0 })
-            selfTestSeedWait.restart()
-        }
-    }
-    Timer {
-        id: selfTestSeedWait
-        interval: 5000    // the chapter read comes back off the worker
-        onTriggered: {
-            window.seedState("seeded")
-            SelfTest.grab("selfTestLibraryTabBar", "seed_before.png")
-            selfTestSeedFocus.restart()
-        }
-    }
-    Timer {
-        id: selfTestSeedFocus
-        interval: 1200
-        onTriggered: {
-            // Focus FILLS the box (TabSearchBox.applySeed) — the real focus path,
-            // through the item, not by setting `text` from outside.
-            const ok = SelfTest.focusItem("selfTestSearchInput")
-            window.seedState("focused=" + ok)
-            selfTestSeedType.restart()
-        }
-    }
-    Timer {
-        id: selfTestSeedType
-        interval: 1500
-        onTriggered: {
-            SelfTest.type("56")
-            window.seedState("typed")
-            selfTestSeedRead.restart()
-        }
-    }
-    Timer {
-        id: selfTestSeedRead
-        interval: 5000    // the pane's resolve + the reading beat
-        onTriggered: {
-            const box = SelfTest.findItem("selfTestSearchBox")
-            const p = SelfTest.findItem("selfTestTablePane")
-            const picked = p ? p.selected.map((n) => Number(n)) : []
-            const atNumber = picked.length > 0 ? picked[0] : -1
-            window.seedState("result")
-            console.log("[SELFTEST-SEED] result boxText='" + (box ? box.text : "-")
-                        + " atParagraph=" + atNumber
-                        + " verdict=" + (atNumber === 56 ? "moved" : "stayed"))
-            SelfTest.grab("selfTestTablePane", "seed_after.png")
-            SelfTest.grab("selfTestLibraryTabBar", "seed_box.png")
-            window.seedEditStep = 0
-            selfTestSeedEdit.restart()
-        }
-    }
     function seedStagedTitle() {
         const staged = LiveOutputService.stagedSlide
         return staged && staged.title !== undefined ? String(staged.title) : ""
@@ -6061,94 +4143,9 @@ ApplicationWindow {
                     + " sel='" + (f ? f.selectedText : "-") + "' len=" + (f ? f.text.length : -1) + " boxW=" + (box ? Math.round(box.width) : -1)
                     + " focus=" + (f ? f.activeFocus : "-"))
     }
-    Timer {
-        id: selfTestSeedEdit
-        interval: 900
-        onTriggered: {
-            const step = window.seedEditStep++
-            if (step === 0) {
-                window.seedEditLog("start")
-                SelfTest.type("←←←")
-            } else if (step === 1) {
-                window.seedEditLog("after-3-left")
-                SelfTest.type("")
-            } else if (step === 2) {
-                window.seedEditLog("after-backspace")
-            } else if (step === 3) {
-                window.seedEditLog("after-backspace+settle")
-                SelfTest.grab("selfTestLibraryTabBar", "seed_edit.png")
-                SelfTest.type("→→→→→→")
-            } else if (step === 4) {
-                window.seedEditLog("after-6-right")
-                const f = SelfTest.findItem("selfTestSearchInput")
-                let erase = ""
-                for (let i = 0; i < (f ? f.text.length : 0) + 2; ++i)
-                    erase += ""
-                SelfTest.type(erase)
-            } else if (step === 5) {
-                window.seedEditLog("after-erase-all")
-            } else if (step < 14) {
-                if (step === 6) showScreen.showInLibrary("scripture", "")
-                if (step === 7) { SelfTest.focusItem("selfTestSearchInput"); SelfTest.type(""); SelfTest.type("1joh") }
-                if (step === 9) SelfTest.type("
-")
-                if (step === 10) SelfTest.type("1joh")
-                if (step === 11) SelfTest.type("n")
-                if (step === 12) SelfTest.type("2")
-                window.seedEditLog("erased+" + ((step - 5) * 0.9).toFixed(1) + "s")
-            } else {
-                window.seedEditLog("final")
-                selfTestSeedEdit.stop()
-                selfTestSeedClick.restart()
-                return
-            }
-            selfTestSeedEdit.restart()
-        }
-    }
-    Timer {
-        id: selfTestSeedClick
-        interval: 1200
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            if (!p) {
-                SelfTest.quit()
-                return
-            }
-            let row = null
-            for (const r of p.mainRows)
-                if (r.continuation === true) { row = r; break }
-            if (!row)
-                for (const r of p.mainRows)
-                    if (Number(r.number) > 0) { row = { number: r.number, partIndex: 0 }; break }
-            if (!row) {
-                console.log("[SELFTEST-SEED] click no row to click")
-                SelfTest.quit()
-                return
-            }
-            window.seedClickRow = { number: Number(row.number), part: Number(row.partIndex ?? 0) }
-            window.seedClickBefore = window.seedStagedTitle()
-            p.selectSubpart(window.seedClickRow.number, window.seedClickRow.part)
-            selfTestSeedClickSingle.restart()
-        }
-    }
     property var seedClickRow: null
     property string seedClickBefore: ""
     property string seedClickAfterSingle: ""
-    Timer {
-        id: selfTestSeedClickSingle
-        interval: 1500
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            window.seedClickAfterSingle = window.seedStagedTitle()
-            console.log("[SELFTEST-SEED] click single row=" + window.seedClickRow.number
-                        + "-" + window.seedClickRow.part
-                        + " before='" + window.seedClickBefore + "'"
-                        + " after='" + window.seedClickAfterSingle + "'"
-                        + " staged=" + (window.seedClickAfterSingle !== window.seedClickBefore))
-            p.stageSubpart(window.seedClickRow.number, window.seedClickRow.part)
-            selfTestSeedClickDouble.restart()
-        }
-    }
     Timer {
         id: selfTestSeedClickDouble
         interval: 1500
@@ -6382,28 +4379,6 @@ ApplicationWindow {
         return SelfTest.findItem("selfTestSearchBox-table")
     }
     Timer {
-        id: selfTestPaneRows
-        running: typeof SelfTestPaneRows !== "undefined" && SelfTestPaneRows
-        interval: 40000   // boot + the background sermon indexing (the pane-highlight wait)
-        onTriggered: {
-            const p = SelfTest.findItem("selfTestTablePane")
-            if (!p) {
-                console.log("[SELFTEST-PANEROWS] table pane missing")
-                SelfTest.quit()
-                return
-            }
-            SelfTest.activate()
-            window.currentView = "show"             // the library dock has to be the view on screen
-            showScreen.showInLibrary("table", "")   // the tab, nothing typed yet
-            p.searching = false                     // no pill search: the MATCHES list is the one on screen
-            // The user's own two characters, typed into the TAB BAR's box: the
-            // provider runs on every keystroke, exactly as it does for a hand.
-            SelfTest.focusItem("selfTestSearchInput")
-            SelfTest.type(window.paneRowsQuery)
-            selfTestPaneRowsMatch.restart()
-        }
-    }
-    Timer {
         id: selfTestPaneRowsMatch
         interval: 5000   // the provider answers per keystroke; this is the pane laying out
         onTriggered: {
@@ -6472,124 +4447,6 @@ ApplicationWindow {
     property string cursorScalePark: ""
     property string cursorFrameEdge: ""
     property string cursorFrameCorner: ""
-    Timer {
-        id: selfTestCursorScale
-        running: typeof SelfTestCursorScale !== "undefined" && SelfTestCursorScale
-        interval: 14000   // the app's own QML load
-        onTriggered: {
-            window.openSettings("styles")
-            // Phase A at the design size: min(1440/1440, 900/900) = 1, so nothing
-            // on screen is scaled.
-            window.width = 1440
-            window.height = 900
-            selfTestCursorScalePark.restart()
-        }
-    }
-    Timer {
-        id: selfTestCursorScalePark
-        interval: 2200    // the settings card lays out at the new scale
-        onTriggered: {
-            const button = SelfTest.findItem("selfTestAddStyle")
-            const c = button ? button.mapToItem(null, button.width / 2, button.height / 2)
-                             : { x: -1, y: -1 }
-            if (!button || c.x < 0) {
-                console.log("[SELFTEST-CURSORSCALE] no button to park on (found=" + (button ? "yes" : "no") + ")")
-                window.cursorScalePark = "missing"
-                selfTestCursorScaleNext.restart()
-                return
-            }
-            const shape = SelfTest.cursorAt(c.x, c.y)
-            window.cursorScalePark = "A uiScale=" + window.uiScale.toFixed(3)
-                        + " cursor=" + shape
-            console.log("[SELFTEST-CURSORSCALE] phase=A uiScale=" + window.uiScale.toFixed(3)
-                        + " parked at " + Math.round(c.x) + "," + Math.round(c.y)
-                        + " button=" + Math.round(button.width) + "x" + Math.round(button.height)
-                        + " osCursor=" + shape)
-            selfTestCursorScaleNext.restart()
-        }
-    }
-    Timer {
-        id: selfTestCursorScaleNext
-        interval: 6000    // long enough for the shell runner to read the OS cursor
-        onTriggered: {
-            if (window.cursorScalePark.indexOf("A ") === 0) {
-                // Phase B: a window 20% bigger than the design in both axes, so
-                // uiScale is 1.2 and several layers are scaled.
-                window.width = 1728
-                window.height = 1080
-                console.log("[SELFTEST-CURSORSCALE] phase=B uiScale=" + window.uiScale.toFixed(3))
-                selfTestCursorScaleB.restart()
-                return
-            }
-            if (window.cursorScalePark.indexOf("B ") === 0) {
-                // Phase C: the app's own frame — the gesture in "the app
-                // rescaling", i.e. dragging the window's border to resize it.
-                selfTestCursorScaleC.restart()
-                return
-            }
-            console.log("[SELFTEST-CURSORSCALE] result parkA='" + window.cursorScalePark
-                        + "' frameEdge='" + window.cursorFrameEdge
-                        + "' frameCorner='" + window.cursorFrameCorner + "' done")
-            SelfTest.quit()
-        }
-    }
-    Timer {
-        id: selfTestCursorScaleB
-        interval: 2200
-        onTriggered: {
-            const button = SelfTest.findItem("selfTestAddStyle")
-            const c = button ? button.mapToItem(null, button.width / 2, button.height / 2)
-                             : { x: -1, y: -1 }
-            if (!button || c.x < 0) {
-                console.log("[SELFTEST-CURSORSCALE] phase=B button missing")
-                window.cursorScalePark = "B missing"
-                selfTestCursorScaleNext.restart()
-                return
-            }
-            const shape = SelfTest.cursorAt(c.x, c.y)
-            window.cursorScalePark = "B uiScale=" + window.uiScale.toFixed(3)
-                        + " cursor=" + shape
-            console.log("[SELFTEST-CURSORSCALE] phase=B uiScale=" + window.uiScale.toFixed(3)
-                        + " parked at " + Math.round(c.x) + "," + Math.round(c.y)
-                        + " button=" + Math.round(button.width) + "x" + Math.round(button.height)
-                        + " osCursor=" + shape)
-            selfTestCursorScaleNext.restart()
-        }
-    }
-    Timer {
-        id: selfTestCursorScaleC
-        interval: 2200
-        onTriggered: {
-            settingsScrim.visible = false
-            const atEdge = { x: 3, y: Math.round(window.height / 2) }
-            const atCorner = { x: 3, y: 3 }
-            window.cursorFrameEdge = SelfTest.cursorAt(atEdge.x, atEdge.y)
-            const edgeAgain = SelfTest.cursorAt(atEdge.x, atEdge.y + 1)
-            console.log("[SELFTEST-CURSORSCALE] frame edge first=" + window.cursorFrameEdge
-                        + " next=" + edgeAgain)
-            const grip = SelfTest.findItem("selfTestFrameGrip")
-            console.log("[SELFTEST-CURSORSCALE] frame grip found=" + (grip ? "yes" : "no")
-                        + " hovered=" + (grip ? grip.hovered : "?")
-                        + " want=" + (grip ? grip.cursorShape : "?")
-                        + " showCursor=" + (grip ? grip.showCursor : "?")
-                        + " geoHovered=" + (grip ? AppCursor.hovered(grip) : "?")
-                        + " blocked=" + (grip ? AppCursor.blocked(grip) : "?")
-                        + " stackDepth=" + AppCursor._stack.length
-                        + " active=" + AppCursor.active + " shape=" + AppCursor.shape)
-            window.cursorFrameCorner = SelfTest.cursorAt(atCorner.x, atCorner.y)
-            // Marks the phase as done — the step timer branches on this string,
-            // so leaving it at "B ..." re-ran this phase forever.
-            window.cursorScalePark = "C uiScale=" + window.uiScale.toFixed(3)
-                        + " edge=" + window.cursorFrameEdge
-                        + " corner=" + window.cursorFrameCorner
-            console.log("[SELFTEST-CURSORSCALE] phase=C windowed="
-                        + String(window.visibility === Window.Windowed)
-                        + " size=" + window.width + "x" + window.height
-                        + " edge@" + atEdge.x + "," + atEdge.y + "=" + window.cursorFrameEdge
-                        + " corner@" + atCorner.x + "," + atCorner.y + "=" + window.cursorFrameCorner)
-            selfTestCursorScaleNext.restart()
-        }
-    }
 
     // ---- The edit canvas: the adjustment points and their cursors ------------
     property var canvasProbe: []
@@ -6692,52 +4549,6 @@ ApplicationWindow {
         selfTestCanvasDone.restart()
     }
     Timer {
-        id: selfTestCanvasSetup
-        running: typeof SelfTestCanvasCursor !== "undefined" && SelfTestCanvasCursor
-        interval: 24000   // boot: QML load (~15s) + the show/slide models
-        onTriggered: {
-            SelfTest.activate()
-            window.currentView = "edit"
-            editScreen.newShow()
-            const canvas = SelfTest.findItem("selfTestCanvas")
-            const item = editScreen.addCanvasItem("text")
-            if (!item || !canvas) {
-                console.log("[SELFTEST-CANVAS] cannot probe: item=" + (item ? "ok" : "MISSING")
-                            + " canvas=" + (canvas ? "ok" : "MISSING"))
-                SelfTest.quit()
-                return
-            }
-            window.canvasItemName = "canvasItem_" + item.key
-            AppCursor.debug = true
-            // The reported shape: the item framed to the canvas edge, where the
-            // dots used to be clipped away (item and canvas both 754x428).
-            item.x = 0
-            item.y = 0
-            item.width = canvas.width
-            item.height = canvas.height
-            item.text = "{scripture_number} {scripture_text}"
-            console.log("[SELFTEST-CANVAS] framed " + window.canvasItemName + " to the canvas "
-                        + Math.round(canvas.width) + "x" + Math.round(canvas.height))
-            selfTestCanvasProbe.restart()
-        }
-    }
-    Timer {
-        id: selfTestCanvasProbe
-        interval: 2500    // the frame + the handle animations settle
-        onTriggered: {
-            const item = SelfTest.findItem(window.canvasItemName)
-            if (!item) {
-                console.log("[SELFTEST-CANVAS] the item delegate is gone")
-                SelfTest.quit()
-                return
-            }
-            window.canvasBuildProbes("_" + window.canvasItemName)
-            window.canvasIndex = 0
-            window.canvasReading = false
-            selfTestCanvasStep.restart()
-        }
-    }
-    Timer {
         id: selfTestCanvasStep
         interval: 260     // one real cursor move, then one event-loop beat
         repeat: true
@@ -6831,18 +4642,6 @@ ApplicationWindow {
                     + " styled=" + (styleId === window.outSaveWanted ? "true" : "false"))
     }
     Timer {
-        id: selfTestOutSaveAddStyle
-        running: typeof SelfTestOutputSave !== "undefined" && SelfTestOutputSave
-        interval: 12000          // boot + first QML frame, like the other scenarios
-        onTriggered: {
-            window.outSaveStylesBefore = StyleListModel.rowCount()
-            window.settingsSection = "styles"
-            settingsScrim.visible = true
-            SelfTest.clickItem("selfTestAddStyle")
-            selfTestOutSaveSeeded.restart()
-        }
-    }
-    Timer {
         id: selfTestOutSaveSeeded
         interval: 1500           // let the Styles screen build and the click land
         onTriggered: {
@@ -6923,94 +4722,6 @@ ApplicationWindow {
     property bool uiWarnFlyoutOpened: false
     property bool uiWarnVerses: false
     function uiWarnItem(name) { return SelfTest.findItem(name) }
-    Timer {
-        id: selfTestUiWarnStart
-        running: typeof SelfTestUiWarn !== "undefined" && SelfTestUiWarn
-        // Boot + first frame + the pane's own content read: the menu bar is up
-        // long before the panes have anything in them.
-        interval: 6000
-        onTriggered: {
-            console.log("[SELFTEST-UIWARN] start")
-            window.uiWarnPhase = 1
-            SelfTest.clickItem("selfTestMenuLogo")   // open the logo menu
-            selfTestUiWarnTick.restart()
-        }
-    }
-    Timer {
-        id: selfTestUiWarnTick
-        interval: 1200
-        repeat: true
-        onTriggered: {
-            switch (window.uiWarnPhase) {
-            case 1: {
-                // Hover the "Settings" row for real: this is what makes the
-                // flyout fly out (settingsRowHovered -> recompute).
-                const row = window.uiWarnItem("selfTestDropdownRow_Settings")
-                if (!row) {
-                    console.log("[SELFTEST-UIWARN] logo menu did not open (no Settings row)")
-                    window.uiWarnPhase = 3
-                    return
-                }
-                const c = row.mapToItem(null, row.width / 2, row.height / 2)
-                SelfTest.move(c.x, c.y)
-                window.uiWarnPhase = 2
-                return
-            }
-            case 2: {
-                const fly = window.uiWarnItem("selfTestSettingsFlyout")
-                window.uiWarnFlyoutOpened = !!(fly && fly.visible)
-                console.log("[SELFTEST-UIWARN] settings flyout visible=" + window.uiWarnFlyoutOpened)
-                const g = window.uiWarnItem("selfTestDropdownRow_General")
-                const s = window.uiWarnItem("selfTestDropdownRow_Styles")
-                if (g) {
-                    const cg = g.mapToItem(null, g.width / 2, g.height / 2)
-                    SelfTest.move(cg.x, cg.y)
-                }
-                if (s) {
-                    const cs = s.mapToItem(null, s.width / 2, s.height / 2)
-                    SelfTest.move(cs.x, cs.y)
-                }
-                window.uiWarnPhase = 3
-                return
-            }
-            case 3: {
-                // The verse half. The Table tab hosts the pane under test.
-                SelfTest.clickItem("selfTestTab_table")
-                window.uiWarnPhase = 4
-                return
-            }
-            case 4: {
-                const row = window.uiWarnItem("selfTestVerseRow_1")
-                if (!row) {
-                    if (window.uiWarnTries++ < 8)
-                        return          // the pane may still be loading its passage
-                    console.log("[SELFTEST-UIWARN] no verse rows in the pane: double-click NOT exercised")
-                    window.uiWarnPhase = 6
-                    return
-                }
-                window.uiWarnVerses = true
-                const now = SettingsService.value("table.splitLongVerses") === true
-                SettingsService.setValue("table.splitLongVerses", !now)
-                SettingsService.setValue("table.splitLongVerses", now)
-                window.uiWarnPhase = 5
-                return
-            }
-            case 5: {
-                SelfTest.clickItem("selfTestVerseRow_1")
-                SelfTest.clickItem("selfTestVerseRow_1")
-                console.log("[SELFTEST-UIWARN] verse double-click sent (pane owner re-resolved by the handler)")
-                window.uiWarnPhase = 6
-                return
-            }
-            default:
-                selfTestUiWarnTick.stop()
-                console.log("[SELFTEST-UIWARN] done flyoutOpened=" + window.uiWarnFlyoutOpened
-                            + " verses=" + window.uiWarnVerses)
-                SelfTest.quit()
-                return
-            }
-        }
-    }
     property int uiWarnTries: 0
 
     // ---- Hardware rendering switch (VGR_GPU_TEST=1) --------------------------
@@ -7049,138 +4760,6 @@ ApplicationWindow {
     // for a synthetic click that missed (see SelfTestDriver's foreground note).
     function gpuSet(on) {
         SettingsService.setValue(window.gpuKey, on)
-    }
-    Timer {
-        id: selfTestGpuStart
-        running: typeof SelfTestGpu !== "undefined" && SelfTestGpu
-        interval: 9000            // boot, then the store's own read (see whenReady)
-        onTriggered: {
-            window.openSettings("general")
-            selfTestGpuTick.start()
-        }
-    }
-    Timer {
-        id: selfTestGpuTick
-        interval: 1200
-        repeat: true
-        onTriggered: {
-            switch (window.gpuPhase) {
-            case 0: {
-                const flick = SelfTest.findItem("selfTestGeneralFlick")
-                const toggle = SelfTest.findItem(window.gpuToggleName)
-                if (!flick || !toggle) {
-                    if (window.gpuTries++ < 8)
-                        return
-                    console.log("[SELFTEST-GPU] result missing=yes flick=" + !!flick
-                                + " toggle=" + !!toggle)
-                    SelfTest.quit()
-                    return
-                }
-                if (!window.gpuToggleOnScreen()) {
-                    // Scroll the row to the MIDDLE of the viewport and look
-                    // again next tick: the click has to be inside the window.
-                    const y = toggle.mapToItem(flick.contentItem, 0, 0).y
-                    const max = Math.max(0, flick.contentHeight - flick.height)
-                    flick.contentY = Math.min(max, Math.max(0, y - flick.height / 2))
-                    if (window.gpuTries++ < 12) {
-                        const c = SelfTest.itemCenter(window.gpuToggleName)
-                        console.log("[SELFTEST-GPU] scrolling to the row (toggle at "
-                                    + Math.round(c.x) + "," + Math.round(c.y)
-                                    + " contentY=" + Math.round(flick.contentY)
-                                    + " of " + Math.round(max) + ")")
-                        return
-                    }
-                    console.log("[SELFTEST-GPU] result missing=yes toggle=notonscreen")
-                    SelfTest.quit()
-                    return
-                }
-                window.gpuWasOn = window.gpuValue()
-                window.gpuNowOn = !window.gpuWasOn
-                console.log("[SELFTEST-GPU] switch before=" + window.gpuWasOn
-                            + " clicking for=" + window.gpuNowOn)
-                SelfTest.activate()
-                SelfTest.clickItem(window.gpuToggleName)
-                window.gpuClicks = 1
-                window.gpuPhase = 1
-                return
-            }
-            case 1: {
-                if (window.gpuValue() !== window.gpuNowOn) {
-                    if (window.gpuClicks < 3) {
-                        window.gpuClicks++
-                        if (window.gpuClicks === 2) {
-                            const c = SelfTest.itemCenter(window.gpuToggleName)
-                            console.log("[SELFTEST-GPU] click missed at " + Math.round(c.x) + "," + Math.round(c.y)
-                                        + " — retrying")
-                        }
-                        SelfTest.activate()
-                        SelfTest.clickItem(window.gpuToggleName)
-                        return
-                    }
-                    window.gpuBy = "setValue"
-                    window.gpuSet(window.gpuNowOn)
-                } else {
-                    window.gpuBy = "click"
-                }
-                window.gpuTries = 0
-                window.gpuPhase = 2
-                return
-            }
-            case 2: {
-                if (SettingsService.rendererInUse === "" && window.gpuTries++ < 10)
-                    return
-                window.gpuOnEngine = SettingsService.rendererInUse
-                window.gpuConsistent = window.gpuNoteConsistent(window.gpuNoteText())
-                console.log("[SELFTEST-GPU] on value=" + window.gpuValue()
-                            + " engine=" + window.gpuOnEngine
-                            + " gpu=" + SettingsService.rendererOnGpu
-                            + " consistent=" + window.gpuConsistent
-                            + " by=" + window.gpuBy
-                            + " note=" + window.gpuNoteText())
-                window.gpuTries = 0
-                window.gpuPhase = 3
-                return
-            }
-            case 3: {
-                SelfTest.activate()
-                SelfTest.clickItem(window.gpuToggleName)
-                window.gpuClicks = 0
-                window.gpuPhase = 4
-                return
-            }
-            case 4: {
-                if (window.gpuValue() !== window.gpuWasOn) {
-                    if (window.gpuClicks < 3) {
-                        window.gpuClicks++
-                        SelfTest.activate()
-                        SelfTest.clickItem(window.gpuToggleName)
-                        return
-                    }
-                    window.gpuSet(window.gpuWasOn)
-                }
-                window.gpuTries = 0
-                window.gpuPhase = 5
-                return
-            }
-            case 5: {
-                if (SettingsService.rendererOnGpu && window.gpuTries++ < 10)
-                    return            // still on the backend the flip installed
-                window.gpuOffEngine = SettingsService.rendererInUse
-                console.log("[SELFTEST-GPU] result restored=" + (window.gpuValue() === window.gpuWasOn)
-                            + " was=" + window.gpuWasOn
-                            + " value=" + window.gpuValue()
-                            + " engine=" + window.gpuOffEngine
-                            + " gpu=" + SettingsService.rendererOnGpu
-                            + " onEngine=" + window.gpuOnEngine
-                            + " onConsistent=" + window.gpuConsistent
-                            + " by=" + (window.gpuBy === "" ? "none" : window.gpuBy)
-                            + " label=" + window.gpuLabelText())
-                selfTestGpuTick.stop()
-                SelfTest.quit()
-                return
-            }
-            }
-        }
     }
 
     // ---- What each output's style does to a slide (VGR_OUTS_TEST=1) --------
@@ -7237,22 +4816,6 @@ ApplicationWindow {
         }
         return found
     }
-    // ---- FUNCTIONS SECTION PROBE (VGR_SELFTEST=1 VGR_FUNCSECTION_TEST=set:<key> | check) ---------------------
-    // set:<key> saves that section as a rail click does and quits; check logs the section the Functions tab opened on
-    // (and what was saved) — run set, then check, across a real restart.
-    Timer {
-        running: typeof SelfTestFuncSection !== "undefined" && SelfTestFuncSection !== ""
-        interval: 4000
-        onTriggered: {
-            const pane = SelfTest.findItem("selfTestFunctionsPane")
-            const arg = String(SelfTestFuncSection)
-            if (arg.indexOf("set:") === 0)
-                SettingsService.setValue("session.lastFunctionsSection", arg.slice(4))
-            console.log("[SELFTEST-FUNCSECTION] " + arg + " opened=" + (pane ? pane.section : "?")
-                        + " saved=" + SettingsService.values["session.lastFunctionsSection"])
-            Qt.callLater(SelfTest.quit)
-        }
-    }
 
     // ---- DYNAMIC SHOWS LIST PROBE (VGR_SELFTEST=1 VGR_DYNLIST_TEST=1) ----------------------------------------
     // Max lines 3 on "Untitled dynamic show (2)"'s variable item (saved), Functions · Dynamic shows photographed as a
@@ -7261,65 +4824,6 @@ ApplicationWindow {
     property int dlPhase: 0
     property var dlOriginal: null
     property string dlPath: ""
-    Timer {
-        id: selfTestDynList
-        running: typeof SelfTestDynList !== "undefined" && SelfTestDynList
-        interval: 1500
-        repeat: true
-        property int tries: 0
-        onTriggered: {
-            const log = (s) => console.log("[SELFTEST-DYNLIST] " + s)
-            const finish = () => {
-                if (window.dlOriginal)
-                    ShowService.writeShowFile(window.dlOriginal, window.dlPath)   // the show as it was
-                selfTestDynList.stop()
-                Qt.callLater(SelfTest.quit)
-            }
-            if (window.dlPhase === 0) {
-                const hit = ShowService.libraryShows.find((s) => String(s.path).replace(/\\/g, "/").endsWith("/Sermons Notes.vgr"))
-                const peek = hit ? ShowService.peekShow(String(hit.path)) : null
-                if (!peek || !peek.ok) {
-                    if (++selfTestDynList.tries < 30) return
-                    log("result show=missing"); finish(); return
-                }
-                window.dlPath = String(hit.path)
-                window.dlOriginal = JSON.parse(JSON.stringify(peek.show))
-                const show = JSON.parse(JSON.stringify(peek.show))
-                const block = (show.slides[0].blocks || []).find((b) => String(b.text ?? "").indexOf("{variable_") >= 0)
-                if (block)
-                    block.meta = Object.assign({}, block.meta || {}, { maxLines: 3 })
-                ShowService.writeShowFile(show, window.dlPath)
-                SelfTest.clickItem("selfTestTab_functions")
-                SelfTest.findItem("selfTestFunctionsPane").section = "scenes"
-                window.dlPhase = 1
-                return
-            }
-            const list = SelfTest.findItem("selfTestDynamicShowsList")
-            if (window.dlPhase === 1) {
-                const items = list ? (list.model || []) : []
-                log("list rows=" + items.length + " — " + items.map((s) => s.name).join(" | "))
-                SelfTest.grab("selfTestFunctionsPane", "dynlist.png")
-                const at = items.findIndex((s) => String(s.path) === window.dlPath)
-                if (at < 0) { log("result row=missing"); finish(); return }
-                const p = list.mapToItem(null, 80, at * 32 + 16 - list.contentY)
-                SelfTest.click(p.x, p.y)
-                window.dlPhase = 2
-                return
-            }
-            if (window.dlPhase === 2) {
-                const center = SelfTest.findItem("selfTestShowCenter")
-                const opened = center && center.item ? String(center.item.ref) : ""
-                log("clicked row -> show page opened " + (opened === window.dlPath ? "that show" : "'" + opened + "'")
-                    + ", plays " + (center ? center.playSlides.length : 0) + " slides from " + (center ? center.slides.length : 0)
-                    + " — " + (center ? center.playSlides.map((s) => s.title).join(" | ") : ""))
-                SelfTest.grab("selfTestShowCenter", "dynlist_center.png")
-                window.dlPhase = 3
-                return
-            }
-            log("restored")
-            finish()
-        }
-    }
 
     // ---- ITEM LIMIT PROBE (VGR_SELFTEST=1 VGR_ITEMLIMIT_TEST=1 [VGR_ITEMLIMIT_SHOW="Untitled dynamic show (2)"]) ---
     // Sets Max lines 3 on the show's variable item and saves the file (the meta must survive it), opens the show on the
@@ -7327,59 +4831,6 @@ ApplicationWindow {
     property int ilPhase: 0
     property var ilOriginal: null
     property string ilPath: ""
-    Timer {
-        id: selfTestItemLimit
-        running: typeof SelfTestItemLimit !== "undefined" && SelfTestItemLimit !== ""
-        interval: 1500
-        repeat: true
-        property int tries: 0
-        onTriggered: {
-            const log = (s) => console.log("[SELFTEST-ITEMLIMIT] " + s)
-            if (window.ilPhase === 0) {
-                // (by its name, or by its file's — two shows may share a name)
-                const want = String(SelfTestItemLimit)
-                const hit = ShowService.libraryShows.find((s) => String(s.name) === want)
-                    ?? ShowService.libraryShows.find((s) => String(s.path).replace(/\\/g, "/").endsWith("/" + want + ".vgr"))
-                if (!hit) {
-                    if (++selfTestItemLimit.tries < 30) return
-                    log("result show=missing"); selfTestItemLimit.stop(); SelfTest.quit(); return
-                }
-                window.ilPath = String(hit.path)
-                const peek = ShowService.peekShow(window.ilPath)
-                if (!peek || !peek.ok) return   // (read in the background: next beat)
-                window.ilOriginal = JSON.parse(JSON.stringify(peek.show))
-                const show = JSON.parse(JSON.stringify(peek.show))
-                const block = (show.slides[0].blocks || []).find((b) => String(b.text ?? "").indexOf("{variable_") >= 0)
-                if (!block) { log("result variable-item=missing"); selfTestItemLimit.stop(); SelfTest.quit(); return }
-                block.meta = Object.assign({}, block.meta || {}, { maxLines: 3 })
-                log("variable reads " + MetadataFields.resolveVariables(String(block.text)).split("\n").length + " lines")
-                ShowService.writeShowFile(show, window.ilPath)
-                window.ilPhase = 1
-                return
-            }
-            if (window.ilPhase === 1) {
-                showScreen.showShowOnCenterPage(window.ilPath, String(window.ilOriginal.name ?? SelfTestItemLimit), "Dynamic shows")
-                window.ilPhase = 2
-                return
-            }
-            const center = SelfTest.findItem("selfTestShowCenter")
-            if (window.ilPhase === 2) {
-                const stored = (center.slides || [])[0]
-                const kept = stored ? (stored.blocks || []).find((b) => b.meta && b.meta.maxLines > 0) : null
-                log("saved meta kept maxLines=" + (kept ? kept.meta.maxLines : "none") + " dynamic=" + center.isDynamic)
-                log("plays " + center.playSlides.length + " slides from " + center.slides.length + ": "
-                    + center.playSlides.map((s) => JSON.stringify((s.blocks || []).map((b) => String(b.text ?? "").split("\n").length + "L")))
-                                       .join(" | "))
-                SelfTest.grab("selfTestShowCenter", "itemlimit.png")
-                window.ilPhase = 3
-                return
-            }
-            ShowService.writeShowFile(window.ilOriginal, window.ilPath)   // the show as it was
-            log("restored")
-            window.ilPhase = 4
-            if (window.ilPhase === 4) { selfTestItemLimit.stop(); Qt.callLater(SelfTest.quit) }
-        }
-    }
 
     // ---- LIST SECTIONS PROBE (VGR_SELFTEST=1 VGR_LISTSECTION_TEST=1) -----------------------------------------
     // The Table's Favourite and Frequently used, full width with a day picker (photographed: build/list_<section>.png),
@@ -7387,171 +4838,17 @@ ApplicationWindow {
     // switched off and on again through the service — the record ends as it started).
     property int lsPhase: 0
     property var lsNote: ({})
-    Timer {
-        id: selfTestListSection
-        running: typeof SelfTestListSection !== "undefined" && SelfTestListSection
-        interval: 1200
-        repeat: true
-        property int tries: 0
-        onTriggered: {
-            const table = SelfTest.findItem("selfTestTablePane")
-            const bible = SelfTest.findItem("selfTestScripturePane")
-            const log = (s) => console.log("[SELFTEST-LISTSECTION] " + s)
-            switch (window.lsPhase) {
-            case 0:
-                if ((!table || !table.hasSidebarRows) && ++selfTestListSection.tries < 30)
-                    return
-                SelfTest.clickItem("selfTestTab_table")
-                table.section = "favourite"
-                break
-            case 1:
-            case 3: {
-                const name = table.activeSection
-                log(name + ": fullWidth=" + table.fullWidthSection + " rows=" + table.sectionRows.length
-                    + " days=" + JSON.stringify(table.listDayOptions.map((d) => d.name + ":" + d.count)))
-                SelfTest.grab("selfTestTablePane", "list_" + name + ".png")
-                if (table.listDayOptions.length > 0) {
-                    table.setListDay(String(table.listDayOptions[0].start))
-                    log(name + ": picked " + table.listDayOptions[0].name + " -> rows=" + table.sectionRows.length)
-                    table.setListDay("all")
-                }
-                if (window.lsPhase === 1)
-                    table.section = "frequent"
-                break
-            }
-            case 2:
-                break   // (a beat for the Frequently used list)
-            case 4:
-                SelfTest.clickItem("selfTestTab_scripture")
-                bible.section = "history"
-                break
-            case 5: {
-                const row = bible.sectionRows.find((r) => String(r.bookId) === "GEN" && Number(r.chapter) === 1)
-                if (!row) {
-                    log("history: no Genesis 1 row")
-                    window.lsPhase = 99
-                    return
-                }
-                window.lsNote = { row: Object.assign({}, row), before: bible.partsTextOf(row) }
-                ScriptureService.setPartReadIncluded("GEN", 1, 10, false)
-                break
-            }
-            case 6:
-                log("history: verses " + window.lsNote.before + " -> after switching 10 off: " + bible.partsTextOf(window.lsNote.row))
-                ScriptureService.setPartReadIncluded("GEN", 1, 10, true)
-                break
-            case 7:
-                log("history: -> after switching 10 on again: " + bible.partsTextOf(window.lsNote.row))
-                window.lsPhase = 99
-                return
-            default:
-                selfTestListSection.stop()
-                SelfTest.quit()
-                return
-            }
-            window.lsPhase++
-        }
-    }
 
     // ---- HISTORY ROW CLICK PROBE (VGR_SELFTEST=1 VGR_HISTCLICK_TEST=1) --------------------------------------
     // Shows The Table, opens its History, and clicks the REAL mouse on the first row's title: the row must open its
     // sermon (the section goes to Sermons) and its switch must not move.
     property int hcPhase: 0
     property var hcBefore: null
-    Timer {
-        id: selfTestHistClick
-        running: typeof SelfTestHistClick !== "undefined" && SelfTestHistClick
-        interval: 1500
-        repeat: true
-        property int tries: 0
-        onTriggered: {
-            const pane = SelfTest.findItem("selfTestTablePane")
-            if (window.hcPhase === 0) {
-                if ((!pane || !pane.canPush) && ++selfTestHistClick.tries < 30)
-                    return
-                SelfTest.clickItem("selfTestTab_table")   // the real path: the tab button
-                pane.section = "history"
-                window.hcPhase = 1
-                return
-            }
-            const row = SelfTest.findItem("historyRow_table_0")
-            if (window.hcPhase === 1) {
-                if (!row) {
-                    console.log("[SELFTEST-HISTCLICK] result row=missing section=" + pane.section)
-                    selfTestHistClick.stop()
-                    SelfTest.quit()
-                    return
-                }
-                // Open the row's paragraphs: the click goes on the first paragraph's LINE (its text, right of its switch).
-                pane.historyExpandedKey = String(row.row.key)
-                window.hcPhase = 2
-                return
-            }
-            if (window.hcPhase === 2) {
-                const first = (row.paragraphs || [])[0]
-                if (!first) {
-                    console.log("[SELFTEST-HISTCLICK] result paragraphs=none")
-                    selfTestHistClick.stop()
-                    SelfTest.quit()
-                    return
-                }
-                // (the row is destroyed when the page leaves History: keep what is needed after the click)
-                window.hcBefore = { number: Number(first.number), picked: first.picked === true, section: pane.section,
-                                    rowData: Object.assign({}, row.row) }
-                const p = row.mapToItem(null, 300, row.headHeight + row.partHeight / 2)
-                SelfTest.click(p.x, p.y)
-                window.hcPhase = 3
-                return
-            }
-            const b = window.hcBefore
-            const after = (pane.paragraphsOf(b.rowData) || []).find((x) => Number(x.number) === b.number)
-            console.log("[SELFTEST-HISTCLICK] result paragraph " + b.number + " switch " + b.picked + " -> "
-                        + (after ? after.picked === true : "?") + " section " + b.section + " -> " + pane.section
-                        + " selected=" + JSON.stringify(pane.selected))
-            selfTestHistClick.stop()
-            SelfTest.quit()
-        }
-    }
 
     // ---- MAKE SHOW PROBE (VGR_SELFTEST=1 VGR_MAKESHOW_TEST=scripture|table) --------------------------------
     // Opens that tab's History and presses Make show (on the reader's own History, as the button does), then logs
     // the Converted history shows — their names and their slides' titles.
     property int msPhase: 0
-    Timer {
-        id: selfTestMakeShow
-        running: typeof SelfTestMakeShow !== "undefined" && SelfTestMakeShow !== ""
-        interval: 1500
-        repeat: true
-        property int tries: 0
-        onTriggered: {
-            const pane = SelfTest.findItem(SelfTestMakeShow === "table" ? "selfTestTablePane" : "selfTestScripturePane")
-            if (window.msPhase === 0) {
-                if ((!pane || !pane.canPush) && ++selfTestMakeShow.tries < 30)
-                    return
-                pane.section = "history"
-                window.msPhase = 1
-                return
-            }
-            if (window.msPhase === 1) {
-                console.log("[SELFTEST-MAKESHOW] canBuildShow=" + pane.canBuildShow + " day=" + pane.readsShowDayLabel())
-                pane.buildShowFromReads()
-                window.msPhase = 2
-                return
-            }
-            if (window.msPhase < 4) {   // (the write and the rename are document jobs: two beats)
-                ++window.msPhase
-                return
-            }
-            for (const s of ShowService.libraryShowsIn("Converted history")) {
-                const peek = ShowService.peekShow(String(s.path))
-                const slides = peek && peek.ok && peek.show ? (peek.show.slides ?? []) : []
-                console.log("[SELFTEST-MAKESHOW] show \"" + s.name + "\" slides=" + slides.length + " — "
-                            + slides.map((x) => String(x.ref ?? x.title ?? "")).join(" | "))
-            }
-            selfTestMakeShow.stop()
-            SelfTest.quit()
-        }
-    }
 
     // ---- SHOW TEXT FIT PROBE (VGR_SELFTEST=1 VGR_SHOWFIT_TEST=1 [VGR_SHOWFIT_NAME="3 THEY COME"]) ---------
     // Opens the show on the Show page as a click in the Shows list does, logs each slide's composed text boxes
@@ -7559,173 +4856,6 @@ ApplicationWindow {
     property int sfPhase: 0
     property real sfHoldUntil: 0
     property var sfSplitWas: []
-    Timer {
-        id: selfTestShowFit
-        running: typeof SelfTestShowFit !== "undefined" && SelfTestShowFit !== ""
-        interval: 1500
-        repeat: true
-        property int tries: 0
-        onTriggered: {
-            const name = String(SelfTestShowFit)
-            if (window.sfPhase === 0) {
-                const hit = ShowService.libraryShows.find((s) => String(s.name) === name)
-                if (!hit) {
-                    if (++selfTestShowFit.tries < 30)
-                        return
-                    console.log("[SELFTEST-SHOWFIT] result show=missing name=" + name)
-                    selfTestShowFit.stop()
-                    SelfTest.quit()
-                    return
-                }
-                showScreen.showShowOnCenterPage(String(hit.path), String(hit.name), String(hit.category ?? ""))
-                console.log("[SELFTEST-SHOWFIT] opened " + hit.path + " category=" + hit.category)
-                window.sfPhase = 1
-                return
-            }
-            const center = SelfTest.findItem("selfTestShowCenter")
-            if (window.sfPhase === 1) {
-                if (!center || !center.show) {
-                    if (++selfTestShowFit.tries < 40)
-                        return
-                }
-                const slides = center ? (center.slides ?? []) : []
-                console.log("[SELFTEST-SHOWFIT] slides=" + slides.length + " template=" + (center ? center.showTemplateId : "-")
-                            + " dynamic=" + (center ? center.isDynamic : "-"))
-                for (let i = 0; i < Math.min(3, slides.length); ++i) {
-                    const composed = LiveOutputService.previewWithActiveStyle(center.renderSlide(slides[i]))
-                    for (const b of (composed.blocks ?? []))
-                        if (String(b.kind) === "text")
-                            console.log("[SELFTEST-SHOWFIT] slide " + i + " box " + Number(b.width).toFixed(0) + "x" + Number(b.height).toFixed(0)
-                                        + " at " + Number(b.x).toFixed(0) + "," + Number(b.y).toFixed(0)
-                                        + " fontSize=" + (b.meta ? b.meta.fontSize : "-") + " autoSize=" + (b.meta ? b.meta.autoSize : "-")
-                                        + " family=" + (b.meta ? b.meta.fontFamily : "-") + " lineGap=" + (b.meta ? b.meta.lineGap : "-")
-                                        + " lineHeight=" + (b.meta ? b.meta.lineHeight : "-") + " padding=" + (b.style ? b.style.padding : "-")
-                                        + " lines=" + String(b.text ?? "").split("\n").length
-                                        + " text=" + JSON.stringify(String(b.text ?? "").slice(0, 60)))
-                }
-                window.sfPhase = 2
-                return
-            }
-            if (window.sfPhase === 2) {
-                SelfTest.grab("selfTestShowCenter", "showfit.png")
-                // ON AIR: the slide as GO LIVE sends it (renderSlide(..., true)), composed per output with that
-                // output's own style — what each monitor tile and output screen draws.
-                const slide = (center.slides ?? [])[1]
-                const rows = []
-                for (let r = 0; r < OutputListModel.rowCount(); ++r) {
-                    const o = OutputListModel.getOutput(r)
-                    if (!o || !slide)
-                        continue
-                    const composed = LiveOutputService.previewWithStyle(center.renderSlide(slide, true), String(o.styleId ?? ""))
-                    rows.push({ name: String(o.name), composed: composed })
-                    for (const b of (composed.blocks ?? []))
-                        if (String(b.kind) === "text")
-                            console.log("[SELFTEST-SHOWFIT] output '" + o.name + "' style=" + o.styleId
-                                        + " box " + Number(b.width).toFixed(0) + "x" + Number(b.height).toFixed(0)
-                                        + " fontSize=" + (b.meta ? b.meta.fontSize : "-") + " autoSize=" + (b.meta ? b.meta.autoSize : "-")
-                                        + " bind=" + b.bind + " lines=" + String(b.text ?? "").split("\n").length
-                                        + " text=" + JSON.stringify(String(b.text ?? "").slice(0, 40)))
-                }
-                showFitOutputs.model = rows
-                window.sfPhase = 3
-                return
-            }
-            if (window.sfPhase === 3) {
-                for (let i = 0; i < showFitOutputs.count; ++i)
-                    SelfTest.grab("showFitOutput" + i, "showfit_out" + i + ".png")
-                showFitOutputs.model = []
-                // ON AIR FOR REAL, in Slide mode, then in Scroll mode: the monitor tiles are photographed each time.
-                LiveOutputService.scrollMode = false
-                LiveOutputService.goLiveWithSlides(String(center.item.name), [center.renderSlide((center.slides ?? [])[1], true)])
-                window.sfPhase = 4
-                return
-            }
-            if (window.sfPhase === 4 || window.sfPhase === 6) {
-                const mode = window.sfPhase === 4 ? "slide" : "scroll"
-                for (let i = 0; i < OutputListModel.rowCount(); ++i)
-                    if (SelfTest.itemVisible("selfTestMonitorTile" + i))
-                        SelfTest.grab("selfTestMonitorTile" + i, "showfit_live_" + mode + "_" + i + ".png")
-                console.log("[SELFTEST-SHOWFIT] live " + mode + " scrollMode=" + LiveOutputService.scrollMode
-                            + " live=" + LiveOutputService.live)
-                // HELD ON AIR for the NDI grab (tools/selftest/run_show_frames.sh waits for this marker, then grabs
-                // the real NDI frame to compare with the tiles just photographed).
-                EngineBridge.log("info", "SelfTestShowFit", "SHOWFITGRAB phase=" + mode)
-                window.sfHoldUntil = Date.now() + 10000
-                window.sfPhase = window.sfPhase === 4 ? 41 : 61
-                return
-            }
-            if (window.sfPhase === 41 || window.sfPhase === 61) {
-                if (Date.now() < window.sfHoldUntil)
-                    return
-                if (window.sfPhase === 41) {
-                    // SCROLL THE WAY THE SHOW PAGE DOES IT: a click on the slide (takeSlideLive stages the whole show
-                    // as one passage with the Shows tab's max-words budget), then GO LIVE.
-                    LiveOutputService.scrollMode = true
-                    center.takeSlideLive(1, (center.slides ?? [])[1], null)
-                    window.sfPhase = 51
-                    return
-                }
-                window.sfPhase = 7
-            }
-            if (window.sfPhase === 51) {
-                LiveOutputService.goLive()
-                window.sfPhase = 5
-                return
-            }
-            if (window.sfPhase === 5) {
-                window.sfPhase = 6   // (one beat for Scroll mode's column to settle)
-                return
-            }
-            if (window.sfPhase === 7) {
-                // SPLIT LONG VERSES at 20 words: the Show page presents the long slides in numbered parts.
-                LiveOutputService.scrollMode = false
-                LiveOutputService.stop()
-                window.sfSplitWas = [SettingsService.value("shows.splitLongVerses"), SettingsService.value("shows.wordsPerSlide")]
-                SettingsService.setValue("shows.splitLongVerses", true)
-                SettingsService.setValue("shows.wordsPerSlide", 20)
-                window.sfPhase = 8
-                return
-            }
-            if (window.sfPhase === 8) {
-                console.log("[SELFTEST-SHOWFIT] split at 20 words: " + center.playSlides.length + " slides from "
-                            + center.slides.length + " — " + center.playSlides.map((s) => s.title).join(" | "))
-                SelfTest.grab("selfTestShowCenter", "showfit_split.png")
-                window.sfPhase = 9
-                return
-            }
-            SettingsService.setValue("shows.splitLongVerses", window.sfSplitWas[0] === true)
-            SettingsService.setValue("shows.wordsPerSlide", Number(window.sfSplitWas[1]) > 0 ? Number(window.sfSplitWas[1]) : 40)
-            selfTestShowFit.stop()
-            SelfTest.quit()
-        }
-    }
-    // (the probe's per-output pictures: one DesignPreview per output, as its monitor tile draws it)
-    Column {
-        z: 100002
-        x: 20; y: 20
-        visible: typeof SelfTestShowFit !== "undefined" && SelfTestShowFit !== ""
-        spacing: 6
-        Repeater {
-            id: showFitOutputs
-            model: []
-            delegate: Rectangle {
-                required property var modelData
-                required property int index
-                objectName: "showFitOutput" + index
-                width: 480
-                height: StageGrid.heightForWidth(width)
-                color: "#000"
-                clip: true
-                DesignPreview {
-                    width: parent.width
-                    showBindPlaceholders: false
-                    showCheckerboard: false
-                    blocks: modelData.composed.blocks ?? []
-                    background: modelData.composed.background ?? "transparent"
-                }
-            }
-        }
-    }
 
     // ---- ROUTING BOX-SELECT PROBE (VGR_SELFTEST=1 VGR_ROUTEMARQUEE_TEST=1) ----------------------------
     // Opens Settings · Routing and drags the REAL mouse from the board's bottom-right corner to its top-left
@@ -7735,161 +4865,6 @@ ApplicationWindow {
     property int rmToggleRow: -1
     property var rmFrom: null
     property var rmTo: null
-    Timer {
-        id: selfTestRouteMarquee
-        running: typeof SelfTestRouteMarquee !== "undefined" && SelfTestRouteMarquee
-        interval: 700
-        repeat: true
-        property int tries: 0
-        onTriggered: {
-            if (window.rmPhase === 0) {
-                window.openSettings("routing")
-                window.rmPhase = 1
-                return
-            }
-            const screen = SelfTest.findItem("routingScreen")
-            const flick = SelfTest.findItem("routingFlick")
-            if (window.rmPhase === 1) {
-                if ((!screen || !flick || flick.width < 50) && ++selfTestRouteMarquee.tries < 30)
-                    return
-                if (!flick) {
-                    console.log("[SELFTEST-ROUTEMARQUEE] result board=missing")
-                    selfTestRouteMarquee.stop()
-                    SelfTest.quit()
-                    return
-                }
-                SelfTest.activate()
-                // From the empty canvas under the buses column, up and across the style cards.
-                window.rmFrom = flick.mapToItem(null, 40, flick.height - 24)
-                window.rmTo = flick.mapToItem(null, flick.width * 0.62, 90)
-                console.log("[SELFTEST-ROUTEMARQUEE] board " + flick.width.toFixed(0) + "x" + flick.height.toFixed(0)
-                            + " content " + flick.contentWidth.toFixed(0) + "x" + flick.contentHeight.toFixed(0)
-                            + " from " + window.rmFrom.x.toFixed(0) + "," + window.rmFrom.y.toFixed(0)
-                            + " cursorThere=" + SelfTest.cursorAt(window.rmFrom.x, window.rmFrom.y)
-                            + " picked=" + screen.pickedCount)
-                // What is under the press point, from the window down (topmost child at each level).
-                let node = screen
-                const chain = []
-                // (like Qt's delivery: the topmost VISIBLE AND ENABLED child that contains the point; later
-                // siblings win ties)
-                const topAt = (item) => {
-                    let best = null
-                    for (const c of item.children) {
-                        if (!c.visible || !c.enabled)
-                            continue
-                        const q = c.mapFromItem(null, window.rmFrom.x, window.rmFrom.y)
-                        if (q.x < 0 || q.y < 0 || q.x >= c.width || q.y >= c.height)
-                            continue
-                        if (!best || c.z >= best.z)
-                            best = c
-                    }
-                    return best
-                }
-                for (let depth = 0; node && depth < 40; ++depth) {
-                    chain.push(String(node).replace(/\(0x[0-9a-f]+\)/, "") + (node.objectName ? "#" + node.objectName : "")
-                               + (node.z ? " z" + node.z : ""))
-                    node = topAt(node)
-                }
-                console.log("[SELFTEST-ROUTEMARQUEE] under press: " + chain.join(" > "))
-                SelfTest.move(window.rmFrom.x, window.rmFrom.y)
-                SelfTest.press(window.rmFrom.x, window.rmFrom.y)
-                window.rmPhase = 2
-                return
-            }
-            if (window.rmPhase === 2) {
-                // In steps, like a hand: a single jump is not a drag to every handler.
-                for (let i = 1; i <= 10; ++i)
-                    SelfTest.move(window.rmFrom.x + (window.rmTo.x - window.rmFrom.x) * i / 10,
-                                  window.rmFrom.y + (window.rmTo.y - window.rmFrom.y) * i / 10)
-                window.rmPhase = 3
-                return
-            }
-            if (window.rmPhase === 3) {
-                SelfTest.grab("routingScreen", "route_marquee.png")
-                console.log("[SELFTEST-ROUTEMARQUEE] mid-drag picked=" + screen.pickedCount
-                            + " contentY=" + flick.contentY.toFixed(0) + " contentX=" + flick.contentX.toFixed(0)
-                            + " moving=" + flick.moving)
-                window.rmPhase = 4   // (the picture renders asynchronously: release on the next beat)
-                return
-            }
-            if (window.rmPhase === 4) {
-                SelfTest.release(window.rmTo.x, window.rmTo.y)
-                window.rmPhase = 5
-                return
-            }
-            if (window.rmPhase === 5) {
-                console.log("[SELFTEST-ROUTEMARQUEE] result picked=" + screen.pickedCount
-                            + " contentY=" + flick.contentY.toFixed(0) + " contentX=" + flick.contentX.toFixed(0))
-                // THE ON/OFF ICON ANSWERS A PLAIN CLICK: an output that is off is clicked on, then off again.
-                window.rmToggleRow = -1
-                for (let r = 0; r < OutputListModel.rowCount(); ++r) {
-                    const o = OutputListModel.getOutput(r)
-                    if (o && o.isEnabled !== true && SelfTest.findItem("routingEnableToggle_out:" + r)) {
-                        window.rmToggleRow = r
-                        break
-                    }
-                }
-                if (window.rmToggleRow < 0) {
-                    console.log("[SELFTEST-ROUTEMARQUEE] toggle skipped=no output is off")
-                    selfTestRouteMarquee.stop()
-                    SelfTest.quit()
-                    return
-                }
-                SelfTest.clickItem("routingEnableToggle_out:" + window.rmToggleRow)
-                window.rmPhase = 6
-                return
-            }
-            if (window.rmPhase === 6) {
-                const on = OutputListModel.getOutput(window.rmToggleRow).isEnabled === true
-                console.log("[SELFTEST-ROUTEMARQUEE] toggle row=" + window.rmToggleRow + " clickedOn=" + on)
-                if (on)
-                    SelfTest.clickItem("routingEnableToggle_out:" + window.rmToggleRow)   // put it back
-                window.rmPhase = 7
-                return
-            }
-            console.log("[SELFTEST-ROUTEMARQUEE] toggle row=" + window.rmToggleRow
-                        + " restoredOff=" + (OutputListModel.getOutput(window.rmToggleRow).isEnabled !== true))
-            selfTestRouteMarquee.stop()
-            SelfTest.quit()
-        }
-    }
-    Timer {
-        id: selfTestOutsStart
-        running: typeof SelfTestOutputsLayout !== "undefined" && SelfTestOutputsLayout
-        interval: 9000            // boot, then the style roster adopts
-        onTriggered: {
-            window.openSettings("routing")
-            selfTestOutsTick.start()
-        }
-    }
-    Timer {
-        id: selfTestOutsTick
-        interval: 700
-        repeat: true
-        onTriggered: {
-            if (window.outsPhase === 0) {
-                const probe = SelfTest.findItem("routingScreen")
-                if (!probe || OutputListModel.rowCount() < 1) {
-                    if (window.outsTries++ > 20) {
-                        console.log("[SELFTEST-OUTS] result missing=yes rows=0")
-                        selfTestOutsTick.stop()
-                        SelfTest.quit()
-                    }
-                    return
-                }
-                window.outsPhase = 1
-                return
-            }
-            const found = window.outsSample()
-            for (const line of found.lines)
-                console.log(line)
-            console.log("[SELFTEST-OUTS] result missing=no rows=" + found.rows
-                        + " styled=" + found.styled + " described=" + found.described
-                        + " reported=" + found.reported)
-            selfTestOutsTick.stop()
-            SelfTest.quit()
-        }
-    }
 
     // ---- Every row's LIVE runtime line (VGR_OUTSLIVE_TEST=1) -----------------
     function outsLiveSample(tag) {
@@ -7925,52 +4900,8 @@ ApplicationWindow {
         }
         console.log("[SELFTEST-OUTSLIVE] " + tag + " tiles=" + JSON.stringify(wallTiles.join(" | ")))
     }
-    Timer {
-        id: selfTestOutsLiveStart
-        running: typeof SelfTestOutputsLive !== "undefined" && SelfTestOutputsLive
-        interval: 9000           // boot + first frame, like the other scenarios
-        onTriggered: {
-            const slide = {
-                valid: true,
-                title: "Outputs Live Probe",
-                text: "outputs live probe",
-                background: "",
-                blocks: [ { kind: "text", text: "outputs live probe", x: 60, y: 60,
-                            width: 630, height: 300, meta: { fontSize: 48 } } ]
-            }
-            LiveOutputService.goLiveWithSlides("Outputs Live Probe", [ slide ])
-            window.openSettings("routing")
-            selfTestOutsLiveRead.restart()
-        }
-    }
-    Timer {
-        id: selfTestOutsLiveRead
-        interval: 4000           // the 1 Hz probe has published a state by now
-        onTriggered: {
-            window.outsLiveSample("live")
-            settingsScrim.visible = false
-            const dot = SelfTest.itemCenter("selfTestTileRuntime")
-            window.outsHoverAt = dot
-            SelfTest.move(dot.x, dot.y)
-            selfTestOutsLiveHover.restart()
-        }
-    }
     property var outsHoverAt: null
     property string outsHoverTip: ""
-    Timer {
-        id: selfTestOutsLiveHover
-        interval: 900            // the tip's own 350 ms show delay + placement
-        onTriggered: {
-            window.outsHoverTip = String(TipService.text)
-            console.log("[SELFTEST-OUTSLIVE] hover tip=" + JSON.stringify(window.outsHoverTip))
-            // Off the dot again (a tip must not outlive the hover), then the
-            // blackout press, which is what the next phase reads.
-            if (window.outsHoverAt)
-                SelfTest.move(window.outsHoverAt.x, window.outsHoverAt.y + 140)
-            SelfTest.clickItem("selfTestWallBlackout")
-            selfTestOutsLiveBlackedOpen.restart()
-        }
-    }
     Timer {
         id: selfTestOutsLiveBlackedOpen
         interval: 3000           // the carrier and the 1 Hz probe both land
@@ -8229,16 +5160,6 @@ ApplicationWindow {
         }
     }
     Timer {
-        id: selfTestTileFactsStart
-        running: typeof SelfTestTileFacts !== "undefined" && SelfTestTileFacts
-        interval: 9000
-        onTriggered: {
-            window.tfReport("idle")
-            window.tfGrab("idle")
-            selfTestTileFactsMedia.restart()
-        }
-    }
-    Timer {
         id: selfTestTileFactsMedia
         interval: 3000
         onTriggered: {
@@ -8286,27 +5207,6 @@ ApplicationWindow {
 
     // ---- Blank GO LIVE carrier + a live input (VGR_BLANKLIVE_TEST=1) --------
     property string blLabel: ""
-    Timer {
-        id: selfTestBlankLiveStart
-        running: typeof SelfTestBlankLive !== "undefined" && SelfTestBlankLive
-        interval: 9000           // boot + first frame, like the other scenarios
-        onTriggered: {
-            for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
-                const row = VideoSourceListModel.getSource(i)
-                const label = String(row && row.sublabel ? row.sublabel : "").trim()
-                if (String(row.kind || "") !== "screen" || label === "")
-                    continue
-                if (label === Qt.application.name)
-                    continue
-                window.blLabel = label
-                break
-            }
-            LiveOutputService.takeInput(window.blLabel, "screen", "")
-            console.log("[SELFTEST-BLANKLIVE] take label=" + JSON.stringify(window.blLabel)
-                        + " taken=" + JSON.stringify(String(LiveOutputService.inputLabel)))
-            selfTestBlankLiveGo.restart()
-        }
-    }
     Timer {
         id: selfTestBlankLiveGo
         interval: 5000
@@ -8407,27 +5307,6 @@ ApplicationWindow {
         }
     }
     Timer {
-        id: selfTestNdiLateStart
-        running: typeof SelfTestNdiLate !== "undefined" && SelfTestNdiLate
-        interval: 9000           // boot + first frame, like the other scenarios
-        onTriggered: {
-            // A BASELINE NDI ROW the session already feeds: without one there is
-            // no "the one that works" to compare the new row against.
-            let hasBase = false
-            for (let i = 0; i < OutputListModel.rowCount(); ++i)
-                if (String(OutputListModel.getOutput(i).kind) === "NDI")
-                    hasBase = true
-            if (!hasBase) {
-                OutputListModel.addScreen(window.ndiLateBaseName, "NDI", "1920 × 1080", "30 Hz", "none")
-                OutputListModel.setEnabled(window.ndiLateRowOf(window.ndiLateBaseName), true)
-                window.ndiLateAddedBase = true
-            }
-            window.ndiLateReport("start")
-            LiveOutputService.goLive()
-            selfTestNdiLateBefore.restart()
-        }
-    }
-    Timer {
         id: selfTestNdiLateBefore
         interval: 7000           // long enough for the baseline sender to open
         onTriggered: {
@@ -8484,69 +5363,6 @@ ApplicationWindow {
     property bool boEnded: false
     property string boLabel: ""
     Timer {
-        id: selfTestBlackoutStart
-        running: typeof SelfTestBlackout !== "undefined" && SelfTestBlackout
-        interval: 9000           // boot + first frame, like the other scenarios
-        onTriggered: {
-            for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
-                const row = VideoSourceListModel.getSource(i)
-                const label = String(row && row.sublabel ? row.sublabel : "").trim()
-                if (String(row.kind || "") !== "camera" || label === "")
-                    continue
-                window.boLabel = label
-                break
-            }
-            if (window.boLabel !== "")
-                LiveOutputService.takeInput(window.boLabel, "camera", "")
-            console.log("[SELFTEST-BLACKOUT] take label=" + JSON.stringify(window.boLabel)
-                        + " taken=" + JSON.stringify(String(LiveOutputService.inputLabel)))
-            const slide = {
-                valid: true,
-                title: "Blackout Probe",
-                text: "blackout probe",
-                background: "",
-                blocks: [ { kind: "text", text: "blackout probe", x: 60, y: 60,
-                            width: 630, height: 300, meta: { fontSize: 48 } } ]
-            }
-            LiveOutputService.goLiveWithSlides("Blackout Probe", [ slide ])
-            console.log("[SELFTEST-BLACKOUT] live live=" + LiveOutputService.live)
-            selfTestBlackoutPress.restart()
-        }
-    }
-    Timer {
-        id: selfTestBlackoutPress
-        interval: 6000
-        onTriggered: {
-            window.boVisible = SelfTest.itemVisible("selfTestWallBlackout")
-            SelfTest.clickItem("selfTestWallBlackout")
-            selfTestBlackoutPressed.restart()
-        }
-    }
-    Timer {
-        id: selfTestBlackoutPressed
-        interval: 2500
-        onTriggered: {
-            window.boPressed = LiveOutputService.blackedOut
-            console.log("[SELFTEST-BLACKOUT] pressed visible=" + window.boVisible
-                        + " blackedOut=" + window.boPressed
-                        + " live=" + LiveOutputService.live)
-            // The wall AS RENDERED with the blackout up — the control's lit row
-            // and caption next to the tiles it just emptied (CWD is build/).
-            SelfTest.grab("selfTestMonitorWall", "shot_blackout_wall.png")
-            selfTestBlackoutEnd.restart()
-        }
-    }
-    Timer {
-        id: selfTestBlackoutEnd
-        interval: 4000
-        onTriggered: {
-            // The same control, once lit: this press is the way OUT of a blackout
-            // and must put the content back without restarting the session.
-            SelfTest.clickItem("selfTestWallBlackout")
-            selfTestBlackoutEnded.restart()
-        }
-    }
-    Timer {
         id: selfTestBlackoutEnded
         interval: 2500
         onTriggered: {
@@ -8601,40 +5417,6 @@ ApplicationWindow {
     property int vpSamples: 0
     property double vpT0: 0
     property var vpFrames: ({})
-    Timer {
-        id: selfTestVideoPerfStart
-        running: typeof SelfTestVideoPerf !== "undefined" && SelfTestVideoPerf
-        interval: 9000           // boot + the roster, like the other scenarios
-        onTriggered: {
-            window.vpLabel = ""
-            for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
-                const row = VideoSourceListModel.getSource(i)
-                const label = String(row && row.sublabel ? row.sublabel : "").trim()
-                if (String(row.kind || "") !== "camera" || label === "")
-                    continue
-                window.vpLabel = label
-                break
-            }
-            if (window.vpLabel !== "")
-                LiveOutputService.takeInput(window.vpLabel, "camera", "")
-            const slide = {
-                valid: true,
-                title: "Video Perf Probe",
-                text: "video perf probe",
-                background: "",
-                blocks: [ { kind: "text", text: "video perf probe", x: 60, y: 60,
-                            width: 630, height: 300, meta: { fontSize: 48 } } ]
-            }
-            LiveOutputService.goLiveWithSlides("Video Perf Probe", [ slide ])
-            console.log("[SELFTEST-VIDEOPERF] take label=" + JSON.stringify(window.vpLabel)
-                        + " taken=" + JSON.stringify(String(LiveOutputService.inputLabel))
-                        + " live=" + LiveOutputService.live
-                        + " outputs=" + OutputListModel.rowCount())
-            window.vpSamples = 0
-            window.vpFrames = ({})
-            selfTestVideoPerfWarm.restart()
-        }
-    }
     Timer {
         id: selfTestVideoPerfWarm
         interval: 4000           // the tap opens off-thread; give it frames first
@@ -8702,21 +5484,6 @@ ApplicationWindow {
     property real vfGuiMax: 0
     property real vfGuiSum: 0
     property int vfGuiN: 0
-    Timer {
-        interval: 16
-        repeat: true
-        running: typeof SelfTestVideoFps !== "undefined" && SelfTestVideoFps
-        onTriggered: {
-            const t = Date.now()
-            if (window.vfLastGui > 0) {
-                const gap = t - window.vfLastGui
-                window.vfGuiSum += gap
-                window.vfGuiN += 1
-                if (gap > window.vfGuiMax) window.vfGuiMax = gap
-            }
-            window.vfLastGui = t
-        }
-    }
     Timer {   // the baseline before anything is on air
         interval: 2000
         repeat: true
@@ -8746,37 +5513,6 @@ ApplicationWindow {
             console.log(line)
         }
         window.vfPrev = now
-    }
-    Timer {
-        id: selfTestVideoFpsStart
-        running: typeof SelfTestVideoFps !== "undefined" && SelfTestVideoFps
-        interval: 9000
-        onTriggered: {
-            // VGR_VIDEOFPS_GPU=1: measure the GPU renderer; the user's own choice is put back at the end.
-            if (typeof SelfTestVideoGpu !== "undefined" && SelfTestVideoGpu) {
-                window.vfGpuBefore = SettingsService.value("preferences.hardwareAcceleration")
-                SettingsService.setValue("preferences.hardwareAcceleration", true)
-                console.log("[SELFTEST-VIDEOFPS] GPU renderer requested (was " + window.vfGpuBefore + ")")
-            }
-            let label = ""
-            for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
-                const row = VideoSourceListModel.getSource(i)
-                const l = String(row && row.sublabel ? row.sublabel : "").trim()
-                if (String(row.kind || "") === "camera" && l !== "") { label = l; break }
-            }
-            if (label !== "")
-                LiveOutputService.takeInput(label, "camera", "")
-            LiveOutputService.goLiveWithSlides("Video Rate Probe", [ {
-                valid: true, title: "Video Rate Probe", text: "video rate probe", background: "",
-                blocks: [ { kind: "text", text: "video rate probe", x: 60, y: 300, width: 630,
-                            height: 70, meta: { fontSize: 28 } } ] } ])
-            console.log("[SELFTEST-VIDEOFPS] camera=" + JSON.stringify(label) + " file="
-                        + JSON.stringify(String(SelfTestVideoFpsFile)))
-            window.vfPhase = "camera"
-            window.vfSamples = 0
-            window.vfPrev = ({})
-            selfTestVideoFpsWarm.restart()
-        }
     }
     Timer {
         id: selfTestVideoFpsWarm
@@ -8849,104 +5585,6 @@ ApplicationWindow {
     property string cpMic: ""
     property int cpTicks: 0
     property int cpRev0: 0
-    Timer {
-        id: selfTestCardPreviewStart
-        running: typeof SelfTestCardPreview !== "undefined" && SelfTestCardPreview
-        interval: 9000
-        onTriggered: {
-            for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
-                const row = VideoSourceListModel.getSource(i)
-                if (String(row.kind || "") === "camera" && String(row.sublabel || "").trim() !== "") {
-                    window.cpCam = String(row.sublabel).trim(); break
-                }
-            }
-            for (let i = 0; i < AudioInputListModel.rowCount(); ++i) {
-                const row = AudioInputListModel.getInput(i)
-                if (String(row.sublabel || "").trim() !== "") { window.cpMic = String(row.sublabel).trim(); break }
-            }
-            console.log("[SELFTEST-CARD] camera=" + JSON.stringify(window.cpCam) + " mic=" + JSON.stringify(window.cpMic))
-            window.cpRev0 = Number(LiveOutputService.inputRev)
-            // The real pane: open the Media tab, show the Buses, hold each bus card like a click would.
-            SelfTest.clickItem("selfTestTab_media")
-            selfTestCardPreviewHold.start()
-        }
-    }
-    Timer {
-        id: selfTestCardPreviewHold
-        interval: 2000
-        onTriggered: {
-            const pane = SelfTest.findItem("selfTestMediaPane")
-            console.log("[SELFTEST-CARD] pane=" + (pane ? "found" : "MISSING"))
-            if (!pane) { SelfTest.quit(); return }
-            pane.selection = "inputs"
-            const rows = pane.inputRows
-            console.log("[SELFTEST-CARD] bus rows=" + JSON.stringify(rows))
-            for (let i = 0; i < rows.length; ++i) {
-                const b = BusListModel.getBus(Number(rows[i]))
-                const vr = b.routedVideoSources || []
-                let why = ""
-                for (const r of vr) {
-                    const c = VideoSourceListModel.getSource(r)
-                    why += " [src " + r + " kind=" + c.kind + " label=" + JSON.stringify(c.sublabel)
-                           + " healthy=" + LiveOutputService.inputHealthy(String(c.sublabel || "").trim(), String(c.kind || ""))
-                           + " available=" + LiveOutputService.inputAvailable(String(c.sublabel || "").trim(), String(c.kind || "")) + "]"
-                }
-                console.log("[SELFTEST-CARD] bus " + rows[i] + " type=" + b.type + " muted=" + b.muted + " level=" + b.level
-                            + " videoRoutes=" + vr.length + " audioRoutes=" + (b.routedAudioInputs || []).length + why)
-                pane.toggleBusMonitorPreview(Number(rows[i]))
-            }
-            // The monitor tiles BEFORE going live: a media file taken to the output preview.
-            // What a double-click on the Camera bus does: take its media source to the output preview.
-            pane.toggleVideoSourcePreview(2)
-            console.log("[SELFTEST-CARD] held: videoBusId=" + pane.busMonitorVideoBusId + " audioBusId=" + pane.busMonitorAudioBusId
-                        + " previews=" + JSON.stringify(LiveOutputService.cardPreviews)
-                        + " metered=" + JSON.stringify(pane.meteredLabels))
-            selfTestCardPreviewSample.start()
-        }
-    }
-    Timer {
-        id: selfTestCardPreviewSample
-        interval: 1000
-        repeat: true
-        onTriggered: {
-            const list = EngineBridge.inputMeterList()
-            let peaks = "none"
-            for (let i = 0; i < list.length; ++i)
-                if (String(list[i].label || "") === window.cpMic)
-                    peaks = JSON.stringify(list[i].peaks) + " ch=" + list[i].channelCount
-            console.log("[SELFTEST-CARD] t=" + window.cpTicks + " mediaRev=" + Number(LiveOutputService.mediaRev)
-                        + " decoded=" + Number(LiveOutputService.mediaFramesDecoded())
-                        + " busMeterPeaks=" + (function () {
-                            const l = EngineBridge.inputMeterList(); const p = []
-                            for (let i = 0; i < l.length; ++i) p.push(String(l[i].label).slice(-14) + ":" + JSON.stringify(l[i].peaks))
-                            return p.join(" ") })()
-                        + " gui=" + (window.vfGuiN > 0 ? (window.vfGuiSum / window.vfGuiN).toFixed(1) : "-") + "/" + window.vfGuiMax.toFixed(0)
-                        + " producing=" + LiveOutputService.inputProducing(window.cpCam)
-                        + " inputRev+=" + (Number(LiveOutputService.inputRev) - window.cpRev0)
-                        + " meters=" + list.length + " micPeaks=" + peaks)
-            if (window.cpTicks === 3) {
-                const pane = SelfTest.findItem("selfTestMediaPane")
-                const rows = pane ? pane.inputRows : []
-                for (let i = 0; i < rows.length; ++i)
-                    SelfTest.grab("selfTestBusCard_" + rows[i], "cp_card_" + rows[i] + ".png")
-                window.selfTestTileFacts("pre")
-                selfTestCardPreviewWindowsEarly.start()   // the real output windows, same moment
-                console.log("[SELFTEST-CARD] tile state: mediaOnAir=" + LiveOutputService.mediaOnAir + " path=" + LiveOutputService.mediaPath
-                            + " live=" + LiveOutputService.live + " inputLabel=" + JSON.stringify(LiveOutputService.inputLabel)
-                            + " mediaIsAudio=" + LiveOutputService.mediaIsAudio + " name=" + LiveOutputService.mediaName)
-            }
-            if (++window.cpTicks >= 8) {
-                selfTestCardPreviewSample.stop()
-                // ---- GO LIVE PHASE --------------------------------------------------------------
-                // THE SAME TAKE, NOW LIVE. A tile draws a media file with LiveMediaSurface on both
-                // sides of GO LIVE, so the grabs taken here must show the same kind of picture as the
-                // pre-live ones — a swap to the engine's frame would show up as a changed grab.
-                console.log("[SELFTEST-CARD] pressing GO LIVE (live before=" + LiveOutputService.live + ")")
-                LiveOutputService.goLive()
-                selfTestCardPreviewLive.start()
-            }
-        }
-    }
     // The GO LIVE phase of the card-preview scenario: grab the SAME tiles once the session is live.
     Timer {
         id: selfTestCardPreviewLive
@@ -9123,30 +5761,6 @@ ApplicationWindow {
     property string irLabel: ""
     property real irFirst: 0
     Timer {
-        id: selfTestInputRateStart
-        running: typeof SelfTestInputRate !== "undefined" && SelfTestInputRate
-        interval: 9000           // boot + the roster, like the other scenarios
-        onTriggered: {
-            for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
-                const row = VideoSourceListModel.getSource(i)
-                const label = String(row && row.sublabel ? row.sublabel : "").trim()
-                if (String(row.kind || "") !== "camera" || label === "")
-                    continue
-                window.irLabel = label
-                break
-            }
-            if (window.irLabel === "") {
-                console.log("[SELFTEST-INPUTRATE] nomedia no camera in the roster")
-                SelfTest.quit()
-                return
-            }
-            LiveOutputService.takeInput(window.irLabel, "camera", "")
-            console.log("[SELFTEST-INPUTRATE] take label=" + JSON.stringify(window.irLabel)
-                        + " taken=" + JSON.stringify(String(LiveOutputService.inputLabel)))
-            selfTestInputRateWarm.restart()
-        }
-    }
-    Timer {
         id: selfTestInputRateWarm
         interval: 4000           // the tap opens off-thread; give it frames first
         onTriggered: {
@@ -9165,138 +5779,6 @@ ApplicationWindow {
             LiveOutputService.clearInput()
             console.log("[SELFTEST-INPUTRATE] done")
             SelfTest.quit()
-        }
-    }
-    Timer {
-        id: selfTestStyleBgStart
-        running: typeof SelfTestStyleBg !== "undefined" && SelfTestStyleBg
-        interval: 12000          // boot + first QML frame, like the other scenarios
-        onTriggered: {
-            if (StyleListModel.rowCount() === 0)
-                StyleListModel.addStyle()
-            window.bsStyleRow = 0
-            window.bsStyleId = String(StyleListModel.data(
-                StyleListModel.index(0, 0), StyleListModel.IdRole))
-            window.bsOriginalImage = String(StyleListModel.getStyle(0).backgroundImage)
-            // The tile under test is the SHOW wall's first tile — the surface the
-            // operator was looking at when they reported this.
-            window.bsTileItem = window.bsFindTile(SelfTest.findItem("selfTestMonitorWall"), 0)
-            window.bsTileIndex = (window.bsTileItem && window.bsTileItem.index !== undefined)
-                ? Number(window.bsTileItem.index) : 0
-            // The premise: THAT tile's output wears a style with NO background
-            // image (the "selected the style when there was no bg image" state).
-            const beforeStyle = OutputListModel.getOutput(window.bsTileIndex)
-            window.bsOriginalStyleId = String(beforeStyle && beforeStyle.styleId !== undefined
-                                              ? beforeStyle.styleId : "")
-            OutputListModel.setStyle(window.bsTileIndex, window.bsStyleId)
-            StyleListModel.setBackgroundImage(0, "")
-            const probeColor = "#0f0e0d"
-            const wasColor = String(StyleListModel.getStyle(window.bsStyleRow).backgroundColor)
-            StyleListModel.setBackgroundColor(window.bsStyleRow, probeColor)
-            const seenColor = String(OutputListModel.styleBackground(window.bsTileIndex).color)
-            StyleListModel.setBackgroundColor(window.bsStyleRow, wasColor)
-            console.log("[SELFTEST-STYLEBG] identity probe wrote=" + probeColor
-                        + " modelSeen=" + seenColor
-                        + " sameRoster=" + String(seenColor === probeColor)
-                        + " rowForId=" + StyleListModel.rowForId(window.bsStyleId))
-            const probePrevColor = "#123456"
-            const wasPrevColor = String(StyleListModel.getStyle(window.bsStyleRow).backgroundColor)
-            StyleListModel.setBackgroundColor(window.bsStyleRow, probePrevColor)
-            const synthetic = {
-                valid: true,
-                title: "Probe 1:1",
-                text: "probe",
-                background: "",
-                blocks: [ { kind: "text", text: "probe", x: 60, y: 60,
-                            width: 600, height: 200, meta: { fontSize: 40 } } ]
-            }
-            let composed = {}
-            try { composed = LiveOutputService.previewWithStyle(synthetic, window.bsStyleId) } catch (e) { composed = {} }
-            StyleListModel.setBackgroundColor(window.bsStyleRow, wasPrevColor)
-            const composedBg = String(composed.background !== undefined ? composed.background : "")
-            window.bsPreviewSameRoster = (composedBg === probePrevColor)
-            console.log("[SELFTEST-STYLEBG] preview composition probe wrote=" + probePrevColor
-                        + " composedBg=" + JSON.stringify(composedBg)
-                        + " blocks=" + String((composed.blocks || []).length)
-                        + " sameRoster=" + String(window.bsPreviewSameRoster))
-            const prevStyle = StyleListModel.getStyle(window.bsStyleRow)
-            const prevFam = [ String(prevStyle.familyTemplateShows),
-                              String(prevStyle.familyTemplateMedia),
-                              String(prevStyle.familyTemplateScripture),
-                              String(prevStyle.familyTemplateTable) ]
-            const famKinds = [ "shows", "media", "scripture", "table" ]
-            StyleListModel.setBackgroundColor(window.bsStyleRow, "")
-            StyleListModel.setBackgroundImage(window.bsStyleRow, "")
-            StyleListModel.setTemplateKey(window.bsStyleRow, "")
-            for (let i = 0; i < famKinds.length; ++i)
-                StyleListModel.setFamilyTemplateKey(window.bsStyleRow, famKinds[i], "")
-            let unset = {}
-            try { unset = LiveOutputService.previewWithStyle(synthetic, window.bsStyleId) } catch (e) { unset = {} }
-            let unstyled = {}
-            try { unstyled = LiveOutputService.previewWithStyle(synthetic, "") } catch (e) { unstyled = {} }
-            StyleListModel.setBackgroundColor(window.bsStyleRow, String(prevStyle.backgroundColor))
-            StyleListModel.setBackgroundImage(window.bsStyleRow, String(prevStyle.backgroundImage))
-            StyleListModel.setTemplateKey(window.bsStyleRow, String(prevStyle.templateKey))
-            for (let i = 0; i < famKinds.length; ++i)
-                StyleListModel.setFamilyTemplateKey(window.bsStyleRow, famKinds[i], prevFam[i])
-            const unsetBg = String(unset.background !== undefined ? unset.background : "")
-            const unstyledBg = String(unstyled.background !== undefined ? unstyled.background : "")
-            console.log("[SELFTEST-STYLEBG] unnamed background probe composedBg=" + JSON.stringify(unsetBg)
-                        + " blocks=" + String((unset.blocks || []).length)
-                        + " unpainted=" + String(unsetBg === ""))
-            console.log("[SELFTEST-STYLEBG] unstyled default probe composedBg=" + JSON.stringify(unstyledBg)
-                        + " blocks=" + String((unstyled.blocks || []).length)
-                        + " unpainted=" + String(unstyledBg === ""))
-            const bareSlide = { valid: true, title: "", text: "", background: "", blocks: [] }
-            const titleOnly = { valid: true, title: "Blank", text: "", background: "", blocks: [] }
-            const prevClear = StyleListModel.getStyle(window.bsStyleRow).clearBackgroundOnText === true
-            StyleListModel.setClearBackgroundOnText(window.bsStyleRow, true)
-            const cleared = LiveOutputService.previewWithStyle(synthetic, window.bsStyleId)
-            const bare = LiveOutputService.previewWithStyle(bareSlide, window.bsStyleId)
-            const titleOnlyOut = LiveOutputService.previewWithStyle(titleOnly, window.bsStyleId)
-            StyleListModel.setClearBackgroundOnText(window.bsStyleRow, prevClear)
-            const suppressed = String(cleared.suppressStyleImage === true)
-            const keptBare = String(bare.suppressStyleImage === false)
-            const keptTitleOnly = String(titleOnlyOut.suppressStyleImage === false)
-            console.log("[SELFTEST-STYLEBG] style image rule contentSup=" + suppressed
-                        + " blankCarrierSup=" + keptBare
-                        + " titleOnlySup=" + keptTitleOnly
-                        + " ok=" + String(suppressed === "true" && keptBare === "true"
-                                          && keptTitleOnly === "true"))
-            const mediaSlide = {
-                valid: true, title: "", text: "", background: "",
-                blocks: [ { kind: "camera", text: "", x: 40, y: 40,
-                            width: 300, height: 200,
-                            meta: { source: "Camera 1" } } ]
-            }
-            let frMedia = {}
-            let frText = {}
-            try { frMedia = LiveOutputService.previewWithStyle(mediaSlide, "") } catch (e) { frMedia = {} }
-            try { frText = LiveOutputService.previewWithStyle(synthetic, "") } catch (e) { frText = {} }
-            const frMediaOn = frMedia.framePriority === true
-            const frTextOn = frText.framePriority === true
-            console.log("[SELFTEST-STYLEBG] frame rule mediaSlide=" + String(frMediaOn)
-                        + " textSlide=" + String(frTextOn)
-                        + " ok=" + String(frMediaOn === true && frTextOn === false))
-            console.log("[SELFTEST-STYLEBG] setup style=" + window.bsStyleId
-                        + " outputs=" + OutputListModel.rowCount()
-                        + " styles=" + StyleListModel.rowCount())
-            selfTestStyleBgCleared.restart()
-        }
-    }
-    Timer {
-        id: selfTestStyleBgCleared
-        interval: 1200
-        onTriggered: {
-            window.bsReport("cleared")
-            window.bsImage = window.bsFindImage()
-            if (window.bsImage === "") {
-                console.log("[SELFTEST-STYLEBG] no usable image file on this machine — cannot exercise the image path")
-                SelfTest.quit()
-                return
-            }
-            StyleListModel.setBackgroundImage(0, window.bsImage)
-            selfTestStyleBgAdded.restart()
         }
     }
     Timer {
@@ -9400,22 +5882,6 @@ ApplicationWindow {
                     + "," + Math.round(cW.w) + "," + Math.round(cW.h)
                     + " probeCursor=" + cursor
                     + " clear=" + clear)
-    }
-    Timer {
-        id: selfTestHeaderStart
-        running: typeof SelfTestHeader !== "undefined" && SelfTestHeader
-        interval: 6000              // boot + the first QML frame, like the other scenarios
-        onTriggered: {
-            SelfTest.activate()
-            window.headerSizes = [
-                { label: "launch",  w: Math.round(window.width), h: Math.round(window.height) },
-                { label: "minimum", w: Math.round(window.minimumWidth), h: Math.round(window.minimumHeight) },
-                { label: "mid",     w: Math.round((window.width + window.minimumWidth) / 2),
-                                    h: Math.round((window.height + window.minimumHeight) / 2) }
-            ]
-            window.headerStep = 0
-            selfTestHeaderStep.restart()
-        }
     }
     Timer {
         id: selfTestHeaderStep
@@ -9527,292 +5993,6 @@ ApplicationWindow {
                  autoSize: String(d.meta && d.meta.autoSize ? d.meta.autoSize : ""),
                  bind: String(d.bind !== undefined && d.bind !== null ? d.bind : "") }
     }
-    Timer {
-        id: selfTestMetaStart
-        running: typeof SelfTestMetaPalette !== "undefined" && SelfTestMetaPalette
-        interval: 9000              // boot, then a show to put on the canvas
-        onTriggered: {
-            SelfTest.activate()
-            window.currentView = "edit"
-            editScreen.newShow()
-            selfTestMetaAddMenu.restart()
-        }
-    }
-    Timer {
-        id: selfTestMetaAddMenu
-        interval: 2500              // the edit screen and its canvas
-        onTriggered: {
-            window.metaAll = MetadataFields.all
-            if (window.metaAll.length < 2 || !SelfTest.findItem("selfTestCanvas")) {
-                console.log("[SELFTEST-METAPAL] cannot run fields=" + window.metaAll.length
-                            + " canvas=" + (SelfTest.findItem("selfTestCanvas") ? "yes" : "no"))
-                SelfTest.quit()
-                return
-            }
-            window.metaClickToken = String(window.metaAll[0].token)
-            window.metaDragToken = String(window.metaAll[window.metaAll.length - 1].token)
-            SelfTest.clickItem("selfTestAddChip")
-            selfTestMetaMenuOpen.restart()
-        }
-    }
-    Timer {
-        id: selfTestMetaMenuOpen
-        interval: 1200              // the + menu's open
-        onTriggered: {
-            if (!editScreen.addMenuOpen || !SelfTest.findItem("selfTestAddKindChip_metadata")) {
-                console.log("[SELFTEST-METAPAL] the + menu did not open (open=" + editScreen.addMenuOpen
-                            + ")")
-                SelfTest.quit()
-                return
-            }
-            SelfTest.clickItem("selfTestAddKindChip_metadata")
-            selfTestMetaPaletteOpen.restart()
-        }
-    }
-    Timer {
-        id: selfTestMetaPaletteOpen
-        interval: 1200
-        onTriggered: {
-            const pal = SelfTest.findItem("selfTestMetadataPalette")
-            const open = editScreen.metadataPaletteOpen
-            const clickChip = SelfTest.findItem(window.metaChipName(window.metaClickToken))
-            const dragChip = SelfTest.findItem(window.metaChipName(window.metaDragToken))
-            console.log("[SELFTEST-METAPAL] palette open=" + open
-                        + " item=" + (pal ? "yes" : "no")
-                        + " visible=" + (pal ? pal.visible : "?")
-                        + " fields=" + window.metaAll.length
-                        + " clickToken=" + window.metaClickToken
-                        + " dragToken=" + window.metaDragToken)
-            if (!open || !pal || !pal.visible || !clickChip || !dragChip) {
-                console.log("[SELFTEST-METAPAL] palette unusable open=" + open
-                            + " clickChip=" + (clickChip ? "yes" : "no")
-                            + " dragChip=" + (dragChip ? "yes" : "no"))
-                SelfTest.quit()
-                return
-            }
-            // Hover it first: the palette is meant to explain itself, so the
-            // field under the pointer publishes its own sentence.
-            const c = SelfTest.itemCenter(window.metaChipName(window.metaClickToken))
-            SelfTest.move(c.x, c.y)
-            selfTestMetaHint.restart()
-        }
-    }
-    Timer {
-        id: selfTestMetaHint
-        interval: 700
-        onTriggered: {
-            const want = String(window.metaAll[0].hint)
-            const got = String(editScreen.metadataHint)
-            console.log("[SELFTEST-METAPAL] hint got=" + JSON.stringify(got)
-                        + " want=" + JSON.stringify(want) + " hintOk=" + (got === want))
-            window.metaKeysBefore = window.metaCanvasKeys()
-            SelfTest.clickItem(window.metaChipName(window.metaClickToken))
-            selfTestMetaClick.restart()
-        }
-    }
-    Timer {
-        id: selfTestMetaClick
-        interval: 1000
-        onTriggered: {
-            const key = window.metaNewKey()
-            const f = window.metaFacts(key)
-            window.metaClickKey = key
-            console.log("[SELFTEST-METAPAL] click token=" + window.metaClickToken
-                        + " newKey=" + JSON.stringify(key)
-                        + " delegate=" + (f ? "yes" : "no")
-                        + " text=" + JSON.stringify(f ? f.text : "")
-                        + " at=" + (f ? Math.round(f.x) + "," + Math.round(f.y) : "?")
-                        + " textOk=" + (!!f && f.text === window.metaClickToken)
-                        + " box=" + (f ? Math.round(f.w) + "x" + Math.round(f.h) : "?")
-                        + " font=" + (f ? String(f.font) : "?")
-                        + " autoSize=" + JSON.stringify(f ? f.autoSize : "")
-                        + " styledOk=" + (!!f && f.font === 40 && f.autoSize === "shrinkToFit")
-                        + " bind=" + JSON.stringify(f ? f.bind : "")
-                        + " wantBind=" + JSON.stringify(String(window.metaAll[0].bind === undefined ? "" : window.metaAll[0].bind))
-                        + " bindOk=" + (!!f && f.bind === String(window.metaAll[0].bind === undefined ? "" : window.metaAll[0].bind)))
-            if (!f) {
-                SelfTest.quit()
-                return
-            }
-            const canvas = SelfTest.findItem("selfTestCanvas")
-            window.metaDropAt = { x: Math.round(canvas.width * 0.62),
-                                  y: Math.round(canvas.height * 0.30) }
-            const target = canvas.mapToItem(null, window.metaDropAt.x, window.metaDropAt.y)
-            window.metaDragTo = { x: target.x, y: target.y }
-            const chip = SelfTest.itemCenter(window.metaChipName(window.metaDragToken))
-            SelfTest.move(8, 8)     // no WM_MOUSEMOVE fires if the cursor is already there
-            SelfTest.press(chip.x, chip.y)
-            SelfTest.move((chip.x + target.x) / 2, (chip.y + target.y) / 2)
-            SelfTest.move(target.x, target.y)
-            selfTestMetaDrop.restart()
-        }
-    }
-    Timer {
-        id: selfTestMetaDrop
-        interval: 500               // a beat for the drag layer to carry it across
-        onTriggered: {
-            SelfTest.release(window.metaDragTo.x, window.metaDragTo.y)
-            selfTestMetaRead.restart()
-        }
-    }
-    Timer {
-        id: selfTestMetaRead
-        interval: 1000
-        onTriggered: {
-            const key = window.metaNewKey(window.metaClickKey ? [window.metaClickKey] : [])
-            const f = window.metaFacts(key)
-            window.metaDragKey = key
-            let dist = -1
-            if (f) {
-                const cx = f.x + f.w / 2
-                const cy = f.y + f.h / 2
-                dist = Math.round(Math.sqrt(Math.pow(cx - window.metaDropAt.x, 2)
-                                            + Math.pow(cy - window.metaDropAt.y, 2)))
-            }
-            console.log("[SELFTEST-METAPAL] drag token=" + window.metaDragToken
-                        + " newKey=" + JSON.stringify(key)
-                        + " delegate=" + (f ? "yes" : "no")
-                        + " text=" + JSON.stringify(f ? f.text : "")
-                        + " center=" + (f ? Math.round(f.x + f.w / 2) + "," + Math.round(f.y + f.h / 2) : "?")
-                        + " dropAt=" + window.metaDropAt.x + "," + window.metaDropAt.y
-                        + " distance=" + dist
-                        + " textOk=" + (!!f && f.text === window.metaDragToken)
-                        + " landed=" + (dist >= 0 && dist <= 60)
-                        + " box=" + (f ? Math.round(f.w) + "x" + Math.round(f.h) : "?")
-                        + " font=" + (f ? String(f.font) : "?")
-                        + " autoSize=" + JSON.stringify(f ? f.autoSize : "")
-                        + " bind=" + JSON.stringify(f ? f.bind : "")
-                        + " wantBind=" + JSON.stringify(String(window.metaAll[window.metaAll.length - 1].bind === undefined ? "" : window.metaAll[window.metaAll.length - 1].bind))
-                        + " bindOk=" + (!!f && f.bind === String(window.metaAll[window.metaAll.length - 1].bind === undefined ? "" : window.metaAll[window.metaAll.length - 1].bind)))
-            const canvas = SelfTest.findItem("selfTestCanvas")
-            const palette = SelfTest.findItem("selfTestMetadataPalette")
-            const obj = editScreen.canvasObjectByKey(window.metaClickKey)
-            if (canvas && palette && obj) {
-                const p = palette.mapToItem(canvas, 0, 0)
-                obj.x = Math.round(p.x + 24)
-                obj.y = Math.round(p.y + palette.height - 46)
-                window.metaUnderAt = palette.mapToItem(null, 24, palette.height - 34)
-                window.metaPadAt = { x: Math.round(window.metaUnderAt.x),
-                                     y: Math.round(window.metaUnderAt.y) }
-            } else {
-                console.log("[SELFTEST-METAPAL] popup canvas=" + (canvas ? "yes" : "no")
-                            + " palette=" + (palette ? "yes" : "no")
-                            + " item=" + (obj ? "yes" : "no"))
-            }
-            selfTestMetaPopup.restart()
-        }
-    }
-    Timer {
-        id: selfTestMetaPopup
-        interval: 900               // the moved item's own delegate, re-laid out
-        onTriggered: {
-            const pal = SelfTest.findItem("selfTestMetadataPalette")
-            const del = SelfTest.findItem("canvasItem_" + window.metaClickKey)
-            // 1. On a CHIP: the field's own pointing hand must win (the canvas'
-            //    I-beam used to shadow it app-wide — the report's own symptom).
-            const chip = SelfTest.itemCenter(window.metaChipName(window.metaDragToken))
-            window.metaChipCursor = SelfTest.cursorAt(chip.x, chip.y)
-            // 2. On the panel's PADDING, over the text item beneath it: the
-            //    panel's arrow — never the I-beam the item below claims.
-            window.metaPanelCursor = SelfTest.cursorAt(window.metaPadAt.x, window.metaPadAt.y)
-            // 3. The mechanism behind both, measured directly: while the panel
-            //    is open over it, the item below reads BLOCKED (its cursor
-            //    claims are dropped and its hover areas go quiet).
-            window.metaBlocked = del ? AppCursor.blocked(del) : false
-            const chipOk = window.metaChipCursor === "HAND"
-            const padOk = window.metaPanelCursor !== "IBEAM"
-            window.metaPopupOk = chipOk && padOk && window.metaBlocked
-            selfTestMetaOutside.restart()
-        }
-    }
-    Timer {
-        id: selfTestMetaOutside
-        interval: 700               // the moved item's delegate, re-laid out clear of the panel
-        onTriggered: {
-            const canvas = SelfTest.findItem("selfTestCanvas")
-            const palette = SelfTest.findItem("selfTestMetadataPalette")
-            const obj = editScreen.canvasObjectByKey(window.metaClickKey)
-            if (canvas && palette && obj) {
-                // The canvas is SCALED (stage units), the card is not. Compare in
-                // scene space — the space the click itself uses — or a spot the
-                // test calls "outside" lands inside a card wider than its stage
-                // width. And "outside" must clear the card by a margin: a spot
-                // that touches its edge tests the edge, not the dismiss.
-                const pc = palette.mapToItem(null, 0, 0)
-                const spots = [ { x: canvas.width * 0.10, y: canvas.height * 0.90 },
-                                { x: canvas.width * 0.74, y: canvas.height * 0.90 },
-                                { x: canvas.width * 0.10, y: canvas.height * 0.04 },
-                                { x: canvas.width * 0.74, y: canvas.height * 0.04 } ]
-                const margin = 24
-                let pick = spots[0]
-                for (let i = 0; i < spots.length; ++i) {
-                    const at = canvas.mapToItem(null, spots[i].x + obj.width / 2,
-                                                      spots[i].y + obj.height / 2)
-                    const inPanel = at.x >= pc.x - margin && at.x <= pc.x + palette.width + margin
-                                    && at.y >= pc.y - margin && at.y <= pc.y + palette.height + margin
-                    if (!inPanel) { pick = spots[i]; break }
-                }
-                obj.x = Math.round(pick.x)
-                obj.y = Math.round(pick.y)
-                window.metaOutsideAt = { x: Math.round(obj.x + obj.width / 2),
-                                         y: Math.round(obj.y + obj.height / 2) }
-            }
-            selfTestMetaDismiss.restart()
-        }
-    }
-    Timer {
-        id: selfTestMetaDismiss
-        interval: 700               // the item's delegate at its new home
-        onTriggered: {
-            // 4. And a click OUTSIDE the box closes it. The card covers most of
-            //    the (scaled) canvas now, so "outside" is read from the card's
-            //    own scene rect: a point just left of its edge. A click is an OS
-            //    event, so the verdict is read a beat later — inside this JS call
-            //    it raced the event and reported a box the click had not reached.
-            const pal = SelfTest.findItem("selfTestMetadataPalette")
-            const at = pal ? pal.mapToItem(null, 0, 0) : { x: 0, y: 0 }
-            const clickX = Math.max(8, Math.round(at.x - 40))
-            const clickY = Math.round(at.y + (pal ? pal.height : 0) / 2)
-            SelfTest.click(clickX, clickY)
-            window.metaClickAt = { x: clickX, y: clickY }
-            selfTestMetaDismissRead.restart()
-        }
-    }
-    Timer {
-        id: selfTestMetaDismissRead
-        interval: 600
-        onTriggered: {
-            const palette = SelfTest.findItem("selfTestMetadataPalette")
-            const at = palette ? palette.mapToItem(null, 0, 0) : null
-            window.metaClosedAfterOutside = !editScreen.metadataPaletteOpen
-            window.metaDismissOk = window.metaClosedAfterOutside
-            console.log("[SELFTEST-METAPAL] popup chipCursor=" + window.metaChipCursor
-                        + " padCursor=" + window.metaPanelCursor
-                        + " blocked=" + window.metaBlocked
-                        + " outsideAt=" + window.metaOutsideAt.x + "," + window.metaOutsideAt.y
-                        + " panelAt=" + (at ? Math.round(at.x) + "," + Math.round(at.y)
-                                             + " " + Math.round(palette.width) + "x" + Math.round(palette.height)
-                                           : "?")
-                        + " clickAt=" + (window.metaClickAt ? Math.round(window.metaClickAt.x) + ","
-                                                           + Math.round(window.metaClickAt.y) : "?")
-                        + " closedAfterOutsideClick=" + window.metaClosedAfterOutside
-                        + " panelOpen=" + editScreen.metadataPaletteOpen
-                        + " cursorOk=" + window.metaPopupOk
-                        + " dismissOk=" + window.metaDismissOk)
-            console.log("[SELFTEST-METAPAL] summary clickAdded=" + (window.metaClickKey !== "")
-                        + " dragAdded=" + (window.metaDragKey !== "")
-                        + " cursorOk=" + window.metaPopupOk
-                        + " dismissOk=" + window.metaDismissOk)
-            SelfTest.activate()
-            SelfTest.grab("selfTestMetadataPalette", "meta_palette.png")
-            selfTestMetaDone.restart()
-        }
-    }
-    Timer {
-        id: selfTestMetaDone
-        interval: 2500              // the grab saves asynchronously
-        onTriggered: SelfTest.quit()
-    }
 
     // ---- item colour/opacity reaches the canvas (VGR_ITEMCOLOR_TEST=1) -------
     property string itemColorRectKey: ""
@@ -9923,164 +6103,6 @@ ApplicationWindow {
         editScreen.selectedCanvasObjects = []
     }
 
-    Timer {
-        id: selfTestItemColorStart
-        running: typeof SelfTestItemColor !== "undefined" && SelfTestItemColor
-        interval: 9000              // boot, then a show to put on the canvas
-        onTriggered: {
-            SelfTest.activate()
-            window.currentView = "edit"
-            editScreen.newShow()
-            window.itemColorStep = 0
-            selfTestItemColorTick.restart()
-        }
-    }
-    Timer {
-        id: selfTestItemColorTick
-        interval: 700
-        repeat: true
-        onTriggered: {
-            const step = window.itemColorStep++
-            if (step === 0) {
-                // RECTANGLE — the delegate's own fill box.
-                const shape = editScreen.addCanvasItem("shape")
-                if (!shape) {
-                    console.log("[SELFTEST-ITEMCOLOR] no shape item — the scenario cannot run")
-                    SelfTest.quit()
-                    return
-                }
-                shape.meta = Object.assign({}, shape.meta, { shapeType: "rectangle" })
-                shape.style.backgroundColor = Theme.controlBg
-                window.itemColorRectKey = shape.key
-                window.itemColorRectBefore = window.itemColorItemHex(shape.key)
-                SelfTest.grab("canvasItem_" + shape.key, "itemcolor_rect_before.png")
-                window.itemColorOpenFor(shape.key, "itemBackground")
-            } else if (step === 1) {
-                window.itemColorApply(100)
-            } else if (step === 2) {
-                const r = window.itemColorRead(window.itemColorRectKey)
-                window.itemColorRectSolidItem = r.item
-                window.itemColorRectSolidDelegate = r.delegate
-                console.log("[SELFTEST-ITEMCOLOR] rect solid key=" + window.itemColorRectKey
-                            + " before=" + window.itemColorRectBefore
-                            + " item=" + window.itemColorRectSolidItem
-                            + " itemA=" + window.itemColorAlpha(window.itemColorRectSolidItem).toFixed(3)
-                            + " delegate=" + window.itemColorRectSolidDelegate
-                            + " delegateA=" + window.itemColorAlpha(window.itemColorRectSolidDelegate).toFixed(3))
-                SelfTest.grab("canvasItem_" + window.itemColorRectKey, "itemcolor_rect_solid.png")
-                window.itemColorOpenFor(window.itemColorRectKey, "itemBackground")
-            } else if (step === 3) {
-                window.itemColorApply(30)
-            } else if (step === 4) {
-                const r = window.itemColorRead(window.itemColorRectKey)
-                window.itemColorRectFadedItem = r.item
-                window.itemColorRectFadedDelegate = r.delegate
-                console.log("[SELFTEST-ITEMCOLOR] rect faded item=" + window.itemColorRectFadedItem
-                            + " itemA=" + window.itemColorAlpha(window.itemColorRectFadedItem).toFixed(3)
-                            + " delegate=" + window.itemColorRectFadedDelegate
-                            + " delegateA=" + window.itemColorAlpha(window.itemColorRectFadedDelegate).toFixed(3))
-                // CIRCLE — the drawsOwnBody branch (shapeContent paints it).
-                const circle = editScreen.addCanvasItem("shape")
-                if (circle) {
-                    circle.meta = Object.assign({}, circle.meta, { shapeType: "circle" })
-                    circle.style.backgroundColor = Theme.controlBg
-                    window.itemColorCircleKey = circle.key
-                    window.itemColorCircleBefore = window.itemColorItemHex(circle.key)
-                    SelfTest.grab("canvasItem_" + circle.key, "itemcolor_circle_before.png")
-                    window.itemColorOpenFor(circle.key, "itemBackground")
-                } else {
-                    console.log("[SELFTEST-ITEMCOLOR] no circle item — the body branch is unmeasured")
-                    window.itemColorCircleKey = ""
-                }
-            } else if (step === 5) {
-                if (window.itemColorCircleKey !== "")
-                    window.itemColorApply(100)
-            } else if (step === 6) {
-                const r = window.itemColorRead(window.itemColorCircleKey)
-                window.itemColorCircleSolidItem = r.item
-                window.itemColorCircleSolidDelegate = r.delegate
-                console.log("[SELFTEST-ITEMCOLOR] circle solid key=" + window.itemColorCircleKey
-                            + " before=" + window.itemColorCircleBefore
-                            + " item=" + window.itemColorCircleSolidItem
-                            + " itemA=" + window.itemColorAlpha(window.itemColorCircleSolidItem).toFixed(3)
-                            + " delegate=" + window.itemColorCircleSolidDelegate
-                            + " delegateA=" + window.itemColorAlpha(window.itemColorCircleSolidDelegate).toFixed(3))
-                if (window.itemColorCircleKey !== "") {
-                    SelfTest.grab("canvasItem_" + window.itemColorCircleKey, "itemcolor_circle_solid.png")
-                    window.itemColorOpenFor(window.itemColorCircleKey, "itemBackground")
-                }
-            } else if (step === 7) {
-                if (window.itemColorCircleKey !== "")
-                    window.itemColorApply(30)
-            } else if (step === 8) {
-                const r = window.itemColorRead(window.itemColorCircleKey)
-                window.itemColorCircleFadedItem = r.item
-                window.itemColorCircleFadedDelegate = r.delegate
-                console.log("[SELFTEST-ITEMCOLOR] circle faded item=" + window.itemColorCircleFadedItem
-                            + " itemA=" + window.itemColorAlpha(window.itemColorCircleFadedItem).toFixed(3)
-                            + " delegate=" + window.itemColorCircleFadedDelegate
-                            + " delegateA=" + window.itemColorAlpha(window.itemColorCircleFadedDelegate).toFixed(3))
-                // THE KNOWN-GOOD PATH, in the same run: a text item's own colour.
-                const text = editScreen.addCanvasItem("text")
-                if (text) {
-                    window.itemColorTextKey = text.key
-                    window.itemColorTextBefore = window.itemColorHex(text.meta ? text.meta.color : "")
-                    window.itemColorOpenWith(text.key, "textColor")
-                } else {
-                    window.itemColorTextKey = ""
-                    window.itemColorTextBefore = "(no text item)"
-                }
-            } else if (step === 9) {
-                window.itemColorApply(100)
-            } else if (step === 10) {
-                // Read back by KEY, like every other item in this scenario.
-                const text = window.itemColorTextKey !== ""
-                    ? window.itemColorItemOf(window.itemColorTextKey) : null
-                window.itemColorTextAfter = text && text.meta
-                    ? window.itemColorHex(text.meta.color) : ""
-                console.log("[SELFTEST-ITEMCOLOR] text before=" + window.itemColorTextBefore
-                            + " after=" + window.itemColorTextAfter
-                            + " a=" + window.itemColorAlpha(window.itemColorTextAfter).toFixed(3))
-            } else if (step === 11) {
-                window.itemColorClickProbe("circle-under-text", "canvasItem_" + window.itemColorCircleKey)
-            } else if (step === 12) {
-                window.itemColorClickProbe("text", "canvasItem_" + window.itemColorTextKey)
-            } else if (step === 13) {
-                window.itemColorCycleFirst = window.itemColorCycleClick("click1", window.itemColorTextKey)
-            } else if (step === 14) {
-                window.itemColorCycleSecond = window.itemColorCycleClick("click2", window.itemColorTextKey)
-            } else if (step === 15) {
-                console.log("[SELFTEST-ITEMCOLOR] cycle summary first=" + window.itemColorCycleFirst
-                            + " second=" + window.itemColorCycleSecond)
-                selfTestItemColorTick.stop()
-                selfTestItemColorDone.start()
-            }
-        }
-    }
-    Timer {
-        id: selfTestItemColorDone
-        interval: 1500              // the grabs save asynchronously
-        onTriggered: {
-            // The property half of the verdict; the runner adds the pixel half.
-            const ok = (v) => window.itemColorAlpha(v) >= 0.9
-            const faded = (v) => window.itemColorAlpha(v) > 0 && window.itemColorAlpha(v) < 0.4
-            const rectOk = ok(window.itemColorRectSolidItem) && ok(window.itemColorRectSolidDelegate)
-                && faded(window.itemColorRectFadedItem) && faded(window.itemColorRectFadedDelegate)
-            const circleOk = window.itemColorCircleKey !== ""
-                && ok(window.itemColorCircleSolidItem) && ok(window.itemColorCircleSolidDelegate)
-                && faded(window.itemColorCircleFadedItem) && faded(window.itemColorCircleFadedDelegate)
-            // The click-through: the second tap at the shared point must land
-            // on the SHAPE, not on the text item that answered the first one.
-            const cycleOk = window.itemColorCycleSecond === window.itemColorCircleKey
-            console.log("[SELFTEST-ITEMCOLOR] summary rectPropsOk=" + rectOk
-                        + " circlePropsOk=" + circleOk
-                        + " cycleOk=" + cycleOk)
-            console.log("[SELFTEST-ITEMCOLOR] verdict=" + (rectOk && circleOk && cycleOk
-                        ? "PROPS-OK" : "NOT-APPLIED"))
-            SelfTest.quit()
-        }
-    }
-
     // ---- The sermon-folder sweep's OWN notice, read off the screen ----
     property int tableFolderTick: 0
     property var tableFolderSeen: []      // one entry per notice, oldest first
@@ -10098,65 +6120,4058 @@ ApplicationWindow {
                         + " message=" + e.message)
         }
     }
-    Timer {
-        id: selfTestTableFolderStart
-        running: typeof SelfTestTableFolder !== "undefined" && SelfTestTableFolder
-        // Boot, the library's own load and the first frame: the sweep writes
-        // into the library the boot is still filling, so it must not race it.
-        interval: 9000
-        onTriggered: {
-            const dir = (typeof SelfTestTableFolderDir !== "undefined" && SelfTestTableFolderDir) || ""
-            console.log("[SELFTEST-TABLEFOLDER] start dir=" + dir)
-            const started = dir !== "" && TheTableService.importSermonFolder(dir)
-            console.log("[SELFTEST-TABLEFOLDER] started=" + started)
-            if (!started) {
-                console.log("[SELFTEST-TABLEFOLDER] result started=false notices=0")
-                selfTestTableFolderQuit.restart()
-                return
+
+    // ---- THE SELF-TEST PROBES (VGR_SELFTEST=1 with a scenario's own variable) -------------------------------------
+    // Built only when the self-test driver is there (main.cpp sets `SelfTest` for a VGR_SELFTEST run of a build with
+    // VGR_ENABLE_SELFTEST): an operator's launch creates none of them. Their helper functions and state properties stay
+    // on the window above (cheap), and they still reach every id of this file (an inline Component shares its context).
+    Loader {
+        id: selfTestProbes
+        anchors.fill: parent
+        z: 100000
+        active: typeof SelfTest !== "undefined" && SelfTest !== null
+        sourceComponent: Component {
+            Item {
+
+            Timer {
+                id: selfTestForensicsPoll
+                running: typeof SelfTestForensics !== "undefined" && SelfTestForensics
+                interval: 700
+                repeat: true
+                onTriggered: {
+                    const note = window.crashToolingNoteText()
+                    const items = NotificationCenter.items
+                    for (let i = 0; i < items.length; ++i)
+                        if (items[i].message === note)
+                            window.forensicsNoteSeen = true
+                    if (EngineBridge.crashToolingState === "checking" && window.forensicsTries++ < 20)
+                        return
+                    if (EngineBridge.crashToolingState === "incomplete"
+                        && !window.forensicsNoteSeen && window.forensicsNoteTries++ < 6)
+                        return
+                    selfTestForensicsPoll.stop()
+                    window.settingsSection = "general"
+                    settingsScrim.visible = true
+                    selfTestForensicsRead.restart()
+                }
             }
-            selfTestTableFolderTick.restart()
-        }
-    }
-    Timer {
-        id: selfTestTableFolderTick
-        interval: 500
-        repeat: true
-        onTriggered: {
-            ++window.tableFolderTick
-            window.tableFolderCollect()
-            const settled = !TheTableService.importing && window.tableFolderTick > 4
-            const bounded = window.tableFolderTick >= 120
-            if (!settled && !bounded)
-                return
-            selfTestTableFolderTick.stop()
-            window.tableFolderCollect()
-            let refused = ""
-            for (let i = 0; i < window.tableFolderSeen.length; ++i)
-                if (String(window.tableFolderSeen[i]).indexOf("Skipped ") === 0)
-                    refused = window.tableFolderSeen[i]
-            const overlay = SelfTest.findItem("selfTestToast")
-            const kids = overlay ? overlay.children : []
-            let cards = 0
-            let last = null
-            for (let i = 0; i < kids.length; ++i) {
-                if (kids[i].objectName !== "selfTestToastCard")
-                    continue
-                ++cards
-                last = kids[i]
+
+            Timer {
+                id: selfTestForensicsRead
+                interval: 1200          // let the General screen lay out and bind
+                onTriggered: {
+                    const pill = SelfTest.findItem("selfTestCrashToolingPill")
+                    const line = SelfTest.findItem("selfTestCrashToolingDetail")
+                    console.log("[SELFTEST-FORENSICS] state=" + EngineBridge.crashToolingState
+                                + " problem=" + JSON.stringify(String(EngineBridge.crashToolingProblem))
+                                + " pill=" + (pill ? JSON.stringify(String(pill.text)) : "MISSING")
+                                + " detail=" + (line ? JSON.stringify(String(line.text)) : "MISSING")
+                                + " recovered=" + window.crashRecoveryReported
+                                + " noted=" + window.crashToolingNoted
+                                + " inToast=" + window.forensicsNoteSeen)
+                    SelfTest.grab("selfTestCardStability", "forensics_card_" + EngineBridge.crashToolingState + ".png")
+                    // Let the grab's saveToFile() land before the process goes away.
+                    selfTestForensicsDone.restart()
+                }
             }
-            console.log("[SELFTEST-TABLEFOLDER] summary importing=" + TheTableService.importing
-                        + " tick=" + window.tableFolderTick
-                        + " notices=" + window.tableFolderSeen.length
-                        + " refusedLen=" + refused.length
-                        + " bounded=" + bounded)
-            console.log("[SELFTEST-TABLEFOLDER] cards=" + cards
-                        + " lastMessage=" + (last ? last.message : ""))
-            selfTestTableFolderQuit.restart()
+
+            Timer {
+                id: selfTestForensicsDone
+                interval: 1200
+                onTriggered: SelfTest.quit()
+            }
+
+            // ---- Settings-inset self-test (VGR_SELFTEST=1 only) ----------------------
+            Timer {
+                id: selfTestInsetsOpen
+                running: typeof SelfTestInsets !== "undefined" && SelfTestInsets
+                interval: 2500          // let the first QML frame land before the inset capture
+                onTriggered: {
+                    window.settingsSection = "general"
+                    settingsScrim.visible = true
+                    selfTestInsetsGrab.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestInsetsGrab
+                interval: 1000          // let the General screen lay out and paint
+                onTriggered: {
+                    const cards = ["selfTestCardAppearance", "selfTestCardStartup",
+                                   "selfTestCardPreferences", "selfTestCardBackups",
+                                   "selfTestCardNotifications", "selfTestCardProblemReport", "selfTestCardLibraries",
+                                   "selfTestCardReset"]
+                    console.log("[SELFTEST-INSETS] grabbing", cards.length, "section cards")
+                    for (let i = 0; i < cards.length; ++i)
+                        SelfTest.grab(cards[i], "insets_" + cards[i] + ".png")
+                    selfTestInsetsDone.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestInsetsDone
+                interval: 1500          // let every async grab's saveToFile() land
+                onTriggered: {
+                    console.log("[SELFTEST-INSETS] done - cards grabbed to insets_*.png")
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestLineStepStage
+                running: typeof SelfTestLineStep !== "undefined" && SelfTestLineStep
+                interval: 2600          // let the first frame land
+                onTriggered: {
+                    if (!window.setReadingScrollMode(true, "linestep"))
+                        console.log("[SELFTEST-LINESTEP] FAIL not-scroll — the walk needs Scroll mode")
+                    const words = ["alpha", "bravo", "charlie", "delta", "echo",
+                                   "foxtrot", "golf", "hotel", "india", "juliet"]
+                    const slides = []
+                    // 24 pages: more than the run's own window (4 pages each way), so the
+                    // walk makes the window SLIDE — see this scenario's header comment.
+                    for (let p = 0; p < 24; ++p) {
+                        let body = "p" + (p + 1) + " "
+                        for (let i = 0; i < 12; ++i)
+                            body += words[(i + p) % words.length] + " "
+                        slides.push({ valid: true, title: "Probe " + (p + 1), body: body,
+                                      blocks: [], background: "" })
+                    }
+                    selfTestLineStepSlides = slides
+                    LiveOutputService.stageSlideSet("LineStep probe", slides, 0)
+                    console.log("[SELFTEST-LINESTEP] staged " + slides.length + " page(s)"
+                                + " mode=" + (LiveOutputService.scrollMode ? "scroll" : "slide"))
+                    selfTestLineStepTick.restart()
+                    selfTestLineStepSample.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestShowTimerStage
+                running: typeof SelfTestShowTimer !== "undefined" && SelfTestShowTimer
+                interval: 3200
+                repeat: false
+                onTriggered: {
+                    const shows = ShowService.libraryShows
+                    let found = null
+                    for (let i = 0; i < shows.length; ++i) {
+                        const s = shows[i]
+                        if (String(s.name ?? "") === window.stShowName
+                                || String(s.path ?? "").indexOf(window.stShowName) >= 0) { found = s; break }
+                    }
+                    if (!found) {
+                        console.log("[SELFTEST-SHOWTIMER] FAIL noshow name='" + window.stShowName + "'")
+                        SelfTest.quit(); return
+                    }
+                    window.stShow = found
+                    window.stStart = Date.now()
+                    console.log("[SELFTEST-SHOWTIMER] opening '" + found.name + "' path=" + found.path)
+                    showScreen.centerItem = { type: "show", ref: found.path, name: found.name,
+                                              category: found.category ?? "", layout: "" }
+                    selfTestShowTimerPoll.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestShowTimerPoll
+                interval: 120
+                repeat: true
+                onTriggered: {
+                    const sc = SelfTest.findItem("selfTestShowCenter")
+                    if (!sc)
+                        return
+                    if (window.stStep === 0) {
+                        if (sc.show === null || !sc.slides || sc.slides.length === 0)
+                            return
+                        window.stLoadMs = Date.now() - window.stStart
+                        console.log("[SELFTEST-SHOWTIMER] loaded slides=" + sc.slides.length + " loadMs=" + window.stLoadMs)
+
+                        SelfTest.grab("selfTestShowCenter", "showtimer_center_loaded.png")
+                        ShowService.setNextTimer(String(window.stShow.path), 2)
+                        window.stStep = 1
+                        selfTestShowTimerWait.restart()
+                        return
+                    }
+                    if (window.stStep === 2) {
+                        if (sc.show === null || !sc.slides || sc.slides.length === 0)
+                            return
+                        window.stAnyTimer = sc.slides.some((s) => (s.nextTimer ?? 0) > 0)
+                        console.log("[SELFTEST-SHOWTIMER] reloaded slides=" + sc.slides.length + " anyTimer=" + window.stAnyTimer)
+                        const t0 = Date.now()
+                        LiveOutputService.stageSlideSet(String(window.stShow.name), [sc.slides[0]], 0)
+                        LiveOutputService.goLive()
+                        window.stTakeMs = Date.now() - t0
+                        console.log("[SELFTEST-SHOWTIMER] staged+goLive takeMs=" + window.stTakeMs + " live=" + LiveOutputService.live)
+                        window.stStep = 3
+                        return
+                    }
+                    if (window.stStep === 3) {
+                        if (!LiveOutputService.live)
+                            return
+                        window.stLastIndex = LiveOutputService.onAirIndex
+                        window.stLastTitle = String(LiveOutputService.onAirTitle)
+                        window.stStart = Date.now()
+                        window.stTicks = 0
+                        window.stAdvances = 0
+                        if (!LiveOutputService.autoAdvancing)
+                            LiveOutputService.toggleAutoAdvance()
+                        console.log("[SELFTEST-SHOWTIMER] armed advancing=" + LiveOutputService.autoAdvancing
+                                    + " index=" + window.stLastIndex + " total=" + LiveOutputService.onAirTotal)
+                        SelfTest.grab("selfTestShowCenter", "showtimer_center_live.png")
+                        SelfTest.grab("selfTestMonitorWall", "showtimer_wall_0.png")
+                        window.stStep = 4
+                        selfTestShowTimerPoll.stop()
+                        selfTestShowTimerSample.restart()
+                        return
+                    }
+                }
+            }
+
+            Timer {
+                id: selfTestShowTimerSample
+                interval: 250
+                repeat: true
+                onTriggered: {
+                    const idx = LiveOutputService.onAirIndex
+                    const title = String(LiveOutputService.onAirTitle)
+                    window.stTicks += 1
+                    if (window.stTicks === 8)
+                        SelfTest.grab("selfTestShowCenter", "showtimer_center_filled.png")
+                    // A single on-air pick steps by REPLACING the set with the next slide, so onAirIndex stays
+                    // 0..0; the change is the slide TITLE. Either signal counts as the show advancing.
+                    if (title !== window.stLastTitle || idx !== window.stLastIndex) {
+                        window.stAdvances += 1
+                        if (window.stFirstAdvanceMs < 0)
+                            window.stFirstAdvanceMs = Date.now() - window.stStart
+                        console.log("[SELFTEST-SHOWTIMER] advance " + window.stAdvances + " index="
+                                    + window.stLastIndex + "->" + idx + " title='" + window.stLastTitle
+                                    + "'->'" + title + "' at " + (Date.now() - window.stStart) + " ms")
+                        window.stLastIndex = idx
+                        window.stLastTitle = title
+                        SelfTest.grab("selfTestMonitorWall", "showtimer_wall_" + window.stAdvances + ".png")
+                    }
+                    if (window.stTicks >= 32) {   // 8 s
+                        selfTestShowTimerSample.stop()
+                        const pass = window.stAdvances >= 1
+                        console.log("[SELFTEST-SHOWTIMER] result=" + (pass ? "PASS" : "FAIL")
+                                    + " advances=" + window.stAdvances
+                                    + " firstAdvanceMs=" + window.stFirstAdvanceMs
+                                    + " loadMs=" + window.stLoadMs
+                                    + " takeMs=" + window.stTakeMs
+                                    + " anyTimer=" + window.stAnyTimer)
+                        SelfTest.quit()
+                    }
+                }
+            }
+
+            Timer {
+                id: selfTestTableWalkOpen
+                running: typeof SelfTestTableWalk !== "undefined" && SelfTestTableWalk
+                interval: 70000
+                onTriggered: {
+                    console.log("[SELFTEST-TABLEWALK] query=" + JSON.stringify(window.twQuery))
+                    quickSearch.openSearch()
+                    selfTestTableWalkQuery.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestTableWalkQuery
+                interval: 3000
+                repeat: true
+                onTriggered: {
+                    if (window.twTries === 0 || window.twTries % 5 === 0) {
+                        quickSearch.query = window.twQuery
+                        quickSearch.refresh()
+                    }
+                    ++window.twTries
+                    const r = window.twExpectBible
+                        ? quickSearch.results.find((result) => result.kind === "bible")
+                        : (quickSearch.results.length > 0 ? quickSearch.results[0] : null)
+                    if (r) {
+                        selfTestTableWalkQuery.stop()
+                        console.log("[SELFTEST-TABLEWALK] picking kind=" + r.kind + " verse=" + r.verse
+                                    + " title=" + JSON.stringify(String(r.title)))
+                        quickSearch.choose(r)
+                        selfTestTableWalkSettle.restart()
+                    } else if (window.twTries >= 25 && !(quickSearch.searchPending && window.twTries < 200)) {
+                        // (a search still running is not "no results": on a busy or profiled machine the Table
+                        // can take minutes to load, so a pending search keeps waiting, up to 10 minutes)
+                        selfTestTableWalkQuery.stop()
+                        console.log("[SELFTEST-TABLEWALK] FAIL no-results after " + window.twTries
+                                    + " expectedKind=" + (window.twExpectBible ? "bible" : "any")
+                                    + " tries token=" + quickSearch.searchToken
+                                    + " pending=" + quickSearch.searchPending
+                                    + " kinds=" + JSON.stringify(quickSearch.results.slice(0, 5)
+                                                                 .map((result) => result.kind))
+                                    + " dialogVisible=" + quickSearch.visible)
+                        SelfTest.quit()
+                    }
+                }
+            }
+
+            // The pane has a selection once the result is opened; taking it is the pane's
+            // OWN play (the Enter key's body), which stages the whole chapter as the pick.
+            Timer {
+                id: selfTestTableWalkSettle
+                interval: 3000
+                onTriggered: {
+                    const pane = window.twPane()
+                    if (window.twExpectBible && pane) {
+                        const ref = pane.adapter.resolve(window.twQuery, pane.sourceId)
+                        if (!ref.bookId) {
+                            if (++window.twBibleSettleTries < 20) {
+                                selfTestTableWalkSettle.restart()
+                                return
+                            }
+                            console.log("[SELFTEST-TABLEWALK] FAIL bible-reference-not-resolved query="
+                                        + JSON.stringify(window.twQuery))
+                            SelfTest.quit()
+                            return
+                        }
+                        if (window.twExpectedBibleRef === null) {
+                            window.twExpectedBibleRef = ref
+                            pane.goTo(ref)
+                            selfTestTableWalkSettle.restart()
+                            return
+                        }
+                        if (!pane.book || pane.book.id !== ref.bookId
+                                || pane.chapterNumber !== Number(ref.chapter)
+                                || pane.chapterLoading || pane.selected.length === 0) {
+                            if (++window.twBibleSettleTries < 20) {
+                                selfTestTableWalkSettle.restart()
+                                return
+                            }
+                            console.log("[SELFTEST-TABLEWALK] FAIL bible-reference-not-open query="
+                                        + JSON.stringify(window.twQuery)
+                                        + " book=" + (pane.book ? pane.book.id : "-")
+                                        + " chapter=" + pane.chapterNumber)
+                            SelfTest.quit()
+                            return
+                        }
+                    }
+                    if (!pane || !pane.book || pane.selected.length === 0) {
+                        console.log("[SELFTEST-TABLEWALK] FAIL no-pick pane=" + (pane ? "yes" : "no")
+                                    + " book=" + (pane && pane.book ? pane.book.id : "-")
+                                    + " selected=" + (pane ? JSON.stringify(pane.selected) : "[]"))
+                        SelfTest.quit()
+                        return
+                    }
+                    if (!window.setReadingScrollMode(true, "tablewalk"))
+                        console.log("[SELFTEST-TABLEWALK] FAIL not-scroll — the walk needs Scroll mode")
+                    pane.playPicked()
+                    if (window.twPreview) {
+                        twPreviewCheck.restart()   // single click vs double click: the pane preview's size (nothing live)
+                        return
+                    }
+                    if (window.twGoLive)
+                        LiveOutputService.goLive()
+                    window.twRewound = 0
+                    selfTestTableWalkRewind.restart()
+                }
+            }
+
+            Timer {
+                id: twPreviewCheck
+                interval: 2500
+                property int stage: 0
+                property real single: 0
+                repeat: true
+                function previewFit() {
+                    const dp = SelfTest.findItem("selfTestPanePreviewtable")
+                    return dp ? Number(dp.readingFitSize) : -1
+                }
+                onTriggered: {
+                    const pane = window.twPane()
+                    if (!pane) { console.log("[SELFTEST-TABLEWALK] previewfit FAIL no-pane"); twPreviewCheck.stop(); SelfTest.quit(); return }
+                    if (stage === 0) {
+                        // NOTHING STAGED: the pick that opened the pane is cleared, so the click below is a bare selection
+                        LiveOutputService.stageSlideSet("", [], 0)
+                        stage = 1
+                        return
+                    }
+                    if (stage === 1) {
+                        console.log("[SELFTEST-TABLEWALK] previewfit live=" + LiveOutputService.live + " scroll=" + LiveOutputService.scrollMode
+                                    + " budgetFitBefore=" + LiveOutputService.readingBudgetFitActive
+                                    + " clicked=" + pane.selfTestClickRow(5))
+                        stage = 2
+                        return
+                    }
+                    if (stage === 2) {
+                        single = previewFit()
+                        console.log("[SELFTEST-TABLEWALK] previewfit single=" + single.toFixed(2)
+                                    + " budgetFit=" + LiveOutputService.readingBudgetFitActive)
+                        pane.selfTestDoubleClickRow(5)
+                        stage = 3
+                        return
+                    }
+                    const dbl = previewFit()
+                    console.log("[SELFTEST-TABLEWALK] previewfit double=" + dbl.toFixed(2) + " single=" + single.toFixed(2)
+                                + " same=" + (Math.abs(dbl - single) < 0.6) + " budgetFit=" + LiveOutputService.readingBudgetFitActive)
+                    twPreviewCheck.stop()
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestModalFitOpen
+                running: typeof SelfTestModalFit !== "undefined" && SelfTestModalFit
+                interval: 2500          // let the first QML frame land, as the inset test does
+                onTriggered: {
+                    window.settingsSection = "general"
+                    settingsScrim.visible = true
+                    selfTestModalFitLaunch.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestSplitDrag
+                running: typeof SelfTestSplit !== "undefined" && SelfTestSplit
+                interval: 2500          // let the main screen finish laying out
+                onTriggered: {
+                    const strip = SelfTest.findItem("selfTestProjectSplit")
+                    if (!strip) {
+                        console.log("[SELFTEST-SPLIT] split MISSING saved=false")
+                        SelfTest.quit()
+                        return
+                    }
+                    window.splitBefore = Number(SettingsService.values["session.projectsColumnWidth"] ?? -1)
+                    const h = SelfTest.itemCenter("selfTestProjectSplit")
+                    SelfTest.move(8, 8)
+                    SelfTest.press(h.x, h.y)
+                    SelfTest.move(h.x + 20, h.y)
+                    SelfTest.move(h.x + 40, h.y)
+                    SelfTest.move(h.x + 60, h.y)
+                    SelfTest.move(h.x + 80, h.y)
+                    SelfTest.release(h.x + 80, h.y)
+                    console.log("[SELFTEST-SPLIT] dragged override=" + Math.round(showScreen.projectsColumnOverride))
+                    selfTestSplitCheck.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestSplitCheck
+                interval: 2000          // the 500ms save timer, then the store write
+                onTriggered: {
+                    const after = Number(SettingsService.values["session.projectsColumnWidth"] ?? -1)
+                    console.log("[SELFTEST-SPLIT] split before=" + window.splitBefore + " after=" + after
+                                + " saved=" + (after > 0 && after !== window.splitBefore))
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestPillBoot
+                running: typeof SelfTestPill !== "undefined" && SelfTestPill
+                interval: 15000
+                onTriggered: selfTestPill.start()
+            }
+
+            Timer {
+                id: selfTestPill
+                running: false
+                interval: 2500          // a click, then its deferred model write, per tick
+                repeat: true
+                onTriggered: {
+                    if (window.pillCase >= window.pillCases.length) {
+                        if (!window.pillCleaning) {
+                            if (window.pillAddedVideo >= 0
+                                    && VideoSourceListModel.getSource(window.pillAddedVideo).name
+                                       === "SelfTest Pill Media")
+                                VideoSourceListModel.removeSource(window.pillAddedVideo)
+                            if (window.pillAddedBus >= 0
+                                    && BusListModel.getBus(window.pillAddedBus).name === "SelfTest Pill Bus")
+                                BusListModel.removeBus(window.pillAddedBus)
+                            window.pillCleaning = true
+                            return
+                        }
+                        selfTestPill.stop()
+                        let verdict = ""
+                        for (let i = 0; i < window.pillCases.length; ++i) {
+                            const n = window.pillCases[i].name
+                            verdict += (verdict === "" ? "" : " ") + n
+                                       + "=" + (window.pillResults[n] === true ? "PASS" : "FAIL")
+                        }
+                        console.log("[SELFTEST-PILL] result " + verdict)
+                        SelfTest.quit()
+                        return
+                    }
+                    const c = window.pillCases[window.pillCase]
+                    if (window.pillStep === 0) {
+                        if (!SelfTest.findItem("selfTestMediaPane")) {
+                            console.log("[SELFTEST-PILL] pane=missing")
+                            window.pillResults[c.name] = false
+                            window.pillCase = window.pillCases.length
+                            return
+                        }
+                        if (!window.pillOpenPane())
+                            return              // next tick: the pane is coming up
+                        if (BusListModel.rowCount() === 0) {
+                            BusListModel.addBus("SelfTest Pill Bus", "audio")
+                            window.pillAddedBus = BusListModel.rowCount() - 1
+                        }
+                        window.pillRow = BusListModel.rowCount() - 1
+                        {
+                            const pane = SelfTest.findItem("selfTestMediaPane")
+                            if (pane) {
+                                try {
+                                    const pillBusId = Number(BusListModel.getBus(window.pillRow).id)
+                                    pane.toggleBusMonitorPreview(window.pillRow)
+                                    const opened = pane.busMonitorAudioBusId === pillBusId
+                                    const taps = pane.meteredLabels.length
+                                    pane.toggleBusMonitorPreview(window.pillRow)
+                                    console.log("[SELFTEST-PILL] busmon bus=" + window.pillRow
+                                                + " id=" + pillBusId
+                                                + " opened=" + opened + " audioTaps=" + taps
+                                                + " released=" + (pane.busMonitorAudioBusId === -1))
+                                } catch (e) {
+                                    console.log("[SELFTEST-PILL] busmon bus=" + window.pillRow
+                                                + " threw: " + e)
+                                }
+                            }
+                        }
+                        if (!SelfTest.itemVisible(window.pillItemName(0)))
+                            return
+                        window.pillBefore = [window.pillGain(0), window.pillGain(1)]
+                        // Both sides open to begin with: "clicking L closes L" needs L open.
+                        window.pillSet(0, 1.0)
+                        window.pillSet(1, 1.0)
+                        window.pillBy = ""
+                        window.pillClickTries = 0
+                        window.pillSetupTries = 0
+                        window.pillStep = 1
+                        return
+                    }
+                    if (window.pillStep === 1) {
+                        if (!SelfTest.itemVisible(window.pillItemName(0))) {
+                            // The card scrolled away or the roster changed under us: go
+                            // back to setup rather than clicking at a stale point.
+                            window.pillSetupTries = 0
+                            window.pillStep = 0
+                            return
+                        }
+                        // The driver raises the window first, so this is a REAL click
+                        // delivered to this control (see SelfTestDriver::activate).
+                        SelfTest.activate()
+                        SelfTest.clickItem(window.pillItemName(0))
+                        window.pillBy = "click"
+                        window.pillClickTries++
+                        window.pillStep = 2
+                        return
+                    }
+                    if (window.pillStep === 2) {
+                        if (Db.isChannelOff(window.pillGain(0))) {   // the click landed
+                            window.pillReadCase()
+                            window.pillStep = 0
+                            window.pillCase++
+                            return
+                        }
+                        if (window.pillClickTries < 3) {
+                            window.pillStep = 1
+                            return
+                        }
+                        if (window.pillBy === "click") {
+                            const pill = SelfTest.findItem(window.pillItemName(0))
+                            window.pillBy = "toggled()"
+                            if (pill) {
+                                try { pill.toggled() }
+                                catch (e) { window.pillBy = "toggled() failed: " + e }
+                            } else {
+                                window.pillBy = "pillMissing"
+                            }
+                            window.pillStep = 3
+                            return
+                        }
+                        window.pillReadCase()       // nothing moved at all: it fails
+                        window.pillStep = 0
+                        window.pillCase++
+                        return
+                    }
+                    window.pillReadCase()           // the fallback's reading
+                    window.pillStep = 0
+                    window.pillCase++
+                }
+            }
+
+            Timer {
+                id: selfTestNewBus
+                running: typeof SelfTestNewBus !== "undefined" && SelfTestNewBus
+                interval: 8000          // boot, then the rosters' own restore
+                onTriggered: selfTestNewBusTick.start()
+            }
+
+            Timer {
+                id: selfTestBusLightBoot
+                running: typeof SelfTestBusLight !== "undefined" && SelfTestBusLight
+                interval: 15000         // boot, then the rosters' own restore
+                onTriggered: selfTestBusLight.start()
+            }
+
+            Timer {
+                id: selfTestBusLightGrabTail
+                running: typeof SelfTestBusLight !== "undefined" && SelfTestBusLight
+                            && window.busLightStep === 3
+                interval: 2500         // the grab's ready signal, then its save
+                onTriggered: window.busLightFinish("")
+            }
+
+            Timer {
+                id: selfTestMediaMeterStart
+                running: typeof SelfTestMediaMeter !== "undefined" && SelfTestMediaMeter
+                // Boot AND the rosters' own restore, which retries on the event loop —
+                // the same wait the pill scenario uses before it touches a roster.
+                interval: 15000
+                onTriggered: selfTestMediaMeter.start()
+            }
+
+            Timer {
+                id: selfTestMediaMeter
+                running: false
+                interval: 700            // several samples inside one system sound's worth of audio
+                repeat: true
+                onTriggered: {
+                    const files = window.mediaMeterFileList()
+                    if (window.mediaMeterPhase === 0) {
+                        for (let r = VideoSourceListModel.rowCount() - 1; r >= 0; --r) {
+                            const n = VideoSourceListModel.getSource(r).name
+                            if (n === "SelfTest Meter Live" || n === "SelfTest Meter Silent")
+                                VideoSourceListModel.removeSource(r)
+                        }
+                        window.mediaMeterFile = files[0]
+                        window.mediaMeterEndFile = window.mediaMeterFile
+                        const before = VideoSourceListModel.rowCount()
+                        VideoSourceListModel.addSourceWith("SelfTest Meter Live", "media",
+                                                           window.mediaMeterFile, 100, false)
+                        window.mediaMeterLiveRow = before
+                        VideoSourceListModel.addSourceWith("SelfTest Meter Silent", "media",
+                                                           window.mediaMeterMissingFile,
+                                                           window.mediaMeterMissingLevel, false)
+                        window.mediaMeterSilentRow = before + 1
+                        window.openSettings("av")
+                        window.mediaMeterPhase = 1
+                        return
+                    }
+                    if (window.mediaMeterPhase === 1) {
+                        if (!SelfTest.findItem("selfTestAvBoard"))
+                            return
+                        if (window.mediaMeterBar(window.mediaMeterLiveRow) < 0
+                                || window.mediaMeterBar(window.mediaMeterSilentRow) < 0)
+                            return
+                        console.log("[SELFTEST-MEDIAMETER] measuring file=" + window.mediaMeterFile
+                                    + " liveRow=" + window.mediaMeterLiveRow
+                                    + " silentRow=" + window.mediaMeterSilentRow)
+                        window.mediaMeterPhase = 2
+                        return
+                    }
+                    if (window.mediaMeterPhase === 2) {
+                        const live = window.mediaMeterBar(window.mediaMeterLiveRow)
+                        const silent = window.mediaMeterBar(window.mediaMeterSilentRow)
+                        if (live > window.mediaMeterLiveMax)
+                            window.mediaMeterLiveMax = live
+                        if (silent > window.mediaMeterSilentMax)
+                            window.mediaMeterSilentMax = silent
+                        const dLive = window.mediaMeterDialog(window.mediaMeterLiveRow,
+                                                              window.mediaMeterFile, 100)
+                        const dSilent = window.mediaMeterDialog(window.mediaMeterSilentRow,
+                                                                window.mediaMeterMissingFile,
+                                                                window.mediaMeterMissingLevel)
+                        if (dLive !== null && dSilent !== null) {
+                            window.mediaMeterDialogSeen = true
+                            if (dLive > window.mediaMeterLiveDialogMax)
+                                window.mediaMeterLiveDialogMax = dLive
+                            if (dSilent > window.mediaMeterSilentDialogMax)
+                                window.mediaMeterSilentDialogMax = dSilent
+                        }
+                        window.mediaMeterSamples++
+                        if (window.mediaMeterLiveMax === 0 && window.mediaMeterSamples % 3 === 0
+                                && window.mediaMeterSamples < 15) {
+                            window.mediaMeterFilePick = (window.mediaMeterFilePick + 1) % files.length
+                            window.mediaMeterFile = files[window.mediaMeterFilePick]
+                            window.mediaMeterEndFile = window.mediaMeterFile
+                            VideoSourceListModel.setSublabel(window.mediaMeterLiveRow,
+                                                             window.mediaMeterFile)
+                            console.log("[SELFTEST-MEDIAMETER] no level yet - moving the live row to "
+                                        + window.mediaMeterFile)
+                        }
+                        if (window.mediaMeterSamples < 18)
+                            return
+                        window.mediaMeterPhase = 3
+                        return
+                    }
+                    if (window.mediaMeterPhase === 3) {
+                        const live = window.mediaMeterLiveMax > 0 ? "PASS" : "FAIL"
+                        const silent = window.mediaMeterSilentMax === 0
+                                       && window.mediaMeterMissingLevel > 0 ? "PASS" : "FAIL"
+                        let agree = "SKIP"
+                        if (window.mediaMeterDialogSeen)
+                            agree = (Math.abs(window.mediaMeterLiveMax - window.mediaMeterLiveDialogMax)
+                                        <= 0.5
+                                     && Math.abs(window.mediaMeterSilentMax
+                                                 - window.mediaMeterSilentDialogMax) <= 0.5)
+                                    ? "PASS" : "FAIL"
+                        console.log("[SELFTEST-MEDIAMETER] file=" + window.mediaMeterEndFile
+                                    + " samples=" + window.mediaMeterSamples
+                                    + " barLive=" + window.mediaMeterLiveMax.toFixed(2)
+                                    + " barSilent=" + window.mediaMeterSilentMax.toFixed(2)
+                                    + " dialogLive=" + window.mediaMeterLiveDialogMax.toFixed(2)
+                                    + " dialogSilent=" + window.mediaMeterSilentDialogMax.toFixed(2)
+                                    + " storedSilent=" + window.mediaMeterMissingLevel
+                                    + " oldFill="
+                                    + Math.round(Db.pct(window.mediaMeterMissingLevel) * 100) + "%")
+                        console.log("[SELFTEST-MEDIAMETER] result live=" + live
+                                    + " silent=" + silent + " agree=" + agree)
+                        window.mediaMeterPhase = 4
+                        return
+                    }
+                    if (window.mediaMeterPhase === 4) {
+                        if (window.mediaMeterSilentRow >= 0
+                                && VideoSourceListModel.getSource(window.mediaMeterSilentRow).name
+                                   === "SelfTest Meter Silent")
+                            VideoSourceListModel.removeSource(window.mediaMeterSilentRow)
+                        if (window.mediaMeterLiveRow >= 0
+                                && VideoSourceListModel.getSource(window.mediaMeterLiveRow).name
+                                   === "SelfTest Meter Live")
+                            VideoSourceListModel.removeSource(window.mediaMeterLiveRow)
+                        window.mediaMeterPhase = 5
+                        return
+                    }
+                    selfTestMediaMeter.stop()
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestOpenDialog
+                running: typeof SelfTestOpen !== "undefined" && SelfTestOpen
+                interval: 45000
+                onTriggered: {
+                    const t0 = Date.now()
+                    quickSearch.openSearch()
+                    console.log("[SELFTEST-OPEN] dialog open=" + (Date.now() - t0) + "ms")
+                    selfTestOpenQuery.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestOpenQuery
+                interval: 2000
+                repeat: true
+                onTriggered: {
+                    const t0 = Date.now()
+                    quickSearch.query = "64-0617 54"
+                    quickSearch.refresh()
+                    window.openTestTries++
+                    console.log("[SELFTEST-OPEN] query try=" + window.openTestTries
+                                + " refresh=" + (Date.now() - t0) + "ms")
+                    if (quickSearch.results.length > 0) {
+                        const r = quickSearch.results[0]
+                        selfTestOpenQuery.stop()
+                        console.log("[SELFTEST-OPEN] picking kind=" + r.kind + " verse=" + r.verse + " title=" + r.title)
+                        window.openTestT0 = Date.now()
+                        quickSearch.choose(r)
+                        selfTestOpenCheck.restart()
+                    } else if (window.openTestTries >= 20) {
+                        selfTestOpenQuery.stop()
+                        console.log("[SELFTEST-OPEN] no results after " + window.openTestTries + " tries")
+                        SelfTest.quit()
+                    }
+                }
+            }
+
+            Timer {
+                id: selfTestOpenCheck
+                interval: 2500
+                onTriggered: {
+                    const pane = SelfTest.findItem("selfTestTablePane")
+                    console.log("[SELFTEST-OPEN] state pane=" + (pane && pane.book ? pane.book.id : "-")
+                                + ":" + (pane ? pane.chapterNumber : "-") + " verses=" + (pane ? pane.chapterVerses.length : -1)
+                                + " selected=" + (pane ? JSON.stringify(pane.selected) : "[]")
+                                + " total=" + (Date.now() - window.openTestT0) + "ms")
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestSearchProbe
+                running: typeof SelfTestSearchProbe !== "undefined" && SelfTestSearchProbe !== ""
+                interval: 40000   // boot and the sermon indexing
+                repeat: true
+                onTriggered: {
+                    if (window.probeStep === 0) {
+                        quickSearch.openSearch()
+                        if (quickSearch.exact) quickSearch.toggleExact()
+                        quickSearch.query = SelfTestSearchProbe
+                        quickSearch.refresh()
+                        window.probeStep = 1
+                        selfTestSearchProbe.interval = 6000
+                    } else if (window.probeStep === 1) {
+                        window.probeDump("loose")
+                        quickSearch.toggleExact()
+                        quickSearch.refresh()
+                        window.probeStep = 2
+                    } else if (window.probeStep === 2) {
+                        window.probeDump("locked")
+                        selfTestSearchProbe.stop()
+                        SelfTest.quit()
+                    }
+                }
+            }
+
+            Timer {
+                id: selfTestExactOpen
+                running: typeof SelfTestExact !== "undefined" && SelfTestExact
+                // Waits out boot AND the background sermon indexing (see the open test).
+                interval: 45000
+                onTriggered: {
+                    quickSearch.openSearch()
+                    quickSearch.query = window.exactProbeWord
+                    quickSearch.refresh()
+                    window.exactPhase = 0
+                    window.exactTries = 0
+                    window.exactDone = false
+                    window.exactDone2 = false
+                    window.exactDone3 = false
+                    selfTestExactPoll.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestExactPoll
+                interval: 2000
+                repeat: true
+                onTriggered: {
+                    window.exactTries++
+                    const rows = window.exactSermonRows()
+                    if (window.exactPhase === 0) {
+                        if (rows.length === 0 && window.exactTries < 25) {
+                            quickSearch.refresh()   // still indexing: ask again
+                            return
+                        }
+                        console.log("[SELFTEST-EXACT] unlocked word=" + window.exactProbeWord
+                                    + " rows=" + rows.length
+                                    + " violations=" + window.exactViolations(rows)
+                                    + " all=" + quickSearch.results.length
+                                    + window.exactDiag(rows))
+                        SelfTest.clickItem("selfTestSearchExactLock")
+                        window.exactPhase = 1
+                        window.exactTries = 0
+                        return
+                    }
+                    if (window.exactTries < 2) {
+                        if (window.exactTries === 1 && window.exactPhase === 1) {
+                            if (quickSearch.exact)
+                                window.exactToggleBy = "click"
+                            else {
+                                window.exactToggleBy = "toggleExact()"
+                                quickSearch.toggleExact()   // the control's own handler
+                            }
+                            console.log("[SELFTEST-EXACT] toggle by=" + window.exactToggleBy
+                                        + " shown=" + quickSearch.shown)
+                        }
+                        return
+                    }
+                    if (window.exactPhase === 1) {
+                        window.exactFilteredLocked = rows.length
+                        console.log("[SELFTEST-EXACT] filtered word=" + window.exactProbeWord
+                                    + " locked=" + (quickSearch.exact === true)
+                                    + " rows=" + rows.length)
+                        window.exactPhase = 2
+                        window.exactTries = 0
+                        quickSearch.query = window.exactRealWord
+                        quickSearch.refresh()   // still locked: the real word, exact
+                        return
+                    }
+                    if (window.exactPhase === 2) {
+                        if (rows.length === 0 && window.exactTries < 8)
+                            return
+                        const bad = window.exactViolations(rows)
+                        console.log("[SELFTEST-EXACT] result word=" + window.exactRealWord
+                                    + " locked=" + (quickSearch.exact === true)
+                                    + " rows=" + rows.length + " violations=" + bad
+                                    + " all=" + quickSearch.results.length
+                                    + " lockedProbe=" + window.exactFilteredLocked)
+                        window.exactPhase = 3
+                        window.exactTries = 0
+                        quickSearch.query = window.exactSentenceWord
+                        quickSearch.refresh()   // still locked: the sentence, as typed
+                        return
+                    }
+                    // phase 3 — the sentence probe's own read, then the pane phase (the
+                    // poll must stop re-reading here: a phase with no exit logs forever)
+                    if (window.exactPhase === 3) {
+                        if (window.exactDone || (rows.length === 0 && window.exactTries < 8))
+                            return
+                        window.exactDone = true
+                        const sentBad = window.exactViolations(rows)
+                        window.exactSentence = { rows: rows.length, bad: sentBad }
+                        console.log("[SELFTEST-EXACT] sentence word=" + window.exactSentenceWord
+                                    + " locked=" + (quickSearch.exact === true)
+                                    + " rows=" + rows.length + " violations=" + sentBad
+                                    + " all=" + quickSearch.results.length
+                                    + window.exactDiag(rows))
+                        window.exactPhase = 4
+                        window.exactTries = 0
+                        quickSearch.query = window.exactTypoWord
+                        quickSearch.refresh()
+                        return
+                    }
+                    if (window.exactPhase === 4 && !window.exactDone2 && window.exactTries >= 2) {
+                        window.exactDone2 = true
+                        const h = SelfTest.findItem("selfTestSearchHint")
+                        window.exactHint = h && h.text !== undefined ? String(h.text) : "(no hint item)"
+                        console.log("[SELFTEST-EXACT] hint locked=" + (quickSearch.exact === true)
+                                    + " text=" + JSON.stringify(window.exactHint))
+                        window.exactPhase = 5
+                        window.exactTries = 0
+                        if (quickSearch.exact)
+                            quickSearch.toggleExact()   // the general (unlocked) case
+                        quickSearch.query = window.exactOrderWord
+                        quickSearch.refresh()
+                    }
+                    // phase 5 — the group-order read, then the pane phase
+                    if (window.exactPhase === 5 && !window.exactDone3 && window.exactTries >= 2) {
+                        if (quickSearch.results.length === 0 && window.exactTries < 8)
+                            return
+                        window.exactDone3 = true
+                        const first = quickSearch.results.length > 0 ? quickSearch.results[0].kind : "-"
+                        const srcWords = String(quickSearch.highlightSource).trim().toLowerCase()
+                            .split(/\s+/).filter((w) => w !== "")
+                        const esc = srcWords.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+                        const re = new RegExp("\\b" + esc.join("\\b\\W+(?:\\w+\\W+){0,2}") + "\\b", "i")
+                        let tablePhrase = false
+                        for (const r of quickSearch.results)
+                            if (r.kind === "table" && re.test(String(window.exactRowText(r))))
+                                tablePhrase = true
+                        console.log("[SELFTEST-EXACT] order locked=" + (quickSearch.exact === true)
+                                    + " first=" + first + " tablePhrase=" + tablePhrase
+                                    + " kinds=" + JSON.stringify(quickSearch.results.slice(0, 5).map((r) => r.kind)))
+                        quickSearch.close()
+                        window.currentView = "show"
+                        showScreen.showInLibrary("table", "")
+                        selfTestExactPane.restart()
+                    }
+                }
+            }
+
+            Timer {
+                id: selfTestExactPane
+                interval: 5000   // let the pane build its view + library first
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    if (!p) {
+                        console.log("[SELFTEST-EXACT] pane missing — the pane lock was not exercised")
+                        SelfTest.quit()
+                        return
+                    }
+                    p.searching = true
+                    p.exact = false
+                    p.runSearch(window.exactProbeWord)
+                    selfTestExactPaneLoose.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestExactPaneLoose
+                interval: 5000
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    window.exactPaneLoose = p.searchResults.length
+                    p.toggleExact()   // the pill padlock's own handler
+                    p.runSearch(window.exactProbeWord)
+                    selfTestExactPaneLocked.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestExactPaneLocked
+                interval: 5000
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    console.log("[SELFTEST-EXACT] pane locked=" + (p.exact === true)
+                                + " loose=" + window.exactPaneLoose
+                                + " exactRows=" + p.searchResults.length)
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestScopeOpen
+                running: typeof SelfTestScopeLock !== "undefined" && SelfTestScopeLock
+                // Waits out boot AND the background sermon indexing.
+                interval: 45000
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    if (!p) {
+                        console.log("[SELFTEST-SCOPE] table pane missing")
+                        SelfTest.quit()
+                        return
+                    }
+                    p.searching = true
+                    p.exact = false
+                    p.scopeLock = false
+                    p.openBook(0, 1)   // the first year, its first sermon
+                    selfTestScopeGo.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestScopeGo
+                interval: 4000   // the chapter has to load before its scope is real
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    window.scopeOpen = String(p.book.id) + ":" + p.chapterNumber
+                    p.runSearch(window.scopeWord)
+                    selfTestScopeLoose.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestScopeLoose
+                interval: 8000   // the worker answers with the whole-library rows
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    window.scopeLoose = window.scopeMeasure(p.searchResults, p.book.id, p.chapterNumber)
+                    window.scopeReport("table loose", window.scopeLoose, "-", window.scopeOpen)
+                    SelfTest.activate()
+                    SelfTest.clickItem("selfTestChapterLock-table")
+                    window.scopeBy = p.scopeLock === true ? "click" : ""
+                    if (p.scopeLock !== true) {
+                        p.toggleScopeLock()   // the pill's own handler
+                        window.scopeBy = p.scopeLock === true ? "handler" : "missed"
+                    }
+                    p.runSearch(window.scopeWord)
+                    selfTestScopeLocked.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestScopeLocked
+                interval: 8000
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    window.scopeLocked = window.scopeMeasure(p.searchResults, p.book.id, p.chapterNumber)
+                    window.scopeReport("table locked", window.scopeLocked, window.scopeBy, window.scopeOpen)
+                    selfTestScopeScripture.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestScopeScripture
+                interval: 2000
+                onTriggered: {
+                    const s = SelfTest.findItem("selfTestScripturePane")
+                    if (!s || !s.books || s.books.length === 0) {
+                        console.log("[SELFTEST-SCOPE] scripture pane/books missing — table pass only")
+                        console.log("[SELFTEST-SCOPE] result tableLoose=" + window.scopeLoose.places
+                                    + " tableOutside=" + window.scopeLocked.outside
+                                    + " tableRows=" + window.scopeLocked.rows
+                                    + " tableBy=" + window.scopeBy + " scripture=skipped")
+                        SelfTest.quit()
+                        return
+                    }
+                    s.searching = true
+                    s.exact = false
+                    s.scopeLock = false
+                    s.openBook(0, 1)
+                    selfTestScopeScriptureGo.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestScopeScriptureGo
+                interval: 4000
+                onTriggered: {
+                    const s = SelfTest.findItem("selfTestScripturePane")
+                    window.scopeScriptureOpen = String(s.book.id) + ":" + s.chapterNumber
+                    s.runSearch(window.scopeScriptureWord)
+                    selfTestScopeScriptureLoose.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestScopeScriptureLoose
+                interval: 8000
+                onTriggered: {
+                    const s = SelfTest.findItem("selfTestScripturePane")
+                    window.scopeScriptureLoose = window.scopeMeasure(s.searchResults, s.book.id, s.chapterNumber)
+                    window.scopeReport("scripture loose", window.scopeScriptureLoose, "-", window.scopeScriptureOpen)
+                    SelfTest.activate()
+                    SelfTest.clickItem("selfTestChapterLock-scripture")
+                    window.scopeScriptureBy = s.scopeLock === true ? "click" : ""
+                    if (s.scopeLock !== true) {
+                        s.toggleScopeLock()
+                        window.scopeScriptureBy = s.scopeLock === true ? "handler" : "missed"
+                    }
+                    s.runSearch(window.scopeScriptureWord)
+                    selfTestScopeScriptureLocked.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestScopeScriptureLocked
+                interval: 8000
+                onTriggered: {
+                    const s = SelfTest.findItem("selfTestScripturePane")
+                    window.scopeScriptureLocked = window.scopeMeasure(s.searchResults, s.book.id, s.chapterNumber)
+                    window.scopeReport("scripture locked", window.scopeScriptureLocked, window.scopeScriptureBy,
+                                       window.scopeScriptureOpen)
+                    console.log("[SELFTEST-SCOPE] result tableLoose=" + window.scopeLoose.places
+                                + " tableOutside=" + window.scopeLocked.outside
+                                + " tableRows=" + window.scopeLocked.rows
+                                + " tableBy=" + window.scopeBy
+                                + " tableScope=" + window.scopeOpen
+                                + " scriptureLoose=" + window.scopeScriptureLoose.places
+                                + " scriptureOutside=" + window.scopeScriptureLocked.outside
+                                + " scriptureRows=" + window.scopeScriptureLocked.rows
+                                + " scriptureBy=" + window.scopeScriptureBy
+                                + " scriptureScope=" + window.scopeScriptureOpen)
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestMarkOpen
+                running: typeof SelfTestMark !== "undefined" && SelfTestMark
+                interval: 45000   // boot, the store restore and the background re-index
+                onTriggered: {
+                    const s = SelfTest.findItem("selfTestScripturePane")
+                    if (!s) {
+                        window.markSkip = "scripture pane missing"
+                        window.markReport(false)
+                        SelfTest.quit()
+                        return
+                    }
+                    s.searching = false
+                    s.openBook(0, 1)   // the first Bible, its first book, chapter 1
+                    selfTestMarkGo.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMarkGo
+                interval: 4000   // the chapter has to load before a verse can be marked
+                onTriggered: {
+                    const s = SelfTest.findItem("selfTestScripturePane")
+                    window.markWhere = String(s.sourceId) + " " + String(s.book.id)
+                                        + " " + s.chapterNumber
+                    window.markVerse = window.markPickVerse()
+                    if (window.markVerse === 0) {
+                        window.markSkip = "no unmarked verse in the open chapter"
+                        window.markReport(false)
+                        SelfTest.quit()
+                        return
+                    }
+                    // ---- the star: the row control's own handler, as the interface
+                    // thread feels it (the JSON build AND the write are inside it).
+                    let t0 = Date.now()
+                    s.toggleHighlight(window.markVerse)
+                    window.markMs.on = Date.now() - t0
+                    selfTestMarkOn.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMarkOn
+                interval: 700   // the pane's batched mark map lands on the next revision
+                onTriggered: {
+                    const s = SelfTest.findItem("selfTestScripturePane")
+                    if (s.markFor(window.markVerse).highlight !== true) {
+                        window.markDetail = "the highlight never reached the pane"
+                        window.markReport(false)
+                        SelfTest.quit()
+                        return
+                    }
+                    const t0 = Date.now()
+                    s.toggleHighlight(window.markVerse)
+                    window.markMs.off = Date.now() - t0
+                    selfTestMarkOff.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMarkOff
+                interval: 700
+                onTriggered: {
+                    const s = SelfTest.findItem("selfTestScripturePane")
+                    if (s.markFor(window.markVerse).highlight === true) {
+                        window.markDetail = "the highlight did not clear again"
+                        window.markReport(false)
+                        SelfTest.quit()
+                        return
+                    }
+                    // ---- the note: the editor's own open/save pair, timed.
+                    s.openNoteEditor(window.markVerse)
+                    const t0 = Date.now()
+                    s.saveNoteDraft(window.markNoteText)
+                    window.markMs.note = Date.now() - t0
+                    selfTestMarkNote.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMarkNote
+                interval: 700
+                onTriggered: {
+                    const s = SelfTest.findItem("selfTestScripturePane")
+                    if (s.markFor(window.markVerse).note !== window.markNoteText) {
+                        window.markDetail = "the note never reached the pane"
+                        window.markReport(false)
+                        SelfTest.quit()
+                        return
+                    }
+                    s.openNoteEditor(window.markVerse)
+                    const t0 = Date.now()
+                    s.saveNoteDraft("")   // empty = the delete gesture
+                    window.markMs.noteOff = Date.now() - t0
+                    selfTestMarkDone.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMarkDone
+                interval: 700
+                onTriggered: {
+                    const s = SelfTest.findItem("selfTestScripturePane")
+                    const m = s.markFor(window.markVerse)
+                    if (m.highlight || m.note) {
+                        window.markDetail = "the verse is still marked (highlight="
+                                            + !!m.highlight + " note='" + (m.note || "") + "')"
+                        window.markReport(false)
+                        SelfTest.quit()
+                        return
+                    }
+                    window.markReport(true)
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestPreSplitOpen
+                running: typeof SelfTestPreSplit !== "undefined" && SelfTestPreSplit
+                // Boot AND the background sermon indexing, as the chapter-lock scenario
+                // waits them out.
+                interval: 45000
+                onTriggered: {
+                    window.currentView = "show"
+                    showScreen.showInLibrary("table", "")
+                    selfTestPreSplitOpened.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestPreSplitOpened
+                interval: 1500   // a beat for the tab switch to lay the pane out
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    if (!p || p.books.length === 0) {
+                        console.log("[SELFTEST-PRESPLIT] table pane/books missing — no sermon to cut")
+                        SelfTest.quit()
+                        return
+                    }
+                    window.preSplitRestore = {
+                        split: SettingsService.value("table.splitLongVerses"),
+                        words: SettingsService.value("table.wordsPerSlide")
+                    }
+                    // A budget of 20 words guarantees a sermon paragraph divides (its own
+                    // shipped number is 40, and its paragraphs run to hundreds).
+                    SettingsService.setValue("table.splitLongVerses", true)
+                    SettingsService.setValue("table.wordsPerSlide", 20)
+                    p.searching = false
+                    window.preSplitOpenAt = Date.now()
+                    p.openBook(p.bookIndex === 0 ? 1 : 0, 1)
+                    selfTestPreSplitPoll.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestPreSplitPoll
+                interval: 25
+                repeat: true
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    if (!p || window.preSplitTries++ > 800)
+                        return
+                    // A row ITEM, not just the model: the verse list's own delegate is what the
+                    // operator sees, so its existence is the list having been built.
+                    if (p.chapterLoading || p.chapterVerses.length === 0
+                            || !SelfTest.findItem("selfTestVerseRow_1"))
+                        return
+                    const splitNow = p.mainRows.filter((r) => r.continuation === true).length
+                    if (window.preSplitFacts.openMs < 0) {
+                        window.preSplitFacts.openMs = Date.now() - window.preSplitOpenAt
+                        window.preSplitFacts.openSplit = splitNow
+                    }
+                    if (splitNow !== window.preSplitFacts.lastSplit) {
+                        window.preSplitFacts.lastSplit = splitNow
+                        window.preSplitFacts.lastChangeAt = Date.now()
+                        window.preSplitTries = 0   // an arriving half resets the patience, not the poll
+                        return
+                    }
+                    const lastChange = window.preSplitFacts.lastChangeAt || window.preSplitOpenAt
+                    if (Date.now() - lastChange < 600)
+                        return
+                    window.preSplitFacts.finalSplit = splitNow
+                    window.preSplitFacts.settledMs = Date.now() - window.preSplitOpenAt
+                    selfTestPreSplitPoll.stop()
+                    window.preSplitFacts.hadPick = p.selected.length > 0
+                    p.selected = []
+                    p.previewSlideIndex = 0
+                    const rows = p.mainRows
+                    const split = rows.filter((r) => r.continuation === true)
+                    window.preSplitFacts.rows = rows.length
+                    window.preSplitFacts.split = split.length
+                    console.log("[SELFTEST-PRESPLIT] opened book=" + p.book.name + " " + p.chapterNumber
+                                + " rows=" + rows.length + " splitRows=" + split.length
+                                + " openMs=" + window.preSplitFacts.openMs
+                                + " openSplitRows=" + window.preSplitFacts.openSplit
+                                + " settledMs=" + window.preSplitFacts.settledMs
+                                + " pickedBefore=" + (window.preSplitFacts.hadPick ? 1 : 0)
+                                + " pickedNow=" + p.selected.length)
+                    if (split.length === 0) {
+                        console.log("[SELFTEST-PRESPLIT] result rows=" + rows.length
+                                    + " splitRows=0 openMs=" + window.preSplitFacts.openMs
+                                    + " — the list was NOT divided before the click")
+                        window.preSplitRestoreSettings()
+                        SelfTest.quit()
+                        return
+                    }
+                    window.preSplitOpenRow = split[0]
+                    window.preSplitRowReady = false
+                    p.revealRow(p.mainRows.findIndex((r) => Number(r.number) === Number(split[0].number)
+                                                       && Number(r.partIndex ?? 0) === Number(split[0].partIndex ?? 0)))
+                    SelfTest.activate()
+                    selfTestPreSplitClicked.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestLayoutHeartbeat
+                interval: 16
+                repeat: true
+                running: typeof SelfTestLayout !== "undefined" && SelfTestLayout
+                onTriggered: {
+                    const now = Date.now()
+                    const last = window.layoutProbeBeat
+                    window.layoutProbeBeat = now
+                    if (last <= 0)
+                        return
+                    const lost = (now - last) - 16
+                    if (lost < 8)
+                        return
+                    window.layoutProbeStallSum += lost
+                    if (lost > window.layoutProbeStallMax)
+                        window.layoutProbeStallMax = lost
+                }
+            }
+
+            Timer {
+                id: selfTestLayoutProbe
+                interval: 1000
+                repeat: true
+                running: typeof SelfTestLayout !== "undefined" && SelfTestLayout
+                onTriggered: {
+                    const pending = window.layoutProbePendingStep
+                    const wasScroll = pending !== null && pending !== undefined && pending.scroll !== undefined
+                    if (window.layoutProbePending !== "" && !wasScroll)
+                        EngineBridge.log("info", "LayoutProbe",
+                                         window.layoutProbeLine(window.layoutProbePending,
+                                                                Date.now() - window.layoutProbeT0))
+                    else if (wasScroll) {
+                        if (window.scrollStep !== null && !window.scrollArmed) {
+                            EngineBridge.log("info", "LayoutProbe",
+                                             window.layoutProbeLine(window.layoutProbePending,
+                                                                    Date.now() - window.layoutProbeT0))
+                            selfTestScrollStart.stop()
+                            window.scrollStep = null
+                        }
+                        // The next step's line still has to measure its own step, not what the scroll left
+                        // behind, so the baseline moves here even though nothing was printed.
+                        window.layoutProbePrev = window.layoutProbeSnapshot()
+                    }
+                    window.scrollMeterOn = false
+                    window.layoutProbeStallMax = 0
+                    window.layoutProbeStallSum = 0
+                    if (window.layoutProbeStep >= window.layoutProbeSteps.length) {
+                        const now = window.layoutProbeSnapshot()
+                        EngineBridge.log("info", "LayoutProbe",
+                                         "phase=done showsRows=" + now.showsRows + " showsBuilt=" + now.showsBuilt
+                                         + " mediaRows=" + now.mediaRows + " mediaBuilt=" + now.mediaBuilt
+                                         + " overlayRows=" + now.overlayRows + " overlayBuilt=" + now.overlayBuilt
+                                         + " templateRows=" + now.templateRows + " templateBuilt=" + now.templateBuilt
+                                         + " verseRows=" + now.verseRows + " verseBuilt=" + now.verseBuilt
+                                         + " hitBuilt=" + now.hitBuilt)
+                        SelfTest.quit()
+                        return
+                    }
+                    const step = window.layoutProbeSteps[window.layoutProbeStep++]
+                    window.layoutProbePending = step.tag
+                    window.layoutProbePendingStep = step
+                    window.layoutProbeT0 = Date.now()
+                    // The library dock has to be the view on screen for any of this to lay out
+                    // (see the presplit scenario's own note on the launch state).
+                    if (window.layoutProbeStep === 1)
+                        window.currentView = "show"
+                    if (step.pane !== undefined)
+                        showScreen.showInLibrary(step.pane, step.query === undefined ? "" : step.query)
+                    else if (step.body !== undefined) {
+                        // The pane's OWN search box (see the pane-highlight scenario): the magnifier's
+                        // click reveals it, then the query is typed into it.
+                        const pane = SelfTest.findItem(step.body === "table" ? "selfTestTablePane" : "selfTestScripturePane")
+                        if (pane && step.search === true)
+                            pane.searching = true
+                        const box = SelfTest.findItem("selfTestSearchBox-" + step.body)
+                        if (box)
+                            box.text = step.text
+                    }
+                    if (step.scroll !== undefined) {
+                        window.layoutProbeFlushScroll()
+                        window.scrollListName = step.scroll
+                        window.scrollStep = step
+                        window.scrollFound = false
+                        window.scrollArmed = false
+                        window.scrollLogArmed = false
+                        window.scrollTries = 0
+                        window.scrollMeterReset()
+                        selfTestScrollStart.restart()
+                    }
+                }
+            }
+
+            Timer {
+                id: selfTestPreSplitClicked
+                interval: 250
+                repeat: true
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    const row = window.preSplitOpenRow
+                    const name = window.preSplitRowName(row)
+                    if (!window.preSplitRowReady) {
+                        if (!SelfTest.itemVisible(name)) {
+                            const waited = ++window.preSplitWaitTicks
+                            if (waited % 40 === 0)
+                                console.log("[SELFTEST-PRESPLIT] still waiting for " + name
+                                            + " to be on screen: model=" + p.mainRows.length
+                                            + " rows=" + p.chapterVerses.length
+                                            + " rowAt=" + p.mainRows.findIndex((r) => Number(r.number) === Number(row.number)
+                                                                               && Number(r.partIndex ?? 0) === Number(row.partIndex ?? 0))
+                                            + " paneVisible=" + p.visible
+                                            + " paneSize=" + Math.round(p.width) + "x" + Math.round(p.height)
+                                            + " row1Visible=" + SelfTest.itemVisible("selfTestVerseRow_1")
+                                            + " exists=" + (SelfTest.findItem(name) ? 1 : 0)
+                                            + " selected=" + p.selected.join(","))
+                            if (waited > 240) {
+                                selfTestPreSplitClicked.stop()
+                                console.log("[SELFTEST-PRESPLIT] result rows=" + window.preSplitFacts.rows
+                                            + " splitRows=" + window.preSplitFacts.split
+                                            + " openMs=" + window.preSplitFacts.openMs
+                                            + " openSplitRows=" + window.preSplitFacts.openSplit
+                                            + " finalSplitRows=" + window.preSplitFacts.finalSplit
+                                            + " settledMs=" + window.preSplitFacts.settledMs
+                                            + " agreement=false notclicked=" + name)
+                                window.preSplitRestoreSettings()
+                                SelfTest.quit()
+                            }
+                            return
+                        }
+                        SelfTest.clickItem(name)
+                        window.preSplitRowReady = true
+                        return   // judged from the next tick, once the click has arrived
+                    }
+                    if (p.selected.indexOf(Number(row.number)) < 0 && window.preSplitClickTries++ < 60)
+                        return
+                    selfTestPreSplitClicked.stop()
+                    let part = -1
+                    for (const piece of p.previewSlideParts || [])
+                        if (Number(piece.number) === Number(row.number))
+                            part = Number(piece.partIndex ?? 0)
+                    const agreed = p.selected.indexOf(Number(row.number)) >= 0 && part === Number(row.partIndex)
+                    console.log("[SELFTEST-PRESPLIT] clicked " + window.preSplitRowName(row)
+                                + " selected=" + p.selected.join(",") + " previewPart=" + part)
+                    window.preSplitRestoreSettings()
+                    console.log("[SELFTEST-PRESPLIT] result rows=" + window.preSplitFacts.rows
+                                + " splitRows=" + window.preSplitFacts.split
+                                + " openMs=" + window.preSplitFacts.openMs
+                                + " openSplitRows=" + window.preSplitFacts.openSplit
+                                + " finalSplitRows=" + window.preSplitFacts.finalSplit
+                                + " settledMs=" + window.preSplitFacts.settledMs
+                                + " pickedBefore=" + (window.preSplitFacts.hadPick ? 1 : 0)
+                                + " clickedPart=" + Number(row.partIndex)
+                                + " previewPart=" + part
+                                + " agreement=" + agreed)
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestRank
+                running: typeof SelfTestRank !== "undefined" && SelfTestRank
+                interval: 45000   // boot + the background sermon indexing
+                onTriggered: {
+                    quickSearch.openSearch()
+                    quickSearch.query = window.rankQuery
+                    quickSearch.refresh()
+                    selfTestRankRead.restart()
+                }
+            }
+
+            Connections {
+                target: SearchService
+                function onResultsReady(token, rows) {
+                    if (token !== window.diagSearchToken)
+                        return
+                    console.log("[SELFTEST-RANK] serviceRows=" + rows.length
+                                + " (the service's own answer for the same query)")
+                    selfTestRankDiagWait.stop()
+                    SelfTest.quit()
+                }
+            }
+
+            Connections {
+                target: ShowService
+                function onDocumentJobFinished(token, kind, ok, error, payload) {
+                    if (!(typeof SelfTestShowIo !== "undefined" && SelfTestShowIo))
+                        return
+                    if (kind === "save" && token === window.showIo.saveToken)
+                        window.showIoSaveLanded(ok)
+                    else if (kind === "open" && token === window.showIo.openToken)
+                        window.showIoOpenLanded(ok, (payload && payload.show && payload.show.slides) ? payload.show.slides.length : -1)
+                    else if (kind === "timer" && token === window.showIo.timerToken)
+                        window.showIoTimerLanded(ok)
+                    else if (kind === "saveCopy" && token === window.showIo.copyToken)
+                        window.showIoCopyLanded(ok)
+                }
+            }
+
+            Timer {
+                id: selfTestShowIo
+                running: typeof SelfTestShowIo !== "undefined" && SelfTestShowIo
+                interval: 18000   // boot, then the engine's stores
+                onTriggered: window.showIoBegin()
+            }
+
+            Connections {
+                target: ShowService
+                function onDocumentJobFinished(token, kind, ok) {
+                    if (!(typeof SelfTestQuit !== "undefined" && SelfTestQuit))
+                        return
+                    if (kind !== "save")
+                        return
+                    if (token === window.quitProbe.seedToken) {
+                        window.quitSeeded(ok)
+                    } else if (window.quitProbe.armed) {
+                        // The close-time save's verdict, the one that gates the close.
+                        window.quitLog("saved", "ok=" + ok + " file=" + SettingsService.fileExists("quit_probe.vgr")
+                                       + " closeConfirmed=" + window.closeConfirmed)
+                    }
+                }
+            }
+
+            Timer {
+                id: selfTestQuit
+                running: typeof SelfTestQuit !== "undefined" && SelfTestQuit
+                interval: 18000   // boot, then the engine's stores
+                onTriggered: window.quitBegin()
+            }
+
+            Timer {
+                id: selfTestQuitWatchdog
+                running: typeof SelfTestQuit !== "undefined" && SelfTestQuit
+                interval: 45000
+                onTriggered: {
+                    window.quitLog("timeout", "the window never closed — quitting so the harness reports the hang")
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestScripture
+                running: typeof SelfTestScripture !== "undefined" && SelfTestScripture
+                interval: 22000   // boot, the Bible restore and the sermon indexing
+                onTriggered: {
+                    window.currentView = "show"
+                    showScreen.showInLibrary("scripture", "")
+                    selfTestScriptureFirst.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestScriptureFirst
+                interval: 8000    // the pane's own reads land while the tab comes up
+                onTriggered: {
+                    window.scriptureProbe("first")
+                    const p = SelfTest.findItem("selfTestScripturePane")
+                    if (p)
+                        p.syncSources()   // what a tab switch does to this pane
+                    selfTestScriptureSecond.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestScriptureSecond
+                interval: 5000
+                onTriggered: {
+                    window.scriptureProbe("re-ask")
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestPickLat
+                running: typeof SelfTestPickLat !== "undefined" && SelfTestPickLat
+                interval: 22000      // boot, the Bible restore and the sermon indexing
+                onTriggered: {
+                    window.currentView = "show"
+                    showScreen.showInLibrary("scripture", "")
+                    selfTestPickLatReady.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestPickLatReady
+                interval: 8000       // the pane's own reads land while the tab comes up
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestScripturePane")
+                    const verses = p ? (p.chapterVerses || []) : []
+                    if (!p || verses.length < 2) {
+                        console.log("[SELFTEST-PICKLAT] FAIL no-pane pane=" + (p ? "yes" : "no")
+                                    + " verses=" + verses.length)
+                        SelfTest.quit()
+                        return
+                    }
+                    // The SECOND verse: the first is what a fresh tab already has staged,
+                    // and a pick that changes nothing measures nothing.
+                    const v = verses[1]
+                    window.plNumber = Number(v.number ?? 0)
+                    window.plPart = Number(v.partIndex ?? 0)
+                    window.plNeed = String(v.text ?? "").trim().slice(0, 24)
+                    if (window.plNeed === "") {
+                        console.log("[SELFTEST-PICKLAT] FAIL no-text verse=" + window.plNumber)
+                        SelfTest.quit()
+                        return
+                    }
+                    const t0 = Date.now()
+                    const pickOk = p.stageOutputPart(window.plNumber, window.plPart)
+                    const syncMs = Date.now() - t0
+                    window.plT0 = t0
+                    const hit = window.plLandedOn(window.plNeed)
+                    console.log("[SELFTEST-PICKLAT] kind=scripture verse=" + window.plNumber
+                                + " syncMs=" + syncMs + " pickOk=" + pickOk
+                                + " landedOn=" + (hit === "" ? "none" : hit)
+                                + " tile=" + (SelfTest.findItem("selfTestMonitorTile0") ? "yes" : "missing")
+                                + " staged='" + String(LiveOutputService.stagedName ?? "") + "'"
+                                + " paneRef=" + JSON.stringify(String(p.referenceText ?? ""))
+                                + " allows=" + OutputListModel.activeStyleAllows("scripture")
+                                + " need=" + JSON.stringify(window.plNeed))
+                    if (hit !== "") {
+                        console.log("[SELFTEST-PICKLAT] tileMs=" + (Date.now() - window.plT0)
+                                    + " (the tile already held it when the pick returned)")
+                        selfTestPickLatQuit.restart()   // ...the poll owns the quit otherwise
+                    } else {
+                        selfTestPickLatPoll.restart()
+                    }
+                }
+            }
+
+            Timer {
+                id: selfTestPaneHighlight
+                running: typeof SelfTestPaneHighlight !== "undefined" && SelfTestPaneHighlight
+                interval: 45000   // boot + the background sermon indexing
+                onTriggered: {
+                    window.currentView = "show"
+                    showScreen.showInLibrary("table", "")
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    if (!p) {
+                        console.log("[SELFTEST-PANEHL] table pane missing")
+                        SelfTest.quit()
+                        return
+                    }
+                    const box = SelfTest.findItem("selfTestSearchBox-table")
+                    if (!box) {
+                        console.log("[SELFTEST-PANEHL] pane search box missing")
+                        SelfTest.quit()
+                        return
+                    }
+                    p.searching = true       // the magnifier's click: the box appears
+                    p.exact = false
+                    p.scopeLock = false
+                    box.text = window.paneQuery   // typing — the box's debounce searches
+                    selfTestPaneHighlightRead.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestPaneHighlightRead
+                interval: 12000   // the worker answers with the whole-library rows
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    // The width a row ACTUALLY shows: read it off a rendered row rather
+                    // than assuming one (the row's own text object is named for this).
+                    const probe = SelfTest.findItem("selfTestPaneHitSnippet")
+                    const rowWidth = probe && probe.width > 0 ? probe.width : 700
+                    console.log("[SELFTEST-PANEHL] pass1 query='" + window.paneQuery + "' rowWidth="
+                                + Math.round(rowWidth) + " hint='" + window.paneHint(p) + "'")
+                    const pass1 = window.panePass(p, window.paneQuery, rowWidth)
+                    SelfTest.grab("selfTestTablePane", "panehl_pass1.png")
+                    SelfTest.grab("selfTestPaneHitSnippet", "panehl_row0.png")
+                    selfTestPaneHighlightTypo.pass1 = pass1
+                    selfTestPaneHighlightTypo.restart()
+                }
+            }
+
+            // One beat after the grab request: grabToImage renders asynchronously, so the
+            // query changes only once the picture of pass one is in flight.
+            Timer {
+                id: selfTestPaneHighlightTypo
+                property var pass1: ({ rows: 0, unmarked: 0, firstHitPct: -1, worstHitPct: -1,
+                                       renderedUnmarked: "" })
+                interval: 1500
+                onTriggered: {
+                    const box = SelfTest.findItem("selfTestSearchBox-table")
+                    if (!box) {
+                        console.log("[SELFTEST-PANEHL] pane search box vanished")
+                        SelfTest.quit()
+                        return
+                    }
+                    // Pass two: the same query with a misspelling, typed into the same
+                    // box — the fixer's correction has to reach this pane's hint.
+                    box.text = window.paneTypoQuery
+                    selfTestPaneHighlightTypoRead.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestPaneHighlightTypoRead
+                interval: 14000   // the typo query searches AND resolves afresh
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    const probe = SelfTest.findItem("selfTestPaneHitSnippet")
+                    const rowWidth = probe && probe.width > 0 ? probe.width : 700
+                    const hint = window.paneHint(p)
+                    const hintItem = SelfTest.findItem("selfTestPaneSearchHint-table")
+                    const hintShown = hintItem ? (hintItem.visible && hintItem.text !== "") : false
+                    console.log("[SELFTEST-PANEHL] pass2 query='" + window.paneTypoQuery
+                                + "' hint='" + hint + "' hintShown=" + hintShown
+                                + " hintText='" + (hintItem ? hintItem.text : "-") + "'")
+                    const pass2 = window.panePass(p, window.paneTypoQuery, rowWidth)
+                    const p1 = selfTestPaneHighlightTypo.pass1
+                    console.log("[SELFTEST-PANEHL] result rows=" + p1.rows
+                                + " unhiglightedRows=" + p1.unmarked
+                                + " renderedUnmarked='" + p1.renderedUnmarked + "'"
+                                + " firstHitAt=" + (p1.firstHitPct < 0 ? "none" : p1.firstHitPct + "%")
+                                + " worstHitAt=" + (p1.worstHitPct < 0 ? "none" : p1.worstHitPct + "%")
+                                + " typoRows=" + pass2.rows
+                                + " typoRenderedUnmarked='" + pass2.renderedUnmarked + "'"
+                                + " typoHint='" + hint + "'"
+                                + " typoHintShown=" + hintShown)
+                    // Pass two's pixels (the misspelled query's rows + the correction).
+                    SelfTest.grab("selfTestTablePane", "panehl_pass2.png")
+                    selfTestPaneHighlightDone.restart()
+                }
+            }
+
+            // quit() DESTROYS the window while grabToImage's async render is still in
+            // flight (the pattern run_exact_test.sh learned), so quit one beat later.
+            Timer {
+                id: selfTestPaneHighlightDone
+                interval: 2000
+                onTriggered: SelfTest.quit()
+            }
+
+            Timer {
+                id: selfTestQuietTimeGrab
+                running: typeof SelfTestQuietTime !== "undefined" && SelfTestQuietTime
+                interval: 14000   // boot + the C++ scenario's stage/GO LIVE, then a settled frame
+                onTriggered: {
+                    const count = OutputListModel.rowCount()
+                    for (let i = 0; i < count; ++i) {
+                        const ok = SelfTest.grab("selfTestMonitorTile" + i, "qt_tile_" + i + ".png")
+                        console.log("[SELFTEST-QUIETTIME] grabbed ok=" + ok
+                                    + " live=" + LiveOutputService.live
+                                    + " onAir='" + LiveOutputService.onAirTitle + "'"
+                                    + " " + window.quietTimeFacts(i))
+                    }
+                    selfTestQuietTimeDone.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestQuietTimeDone
+                interval: 2500    // grabToImage renders asynchronously; quit() would destroy the picture
+                onTriggered: SelfTest.quit()
+            }
+
+            Timer {
+                id: selfTestSeed
+                running: typeof SelfTestSeed !== "undefined" && SelfTestSeed
+                interval: 25000   // boot (the pane opens a sermon well before the indexing ends)
+                onTriggered: {
+                    window.currentView = "show"
+                    showScreen.showInLibrary("table", "")
+                    selfTestSeedOpen.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestSeedOpen
+                interval: 6000
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    if (!p || !p.books || p.books.length === 0) {
+                        console.log("[SELFTEST-SEED] pane/books missing")
+                        SelfTest.quit()
+                        return
+                    }
+                    // A NAMED sermon (the user's own 55-0117 when the library has it), so the
+                    // seed line a failure prints is one a person can compare to their screen.
+                    let target = null
+                    for (const b of p.books) {
+                        if (String(b.id || "").indexOf("0117") >= 0) { target = b; break }
+                    }
+                    if (!target)
+                        target = p.books[0]
+                    const chapter = target.chapters && target.chapters.length > 0 ? target.chapters[0] : 0
+                    console.log("[SELFTEST-SEED] opening book='" + target.id + "' chapter=" + chapter)
+                    p.goTo({ bookId: target.id, chapter: chapter, verseStart: 0, verseEnd: 0 })
+                    selfTestSeedWait.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestSeedWait
+                interval: 5000    // the chapter read comes back off the worker
+                onTriggered: {
+                    window.seedState("seeded")
+                    SelfTest.grab("selfTestLibraryTabBar", "seed_before.png")
+                    selfTestSeedFocus.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestSeedFocus
+                interval: 1200
+                onTriggered: {
+                    // Focus FILLS the box (TabSearchBox.applySeed) — the real focus path,
+                    // through the item, not by setting `text` from outside.
+                    const ok = SelfTest.focusItem("selfTestSearchInput")
+                    window.seedState("focused=" + ok)
+                    selfTestSeedType.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestSeedType
+                interval: 1500
+                onTriggered: {
+                    SelfTest.type("56")
+                    window.seedState("typed")
+                    selfTestSeedRead.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestSeedRead
+                interval: 5000    // the pane's resolve + the reading beat
+                onTriggered: {
+                    const box = SelfTest.findItem("selfTestSearchBox")
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    const picked = p ? p.selected.map((n) => Number(n)) : []
+                    const atNumber = picked.length > 0 ? picked[0] : -1
+                    window.seedState("result")
+                    console.log("[SELFTEST-SEED] result boxText='" + (box ? box.text : "-")
+                                + " atParagraph=" + atNumber
+                                + " verdict=" + (atNumber === 56 ? "moved" : "stayed"))
+                    SelfTest.grab("selfTestTablePane", "seed_after.png")
+                    SelfTest.grab("selfTestLibraryTabBar", "seed_box.png")
+                    window.seedEditStep = 0
+                    selfTestSeedEdit.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestSeedEdit
+                interval: 900
+                onTriggered: {
+                    const step = window.seedEditStep++
+                    if (step === 0) {
+                        window.seedEditLog("start")
+                        SelfTest.type("←←←")
+                    } else if (step === 1) {
+                        window.seedEditLog("after-3-left")
+                        SelfTest.type("")
+                    } else if (step === 2) {
+                        window.seedEditLog("after-backspace")
+                    } else if (step === 3) {
+                        window.seedEditLog("after-backspace+settle")
+                        SelfTest.grab("selfTestLibraryTabBar", "seed_edit.png")
+                        SelfTest.type("→→→→→→")
+                    } else if (step === 4) {
+                        window.seedEditLog("after-6-right")
+                        const f = SelfTest.findItem("selfTestSearchInput")
+                        let erase = ""
+                        for (let i = 0; i < (f ? f.text.length : 0) + 2; ++i)
+                            erase += ""
+                        SelfTest.type(erase)
+                    } else if (step === 5) {
+                        window.seedEditLog("after-erase-all")
+                    } else if (step < 14) {
+                        if (step === 6) showScreen.showInLibrary("scripture", "")
+                        if (step === 7) { SelfTest.focusItem("selfTestSearchInput"); SelfTest.type(""); SelfTest.type("1joh") }
+                        if (step === 9) SelfTest.type("
+        ")
+                        if (step === 10) SelfTest.type("1joh")
+                        if (step === 11) SelfTest.type("n")
+                        if (step === 12) SelfTest.type("2")
+                        window.seedEditLog("erased+" + ((step - 5) * 0.9).toFixed(1) + "s")
+                    } else {
+                        window.seedEditLog("final")
+                        selfTestSeedEdit.stop()
+                        selfTestSeedClick.restart()
+                        return
+                    }
+                    selfTestSeedEdit.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestSeedClick
+                interval: 1200
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    if (!p) {
+                        SelfTest.quit()
+                        return
+                    }
+                    let row = null
+                    for (const r of p.mainRows)
+                        if (r.continuation === true) { row = r; break }
+                    if (!row)
+                        for (const r of p.mainRows)
+                            if (Number(r.number) > 0) { row = { number: r.number, partIndex: 0 }; break }
+                    if (!row) {
+                        console.log("[SELFTEST-SEED] click no row to click")
+                        SelfTest.quit()
+                        return
+                    }
+                    window.seedClickRow = { number: Number(row.number), part: Number(row.partIndex ?? 0) }
+                    window.seedClickBefore = window.seedStagedTitle()
+                    p.selectSubpart(window.seedClickRow.number, window.seedClickRow.part)
+                    selfTestSeedClickSingle.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestSeedClickSingle
+                interval: 1500
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    window.seedClickAfterSingle = window.seedStagedTitle()
+                    console.log("[SELFTEST-SEED] click single row=" + window.seedClickRow.number
+                                + "-" + window.seedClickRow.part
+                                + " before='" + window.seedClickBefore + "'"
+                                + " after='" + window.seedClickAfterSingle + "'"
+                                + " staged=" + (window.seedClickAfterSingle !== window.seedClickBefore))
+                    p.stageSubpart(window.seedClickRow.number, window.seedClickRow.part)
+                    selfTestSeedClickDouble.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestPaneRows
+                running: typeof SelfTestPaneRows !== "undefined" && SelfTestPaneRows
+                interval: 40000   // boot + the background sermon indexing (the pane-highlight wait)
+                onTriggered: {
+                    const p = SelfTest.findItem("selfTestTablePane")
+                    if (!p) {
+                        console.log("[SELFTEST-PANEROWS] table pane missing")
+                        SelfTest.quit()
+                        return
+                    }
+                    SelfTest.activate()
+                    window.currentView = "show"             // the library dock has to be the view on screen
+                    showScreen.showInLibrary("table", "")   // the tab, nothing typed yet
+                    p.searching = false                     // no pill search: the MATCHES list is the one on screen
+                    // The user's own two characters, typed into the TAB BAR's box: the
+                    // provider runs on every keystroke, exactly as it does for a hand.
+                    SelfTest.focusItem("selfTestSearchInput")
+                    SelfTest.type(window.paneRowsQuery)
+                    selfTestPaneRowsMatch.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestCursorScale
+                running: typeof SelfTestCursorScale !== "undefined" && SelfTestCursorScale
+                interval: 14000   // the app's own QML load
+                onTriggered: {
+                    window.openSettings("styles")
+                    // Phase A at the design size: min(1440/1440, 900/900) = 1, so nothing
+                    // on screen is scaled.
+                    window.width = 1440
+                    window.height = 900
+                    selfTestCursorScalePark.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestCursorScalePark
+                interval: 2200    // the settings card lays out at the new scale
+                onTriggered: {
+                    const button = SelfTest.findItem("selfTestAddStyle")
+                    const c = button ? button.mapToItem(null, button.width / 2, button.height / 2)
+                                     : { x: -1, y: -1 }
+                    if (!button || c.x < 0) {
+                        console.log("[SELFTEST-CURSORSCALE] no button to park on (found=" + (button ? "yes" : "no") + ")")
+                        window.cursorScalePark = "missing"
+                        selfTestCursorScaleNext.restart()
+                        return
+                    }
+                    const shape = SelfTest.cursorAt(c.x, c.y)
+                    window.cursorScalePark = "A uiScale=" + window.uiScale.toFixed(3)
+                                + " cursor=" + shape
+                    console.log("[SELFTEST-CURSORSCALE] phase=A uiScale=" + window.uiScale.toFixed(3)
+                                + " parked at " + Math.round(c.x) + "," + Math.round(c.y)
+                                + " button=" + Math.round(button.width) + "x" + Math.round(button.height)
+                                + " osCursor=" + shape)
+                    selfTestCursorScaleNext.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestCursorScaleNext
+                interval: 6000    // long enough for the shell runner to read the OS cursor
+                onTriggered: {
+                    if (window.cursorScalePark.indexOf("A ") === 0) {
+                        // Phase B: a window 20% bigger than the design in both axes, so
+                        // uiScale is 1.2 and several layers are scaled.
+                        window.width = 1728
+                        window.height = 1080
+                        console.log("[SELFTEST-CURSORSCALE] phase=B uiScale=" + window.uiScale.toFixed(3))
+                        selfTestCursorScaleB.restart()
+                        return
+                    }
+                    if (window.cursorScalePark.indexOf("B ") === 0) {
+                        // Phase C: the app's own frame — the gesture in "the app
+                        // rescaling", i.e. dragging the window's border to resize it.
+                        selfTestCursorScaleC.restart()
+                        return
+                    }
+                    console.log("[SELFTEST-CURSORSCALE] result parkA='" + window.cursorScalePark
+                                + "' frameEdge='" + window.cursorFrameEdge
+                                + "' frameCorner='" + window.cursorFrameCorner + "' done")
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestCursorScaleB
+                interval: 2200
+                onTriggered: {
+                    const button = SelfTest.findItem("selfTestAddStyle")
+                    const c = button ? button.mapToItem(null, button.width / 2, button.height / 2)
+                                     : { x: -1, y: -1 }
+                    if (!button || c.x < 0) {
+                        console.log("[SELFTEST-CURSORSCALE] phase=B button missing")
+                        window.cursorScalePark = "B missing"
+                        selfTestCursorScaleNext.restart()
+                        return
+                    }
+                    const shape = SelfTest.cursorAt(c.x, c.y)
+                    window.cursorScalePark = "B uiScale=" + window.uiScale.toFixed(3)
+                                + " cursor=" + shape
+                    console.log("[SELFTEST-CURSORSCALE] phase=B uiScale=" + window.uiScale.toFixed(3)
+                                + " parked at " + Math.round(c.x) + "," + Math.round(c.y)
+                                + " button=" + Math.round(button.width) + "x" + Math.round(button.height)
+                                + " osCursor=" + shape)
+                    selfTestCursorScaleNext.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestCursorScaleC
+                interval: 2200
+                onTriggered: {
+                    settingsScrim.visible = false
+                    const atEdge = { x: 3, y: Math.round(window.height / 2) }
+                    const atCorner = { x: 3, y: 3 }
+                    window.cursorFrameEdge = SelfTest.cursorAt(atEdge.x, atEdge.y)
+                    const edgeAgain = SelfTest.cursorAt(atEdge.x, atEdge.y + 1)
+                    console.log("[SELFTEST-CURSORSCALE] frame edge first=" + window.cursorFrameEdge
+                                + " next=" + edgeAgain)
+                    const grip = SelfTest.findItem("selfTestFrameGrip")
+                    console.log("[SELFTEST-CURSORSCALE] frame grip found=" + (grip ? "yes" : "no")
+                                + " hovered=" + (grip ? grip.hovered : "?")
+                                + " want=" + (grip ? grip.cursorShape : "?")
+                                + " showCursor=" + (grip ? grip.showCursor : "?")
+                                + " geoHovered=" + (grip ? AppCursor.hovered(grip) : "?")
+                                + " blocked=" + (grip ? AppCursor.blocked(grip) : "?")
+                                + " stackDepth=" + AppCursor._stack.length
+                                + " active=" + AppCursor.active + " shape=" + AppCursor.shape)
+                    window.cursorFrameCorner = SelfTest.cursorAt(atCorner.x, atCorner.y)
+                    // Marks the phase as done — the step timer branches on this string,
+                    // so leaving it at "B ..." re-ran this phase forever.
+                    window.cursorScalePark = "C uiScale=" + window.uiScale.toFixed(3)
+                                + " edge=" + window.cursorFrameEdge
+                                + " corner=" + window.cursorFrameCorner
+                    console.log("[SELFTEST-CURSORSCALE] phase=C windowed="
+                                + String(window.visibility === Window.Windowed)
+                                + " size=" + window.width + "x" + window.height
+                                + " edge@" + atEdge.x + "," + atEdge.y + "=" + window.cursorFrameEdge
+                                + " corner@" + atCorner.x + "," + atCorner.y + "=" + window.cursorFrameCorner)
+                    selfTestCursorScaleNext.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestCanvasSetup
+                running: typeof SelfTestCanvasCursor !== "undefined" && SelfTestCanvasCursor
+                interval: 24000   // boot: QML load (~15s) + the show/slide models
+                onTriggered: {
+                    SelfTest.activate()
+                    window.currentView = "edit"
+                    editScreen.newShow()
+                    const canvas = SelfTest.findItem("selfTestCanvas")
+                    const item = editScreen.addCanvasItem("text")
+                    if (!item || !canvas) {
+                        console.log("[SELFTEST-CANVAS] cannot probe: item=" + (item ? "ok" : "MISSING")
+                                    + " canvas=" + (canvas ? "ok" : "MISSING"))
+                        SelfTest.quit()
+                        return
+                    }
+                    window.canvasItemName = "canvasItem_" + item.key
+                    AppCursor.debug = true
+                    // The reported shape: the item framed to the canvas edge, where the
+                    // dots used to be clipped away (item and canvas both 754x428).
+                    item.x = 0
+                    item.y = 0
+                    item.width = canvas.width
+                    item.height = canvas.height
+                    item.text = "{scripture_number} {scripture_text}"
+                    console.log("[SELFTEST-CANVAS] framed " + window.canvasItemName + " to the canvas "
+                                + Math.round(canvas.width) + "x" + Math.round(canvas.height))
+                    selfTestCanvasProbe.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestCanvasProbe
+                interval: 2500    // the frame + the handle animations settle
+                onTriggered: {
+                    const item = SelfTest.findItem(window.canvasItemName)
+                    if (!item) {
+                        console.log("[SELFTEST-CANVAS] the item delegate is gone")
+                        SelfTest.quit()
+                        return
+                    }
+                    window.canvasBuildProbes("_" + window.canvasItemName)
+                    window.canvasIndex = 0
+                    window.canvasReading = false
+                    selfTestCanvasStep.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestOutSaveAddStyle
+                running: typeof SelfTestOutputSave !== "undefined" && SelfTestOutputSave
+                interval: 12000          // boot + first QML frame, like the other scenarios
+                onTriggered: {
+                    window.outSaveStylesBefore = StyleListModel.rowCount()
+                    window.settingsSection = "styles"
+                    settingsScrim.visible = true
+                    SelfTest.clickItem("selfTestAddStyle")
+                    selfTestOutSaveSeeded.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestUiWarnStart
+                running: typeof SelfTestUiWarn !== "undefined" && SelfTestUiWarn
+                // Boot + first frame + the pane's own content read: the menu bar is up
+                // long before the panes have anything in them.
+                interval: 6000
+                onTriggered: {
+                    console.log("[SELFTEST-UIWARN] start")
+                    window.uiWarnPhase = 1
+                    SelfTest.clickItem("selfTestMenuLogo")   // open the logo menu
+                    selfTestUiWarnTick.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestUiWarnTick
+                interval: 1200
+                repeat: true
+                onTriggered: {
+                    switch (window.uiWarnPhase) {
+                    case 1: {
+                        // Hover the "Settings" row for real: this is what makes the
+                        // flyout fly out (settingsRowHovered -> recompute).
+                        const row = window.uiWarnItem("selfTestDropdownRow_Settings")
+                        if (!row) {
+                            console.log("[SELFTEST-UIWARN] logo menu did not open (no Settings row)")
+                            window.uiWarnPhase = 3
+                            return
+                        }
+                        const c = row.mapToItem(null, row.width / 2, row.height / 2)
+                        SelfTest.move(c.x, c.y)
+                        window.uiWarnPhase = 2
+                        return
+                    }
+                    case 2: {
+                        const fly = window.uiWarnItem("selfTestSettingsFlyout")
+                        window.uiWarnFlyoutOpened = !!(fly && fly.visible)
+                        console.log("[SELFTEST-UIWARN] settings flyout visible=" + window.uiWarnFlyoutOpened)
+                        const g = window.uiWarnItem("selfTestDropdownRow_General")
+                        const s = window.uiWarnItem("selfTestDropdownRow_Styles")
+                        if (g) {
+                            const cg = g.mapToItem(null, g.width / 2, g.height / 2)
+                            SelfTest.move(cg.x, cg.y)
+                        }
+                        if (s) {
+                            const cs = s.mapToItem(null, s.width / 2, s.height / 2)
+                            SelfTest.move(cs.x, cs.y)
+                        }
+                        window.uiWarnPhase = 3
+                        return
+                    }
+                    case 3: {
+                        // The verse half. The Table tab hosts the pane under test.
+                        SelfTest.clickItem("selfTestTab_table")
+                        window.uiWarnPhase = 4
+                        return
+                    }
+                    case 4: {
+                        const row = window.uiWarnItem("selfTestVerseRow_1")
+                        if (!row) {
+                            if (window.uiWarnTries++ < 8)
+                                return          // the pane may still be loading its passage
+                            console.log("[SELFTEST-UIWARN] no verse rows in the pane: double-click NOT exercised")
+                            window.uiWarnPhase = 6
+                            return
+                        }
+                        window.uiWarnVerses = true
+                        const now = SettingsService.value("table.splitLongVerses") === true
+                        SettingsService.setValue("table.splitLongVerses", !now)
+                        SettingsService.setValue("table.splitLongVerses", now)
+                        window.uiWarnPhase = 5
+                        return
+                    }
+                    case 5: {
+                        SelfTest.clickItem("selfTestVerseRow_1")
+                        SelfTest.clickItem("selfTestVerseRow_1")
+                        console.log("[SELFTEST-UIWARN] verse double-click sent (pane owner re-resolved by the handler)")
+                        window.uiWarnPhase = 6
+                        return
+                    }
+                    default:
+                        selfTestUiWarnTick.stop()
+                        console.log("[SELFTEST-UIWARN] done flyoutOpened=" + window.uiWarnFlyoutOpened
+                                    + " verses=" + window.uiWarnVerses)
+                        SelfTest.quit()
+                        return
+                    }
+                }
+            }
+
+            Timer {
+                id: selfTestGpuStart
+                running: typeof SelfTestGpu !== "undefined" && SelfTestGpu
+                interval: 9000            // boot, then the store's own read (see whenReady)
+                onTriggered: {
+                    window.openSettings("general")
+                    selfTestGpuTick.start()
+                }
+            }
+
+            Timer {
+                id: selfTestGpuTick
+                interval: 1200
+                repeat: true
+                onTriggered: {
+                    switch (window.gpuPhase) {
+                    case 0: {
+                        const flick = SelfTest.findItem("selfTestGeneralFlick")
+                        const toggle = SelfTest.findItem(window.gpuToggleName)
+                        if (!flick || !toggle) {
+                            if (window.gpuTries++ < 8)
+                                return
+                            console.log("[SELFTEST-GPU] result missing=yes flick=" + !!flick
+                                        + " toggle=" + !!toggle)
+                            SelfTest.quit()
+                            return
+                        }
+                        if (!window.gpuToggleOnScreen()) {
+                            // Scroll the row to the MIDDLE of the viewport and look
+                            // again next tick: the click has to be inside the window.
+                            const y = toggle.mapToItem(flick.contentItem, 0, 0).y
+                            const max = Math.max(0, flick.contentHeight - flick.height)
+                            flick.contentY = Math.min(max, Math.max(0, y - flick.height / 2))
+                            if (window.gpuTries++ < 12) {
+                                const c = SelfTest.itemCenter(window.gpuToggleName)
+                                console.log("[SELFTEST-GPU] scrolling to the row (toggle at "
+                                            + Math.round(c.x) + "," + Math.round(c.y)
+                                            + " contentY=" + Math.round(flick.contentY)
+                                            + " of " + Math.round(max) + ")")
+                                return
+                            }
+                            console.log("[SELFTEST-GPU] result missing=yes toggle=notonscreen")
+                            SelfTest.quit()
+                            return
+                        }
+                        window.gpuWasOn = window.gpuValue()
+                        window.gpuNowOn = !window.gpuWasOn
+                        console.log("[SELFTEST-GPU] switch before=" + window.gpuWasOn
+                                    + " clicking for=" + window.gpuNowOn)
+                        SelfTest.activate()
+                        SelfTest.clickItem(window.gpuToggleName)
+                        window.gpuClicks = 1
+                        window.gpuPhase = 1
+                        return
+                    }
+                    case 1: {
+                        if (window.gpuValue() !== window.gpuNowOn) {
+                            if (window.gpuClicks < 3) {
+                                window.gpuClicks++
+                                if (window.gpuClicks === 2) {
+                                    const c = SelfTest.itemCenter(window.gpuToggleName)
+                                    console.log("[SELFTEST-GPU] click missed at " + Math.round(c.x) + "," + Math.round(c.y)
+                                                + " — retrying")
+                                }
+                                SelfTest.activate()
+                                SelfTest.clickItem(window.gpuToggleName)
+                                return
+                            }
+                            window.gpuBy = "setValue"
+                            window.gpuSet(window.gpuNowOn)
+                        } else {
+                            window.gpuBy = "click"
+                        }
+                        window.gpuTries = 0
+                        window.gpuPhase = 2
+                        return
+                    }
+                    case 2: {
+                        if (SettingsService.rendererInUse === "" && window.gpuTries++ < 10)
+                            return
+                        window.gpuOnEngine = SettingsService.rendererInUse
+                        window.gpuConsistent = window.gpuNoteConsistent(window.gpuNoteText())
+                        console.log("[SELFTEST-GPU] on value=" + window.gpuValue()
+                                    + " engine=" + window.gpuOnEngine
+                                    + " gpu=" + SettingsService.rendererOnGpu
+                                    + " consistent=" + window.gpuConsistent
+                                    + " by=" + window.gpuBy
+                                    + " note=" + window.gpuNoteText())
+                        window.gpuTries = 0
+                        window.gpuPhase = 3
+                        return
+                    }
+                    case 3: {
+                        SelfTest.activate()
+                        SelfTest.clickItem(window.gpuToggleName)
+                        window.gpuClicks = 0
+                        window.gpuPhase = 4
+                        return
+                    }
+                    case 4: {
+                        if (window.gpuValue() !== window.gpuWasOn) {
+                            if (window.gpuClicks < 3) {
+                                window.gpuClicks++
+                                SelfTest.activate()
+                                SelfTest.clickItem(window.gpuToggleName)
+                                return
+                            }
+                            window.gpuSet(window.gpuWasOn)
+                        }
+                        window.gpuTries = 0
+                        window.gpuPhase = 5
+                        return
+                    }
+                    case 5: {
+                        if (SettingsService.rendererOnGpu && window.gpuTries++ < 10)
+                            return            // still on the backend the flip installed
+                        window.gpuOffEngine = SettingsService.rendererInUse
+                        console.log("[SELFTEST-GPU] result restored=" + (window.gpuValue() === window.gpuWasOn)
+                                    + " was=" + window.gpuWasOn
+                                    + " value=" + window.gpuValue()
+                                    + " engine=" + window.gpuOffEngine
+                                    + " gpu=" + SettingsService.rendererOnGpu
+                                    + " onEngine=" + window.gpuOnEngine
+                                    + " onConsistent=" + window.gpuConsistent
+                                    + " by=" + (window.gpuBy === "" ? "none" : window.gpuBy)
+                                    + " label=" + window.gpuLabelText())
+                        selfTestGpuTick.stop()
+                        SelfTest.quit()
+                        return
+                    }
+                    }
+                }
+            }
+
+            // ---- FUNCTIONS SECTION PROBE (VGR_SELFTEST=1 VGR_FUNCSECTION_TEST=set:<key> | check) ---------------------
+            // set:<key> saves that section as a rail click does and quits; check logs the section the Functions tab opened on
+            // (and what was saved) — run set, then check, across a real restart.
+            Timer {
+                running: typeof SelfTestFuncSection !== "undefined" && SelfTestFuncSection !== ""
+                interval: 4000
+                onTriggered: {
+                    const pane = SelfTest.findItem("selfTestFunctionsPane")
+                    const arg = String(SelfTestFuncSection)
+                    if (arg.indexOf("set:") === 0)
+                        SettingsService.setValue("session.lastFunctionsSection", arg.slice(4))
+                    console.log("[SELFTEST-FUNCSECTION] " + arg + " opened=" + (pane ? pane.section : "?")
+                                + " saved=" + SettingsService.values["session.lastFunctionsSection"])
+                    Qt.callLater(SelfTest.quit)
+                }
+            }
+
+            Timer {
+                id: selfTestDynList
+                running: typeof SelfTestDynList !== "undefined" && SelfTestDynList
+                interval: 1500
+                repeat: true
+                property int tries: 0
+                onTriggered: {
+                    const log = (s) => console.log("[SELFTEST-DYNLIST] " + s)
+                    const finish = () => {
+                        if (window.dlOriginal)
+                            ShowService.writeShowFile(window.dlOriginal, window.dlPath)   // the show as it was
+                        selfTestDynList.stop()
+                        Qt.callLater(SelfTest.quit)
+                    }
+                    if (window.dlPhase === 0) {
+                        const hit = ShowService.libraryShows.find((s) => String(s.path).replace(/\\/g, "/").endsWith("/Sermons Notes.vgr"))
+                        const peek = hit ? ShowService.peekShow(String(hit.path)) : null
+                        if (!peek || !peek.ok) {
+                            if (++selfTestDynList.tries < 30) return
+                            log("result show=missing"); finish(); return
+                        }
+                        window.dlPath = String(hit.path)
+                        window.dlOriginal = JSON.parse(JSON.stringify(peek.show))
+                        const show = JSON.parse(JSON.stringify(peek.show))
+                        const block = (show.slides[0].blocks || []).find((b) => String(b.text ?? "").indexOf("{variable_") >= 0)
+                        if (block)
+                            block.meta = Object.assign({}, block.meta || {}, { maxLines: 3 })
+                        ShowService.writeShowFile(show, window.dlPath)
+                        SelfTest.clickItem("selfTestTab_functions")
+                        SelfTest.findItem("selfTestFunctionsPane").section = "scenes"
+                        window.dlPhase = 1
+                        return
+                    }
+                    const list = SelfTest.findItem("selfTestDynamicShowsList")
+                    if (window.dlPhase === 1) {
+                        const items = list ? (list.model || []) : []
+                        log("list rows=" + items.length + " — " + items.map((s) => s.name).join(" | "))
+                        SelfTest.grab("selfTestFunctionsPane", "dynlist.png")
+                        const at = items.findIndex((s) => String(s.path) === window.dlPath)
+                        if (at < 0) { log("result row=missing"); finish(); return }
+                        const p = list.mapToItem(null, 80, at * 32 + 16 - list.contentY)
+                        SelfTest.click(p.x, p.y)
+                        window.dlPhase = 2
+                        return
+                    }
+                    if (window.dlPhase === 2) {
+                        const center = SelfTest.findItem("selfTestShowCenter")
+                        const opened = center && center.item ? String(center.item.ref) : ""
+                        log("clicked row -> show page opened " + (opened === window.dlPath ? "that show" : "'" + opened + "'")
+                            + ", plays " + (center ? center.playSlides.length : 0) + " slides from " + (center ? center.slides.length : 0)
+                            + " — " + (center ? center.playSlides.map((s) => s.title).join(" | ") : ""))
+                        SelfTest.grab("selfTestShowCenter", "dynlist_center.png")
+                        window.dlPhase = 3
+                        return
+                    }
+                    log("restored")
+                    finish()
+                }
+            }
+
+            Timer {
+                id: selfTestItemLimit
+                running: typeof SelfTestItemLimit !== "undefined" && SelfTestItemLimit !== ""
+                interval: 1500
+                repeat: true
+                property int tries: 0
+                onTriggered: {
+                    const log = (s) => console.log("[SELFTEST-ITEMLIMIT] " + s)
+                    if (window.ilPhase === 0) {
+                        // (by its name, or by its file's — two shows may share a name)
+                        const want = String(SelfTestItemLimit)
+                        const hit = ShowService.libraryShows.find((s) => String(s.name) === want)
+                            ?? ShowService.libraryShows.find((s) => String(s.path).replace(/\\/g, "/").endsWith("/" + want + ".vgr"))
+                        if (!hit) {
+                            if (++selfTestItemLimit.tries < 30) return
+                            log("result show=missing"); selfTestItemLimit.stop(); SelfTest.quit(); return
+                        }
+                        window.ilPath = String(hit.path)
+                        const peek = ShowService.peekShow(window.ilPath)
+                        if (!peek || !peek.ok) return   // (read in the background: next beat)
+                        window.ilOriginal = JSON.parse(JSON.stringify(peek.show))
+                        const show = JSON.parse(JSON.stringify(peek.show))
+                        const block = (show.slides[0].blocks || []).find((b) => String(b.text ?? "").indexOf("{variable_") >= 0)
+                        if (!block) { log("result variable-item=missing"); selfTestItemLimit.stop(); SelfTest.quit(); return }
+                        block.meta = Object.assign({}, block.meta || {}, { maxLines: 3 })
+                        log("variable reads " + MetadataFields.resolveVariables(String(block.text)).split("\n").length + " lines")
+                        ShowService.writeShowFile(show, window.ilPath)
+                        window.ilPhase = 1
+                        return
+                    }
+                    if (window.ilPhase === 1) {
+                        showScreen.showShowOnCenterPage(window.ilPath, String(window.ilOriginal.name ?? SelfTestItemLimit), "Dynamic shows")
+                        window.ilPhase = 2
+                        return
+                    }
+                    const center = SelfTest.findItem("selfTestShowCenter")
+                    if (window.ilPhase === 2) {
+                        const stored = (center.slides || [])[0]
+                        const kept = stored ? (stored.blocks || []).find((b) => b.meta && b.meta.maxLines > 0) : null
+                        log("saved meta kept maxLines=" + (kept ? kept.meta.maxLines : "none") + " dynamic=" + center.isDynamic)
+                        log("plays " + center.playSlides.length + " slides from " + center.slides.length + ": "
+                            + center.playSlides.map((s) => JSON.stringify((s.blocks || []).map((b) => String(b.text ?? "").split("\n").length + "L")))
+                                               .join(" | "))
+                        SelfTest.grab("selfTestShowCenter", "itemlimit.png")
+                        window.ilPhase = 3
+                        return
+                    }
+                    ShowService.writeShowFile(window.ilOriginal, window.ilPath)   // the show as it was
+                    log("restored")
+                    window.ilPhase = 4
+                    if (window.ilPhase === 4) { selfTestItemLimit.stop(); Qt.callLater(SelfTest.quit) }
+                }
+            }
+
+            Timer {
+                id: selfTestListSection
+                running: typeof SelfTestListSection !== "undefined" && SelfTestListSection
+                interval: 1200
+                repeat: true
+                property int tries: 0
+                onTriggered: {
+                    const table = SelfTest.findItem("selfTestTablePane")
+                    const bible = SelfTest.findItem("selfTestScripturePane")
+                    const log = (s) => console.log("[SELFTEST-LISTSECTION] " + s)
+                    switch (window.lsPhase) {
+                    case 0:
+                        if ((!table || !table.hasSidebarRows) && ++selfTestListSection.tries < 30)
+                            return
+                        SelfTest.clickItem("selfTestTab_table")
+                        table.section = "favourite"
+                        break
+                    case 1:
+                    case 3: {
+                        const name = table.activeSection
+                        log(name + ": fullWidth=" + table.fullWidthSection + " rows=" + table.sectionRows.length
+                            + " days=" + JSON.stringify(table.listDayOptions.map((d) => d.name + ":" + d.count)))
+                        SelfTest.grab("selfTestTablePane", "list_" + name + ".png")
+                        if (table.listDayOptions.length > 0) {
+                            table.setListDay(String(table.listDayOptions[0].start))
+                            log(name + ": picked " + table.listDayOptions[0].name + " -> rows=" + table.sectionRows.length)
+                            table.setListDay("all")
+                        }
+                        if (window.lsPhase === 1)
+                            table.section = "frequent"
+                        break
+                    }
+                    case 2:
+                        break   // (a beat for the Frequently used list)
+                    case 4:
+                        SelfTest.clickItem("selfTestTab_scripture")
+                        bible.section = "history"
+                        break
+                    case 5: {
+                        const row = bible.sectionRows.find((r) => String(r.bookId) === "GEN" && Number(r.chapter) === 1)
+                        if (!row) {
+                            log("history: no Genesis 1 row")
+                            window.lsPhase = 99
+                            return
+                        }
+                        window.lsNote = { row: Object.assign({}, row), before: bible.partsTextOf(row) }
+                        ScriptureService.setPartReadIncluded("GEN", 1, 10, false)
+                        break
+                    }
+                    case 6:
+                        log("history: verses " + window.lsNote.before + " -> after switching 10 off: " + bible.partsTextOf(window.lsNote.row))
+                        ScriptureService.setPartReadIncluded("GEN", 1, 10, true)
+                        break
+                    case 7:
+                        log("history: -> after switching 10 on again: " + bible.partsTextOf(window.lsNote.row))
+                        window.lsPhase = 99
+                        return
+                    default:
+                        selfTestListSection.stop()
+                        SelfTest.quit()
+                        return
+                    }
+                    window.lsPhase++
+                }
+            }
+
+            Timer {
+                id: selfTestHistClick
+                running: typeof SelfTestHistClick !== "undefined" && SelfTestHistClick
+                interval: 1500
+                repeat: true
+                property int tries: 0
+                onTriggered: {
+                    const pane = SelfTest.findItem("selfTestTablePane")
+                    if (window.hcPhase === 0) {
+                        if ((!pane || !pane.canPush) && ++selfTestHistClick.tries < 30)
+                            return
+                        SelfTest.clickItem("selfTestTab_table")   // the real path: the tab button
+                        pane.section = "history"
+                        window.hcPhase = 1
+                        return
+                    }
+                    const row = SelfTest.findItem("historyRow_table_0")
+                    if (window.hcPhase === 1) {
+                        if (!row) {
+                            console.log("[SELFTEST-HISTCLICK] result row=missing section=" + pane.section)
+                            selfTestHistClick.stop()
+                            SelfTest.quit()
+                            return
+                        }
+                        // Open the row's paragraphs: the click goes on the first paragraph's LINE (its text, right of its switch).
+                        pane.historyExpandedKey = String(row.row.key)
+                        window.hcPhase = 2
+                        return
+                    }
+                    if (window.hcPhase === 2) {
+                        const first = (row.paragraphs || [])[0]
+                        if (!first) {
+                            console.log("[SELFTEST-HISTCLICK] result paragraphs=none")
+                            selfTestHistClick.stop()
+                            SelfTest.quit()
+                            return
+                        }
+                        // (the row is destroyed when the page leaves History: keep what is needed after the click)
+                        window.hcBefore = { number: Number(first.number), picked: first.picked === true, section: pane.section,
+                                            rowData: Object.assign({}, row.row) }
+                        const p = row.mapToItem(null, 300, row.headHeight + row.partHeight / 2)
+                        SelfTest.click(p.x, p.y)
+                        window.hcPhase = 3
+                        return
+                    }
+                    const b = window.hcBefore
+                    const after = (pane.paragraphsOf(b.rowData) || []).find((x) => Number(x.number) === b.number)
+                    console.log("[SELFTEST-HISTCLICK] result paragraph " + b.number + " switch " + b.picked + " -> "
+                                + (after ? after.picked === true : "?") + " section " + b.section + " -> " + pane.section
+                                + " selected=" + JSON.stringify(pane.selected))
+                    selfTestHistClick.stop()
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestMakeShow
+                running: typeof SelfTestMakeShow !== "undefined" && SelfTestMakeShow !== ""
+                interval: 1500
+                repeat: true
+                property int tries: 0
+                onTriggered: {
+                    const pane = SelfTest.findItem(SelfTestMakeShow === "table" ? "selfTestTablePane" : "selfTestScripturePane")
+                    if (window.msPhase === 0) {
+                        if ((!pane || !pane.canPush) && ++selfTestMakeShow.tries < 30)
+                            return
+                        pane.section = "history"
+                        window.msPhase = 1
+                        return
+                    }
+                    if (window.msPhase === 1) {
+                        console.log("[SELFTEST-MAKESHOW] canBuildShow=" + pane.canBuildShow + " day=" + pane.readsShowDayLabel())
+                        pane.buildShowFromReads()
+                        window.msPhase = 2
+                        return
+                    }
+                    if (window.msPhase < 4) {   // (the write and the rename are document jobs: two beats)
+                        ++window.msPhase
+                        return
+                    }
+                    for (const s of ShowService.libraryShowsIn("Converted history")) {
+                        const peek = ShowService.peekShow(String(s.path))
+                        const slides = peek && peek.ok && peek.show ? (peek.show.slides ?? []) : []
+                        console.log("[SELFTEST-MAKESHOW] show \"" + s.name + "\" slides=" + slides.length + " — "
+                                    + slides.map((x) => String(x.ref ?? x.title ?? "")).join(" | "))
+                    }
+                    selfTestMakeShow.stop()
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestShowFit
+                running: typeof SelfTestShowFit !== "undefined" && SelfTestShowFit !== ""
+                interval: 1500
+                repeat: true
+                property int tries: 0
+                onTriggered: {
+                    const name = String(SelfTestShowFit)
+                    if (window.sfPhase === 0) {
+                        const hit = ShowService.libraryShows.find((s) => String(s.name) === name)
+                        if (!hit) {
+                            if (++selfTestShowFit.tries < 30)
+                                return
+                            console.log("[SELFTEST-SHOWFIT] result show=missing name=" + name)
+                            selfTestShowFit.stop()
+                            SelfTest.quit()
+                            return
+                        }
+                        showScreen.showShowOnCenterPage(String(hit.path), String(hit.name), String(hit.category ?? ""))
+                        console.log("[SELFTEST-SHOWFIT] opened " + hit.path + " category=" + hit.category)
+                        window.sfPhase = 1
+                        return
+                    }
+                    const center = SelfTest.findItem("selfTestShowCenter")
+                    if (window.sfPhase === 1) {
+                        if (!center || !center.show) {
+                            if (++selfTestShowFit.tries < 40)
+                                return
+                        }
+                        const slides = center ? (center.slides ?? []) : []
+                        console.log("[SELFTEST-SHOWFIT] slides=" + slides.length + " template=" + (center ? center.showTemplateId : "-")
+                                    + " dynamic=" + (center ? center.isDynamic : "-"))
+                        for (let i = 0; i < Math.min(3, slides.length); ++i) {
+                            const composed = LiveOutputService.previewWithActiveStyle(center.renderSlide(slides[i]))
+                            for (const b of (composed.blocks ?? []))
+                                if (String(b.kind) === "text")
+                                    console.log("[SELFTEST-SHOWFIT] slide " + i + " box " + Number(b.width).toFixed(0) + "x" + Number(b.height).toFixed(0)
+                                                + " at " + Number(b.x).toFixed(0) + "," + Number(b.y).toFixed(0)
+                                                + " fontSize=" + (b.meta ? b.meta.fontSize : "-") + " autoSize=" + (b.meta ? b.meta.autoSize : "-")
+                                                + " family=" + (b.meta ? b.meta.fontFamily : "-") + " lineGap=" + (b.meta ? b.meta.lineGap : "-")
+                                                + " lineHeight=" + (b.meta ? b.meta.lineHeight : "-") + " padding=" + (b.style ? b.style.padding : "-")
+                                                + " lines=" + String(b.text ?? "").split("\n").length
+                                                + " text=" + JSON.stringify(String(b.text ?? "").slice(0, 60)))
+                        }
+                        window.sfPhase = 2
+                        return
+                    }
+                    if (window.sfPhase === 2) {
+                        SelfTest.grab("selfTestShowCenter", "showfit.png")
+                        // ON AIR: the slide as GO LIVE sends it (renderSlide(..., true)), composed per output with that
+                        // output's own style — what each monitor tile and output screen draws.
+                        const slide = (center.slides ?? [])[1]
+                        const rows = []
+                        for (let r = 0; r < OutputListModel.rowCount(); ++r) {
+                            const o = OutputListModel.getOutput(r)
+                            if (!o || !slide)
+                                continue
+                            const composed = LiveOutputService.previewWithStyle(center.renderSlide(slide, true), String(o.styleId ?? ""))
+                            rows.push({ name: String(o.name), composed: composed })
+                            for (const b of (composed.blocks ?? []))
+                                if (String(b.kind) === "text")
+                                    console.log("[SELFTEST-SHOWFIT] output '" + o.name + "' style=" + o.styleId
+                                                + " box " + Number(b.width).toFixed(0) + "x" + Number(b.height).toFixed(0)
+                                                + " fontSize=" + (b.meta ? b.meta.fontSize : "-") + " autoSize=" + (b.meta ? b.meta.autoSize : "-")
+                                                + " bind=" + b.bind + " lines=" + String(b.text ?? "").split("\n").length
+                                                + " text=" + JSON.stringify(String(b.text ?? "").slice(0, 40)))
+                        }
+                        showFitOutputs.model = rows
+                        window.sfPhase = 3
+                        return
+                    }
+                    if (window.sfPhase === 3) {
+                        for (let i = 0; i < showFitOutputs.count; ++i)
+                            SelfTest.grab("showFitOutput" + i, "showfit_out" + i + ".png")
+                        showFitOutputs.model = []
+                        // ON AIR FOR REAL, in Slide mode, then in Scroll mode: the monitor tiles are photographed each time.
+                        LiveOutputService.scrollMode = false
+                        LiveOutputService.goLiveWithSlides(String(center.item.name), [center.renderSlide((center.slides ?? [])[1], true)])
+                        window.sfPhase = 4
+                        return
+                    }
+                    if (window.sfPhase === 4 || window.sfPhase === 6) {
+                        const mode = window.sfPhase === 4 ? "slide" : "scroll"
+                        for (let i = 0; i < OutputListModel.rowCount(); ++i)
+                            if (SelfTest.itemVisible("selfTestMonitorTile" + i))
+                                SelfTest.grab("selfTestMonitorTile" + i, "showfit_live_" + mode + "_" + i + ".png")
+                        console.log("[SELFTEST-SHOWFIT] live " + mode + " scrollMode=" + LiveOutputService.scrollMode
+                                    + " live=" + LiveOutputService.live)
+                        // HELD ON AIR for the NDI grab (tools/selftest/run_show_frames.sh waits for this marker, then grabs
+                        // the real NDI frame to compare with the tiles just photographed).
+                        EngineBridge.log("info", "SelfTestShowFit", "SHOWFITGRAB phase=" + mode)
+                        window.sfHoldUntil = Date.now() + 10000
+                        window.sfPhase = window.sfPhase === 4 ? 41 : 61
+                        return
+                    }
+                    if (window.sfPhase === 41 || window.sfPhase === 61) {
+                        if (Date.now() < window.sfHoldUntil)
+                            return
+                        if (window.sfPhase === 41) {
+                            // SCROLL THE WAY THE SHOW PAGE DOES IT: a click on the slide (takeSlideLive stages the whole show
+                            // as one passage with the Shows tab's max-words budget), then GO LIVE.
+                            LiveOutputService.scrollMode = true
+                            center.takeSlideLive(1, (center.slides ?? [])[1], null)
+                            window.sfPhase = 51
+                            return
+                        }
+                        window.sfPhase = 7
+                    }
+                    if (window.sfPhase === 51) {
+                        LiveOutputService.goLive()
+                        window.sfPhase = 5
+                        return
+                    }
+                    if (window.sfPhase === 5) {
+                        window.sfPhase = 6   // (one beat for Scroll mode's column to settle)
+                        return
+                    }
+                    if (window.sfPhase === 7) {
+                        // SPLIT LONG VERSES at 20 words: the Show page presents the long slides in numbered parts.
+                        LiveOutputService.scrollMode = false
+                        LiveOutputService.stop()
+                        window.sfSplitWas = [SettingsService.value("shows.splitLongVerses"), SettingsService.value("shows.wordsPerSlide")]
+                        SettingsService.setValue("shows.splitLongVerses", true)
+                        SettingsService.setValue("shows.wordsPerSlide", 20)
+                        window.sfPhase = 8
+                        return
+                    }
+                    if (window.sfPhase === 8) {
+                        console.log("[SELFTEST-SHOWFIT] split at 20 words: " + center.playSlides.length + " slides from "
+                                    + center.slides.length + " — " + center.playSlides.map((s) => s.title).join(" | "))
+                        SelfTest.grab("selfTestShowCenter", "showfit_split.png")
+                        window.sfPhase = 9
+                        return
+                    }
+                    SettingsService.setValue("shows.splitLongVerses", window.sfSplitWas[0] === true)
+                    SettingsService.setValue("shows.wordsPerSlide", Number(window.sfSplitWas[1]) > 0 ? Number(window.sfSplitWas[1]) : 40)
+                    selfTestShowFit.stop()
+                    SelfTest.quit()
+                }
+            }
+
+            // (the probe's per-output pictures: one DesignPreview per output, as its monitor tile draws it)
+            Column {
+                z: 100002
+                x: 20; y: 20
+                visible: typeof SelfTestShowFit !== "undefined" && SelfTestShowFit !== ""
+                spacing: 6
+                Repeater {
+                    id: showFitOutputs
+                    model: []
+                    delegate: Rectangle {
+                        required property var modelData
+                        required property int index
+                        objectName: "showFitOutput" + index
+                        width: 480
+                        height: StageGrid.heightForWidth(width)
+                        color: "#000"
+                        clip: true
+                        DesignPreview {
+                            width: parent.width
+                            showBindPlaceholders: false
+                            showCheckerboard: false
+                            blocks: modelData.composed.blocks ?? []
+                            background: modelData.composed.background ?? "transparent"
+                        }
+                    }
+                }
+            }
+
+            Timer {
+                id: selfTestRouteMarquee
+                running: typeof SelfTestRouteMarquee !== "undefined" && SelfTestRouteMarquee
+                interval: 700
+                repeat: true
+                property int tries: 0
+                onTriggered: {
+                    if (window.rmPhase === 0) {
+                        window.openSettings("routing")
+                        window.rmPhase = 1
+                        return
+                    }
+                    const screen = SelfTest.findItem("routingScreen")
+                    const flick = SelfTest.findItem("routingFlick")
+                    if (window.rmPhase === 1) {
+                        if ((!screen || !flick || flick.width < 50) && ++selfTestRouteMarquee.tries < 30)
+                            return
+                        if (!flick) {
+                            console.log("[SELFTEST-ROUTEMARQUEE] result board=missing")
+                            selfTestRouteMarquee.stop()
+                            SelfTest.quit()
+                            return
+                        }
+                        SelfTest.activate()
+                        // From the empty canvas under the buses column, up and across the style cards.
+                        window.rmFrom = flick.mapToItem(null, 40, flick.height - 24)
+                        window.rmTo = flick.mapToItem(null, flick.width * 0.62, 90)
+                        console.log("[SELFTEST-ROUTEMARQUEE] board " + flick.width.toFixed(0) + "x" + flick.height.toFixed(0)
+                                    + " content " + flick.contentWidth.toFixed(0) + "x" + flick.contentHeight.toFixed(0)
+                                    + " from " + window.rmFrom.x.toFixed(0) + "," + window.rmFrom.y.toFixed(0)
+                                    + " cursorThere=" + SelfTest.cursorAt(window.rmFrom.x, window.rmFrom.y)
+                                    + " picked=" + screen.pickedCount)
+                        // What is under the press point, from the window down (topmost child at each level).
+                        let node = screen
+                        const chain = []
+                        // (like Qt's delivery: the topmost VISIBLE AND ENABLED child that contains the point; later
+                        // siblings win ties)
+                        const topAt = (item) => {
+                            let best = null
+                            for (const c of item.children) {
+                                if (!c.visible || !c.enabled)
+                                    continue
+                                const q = c.mapFromItem(null, window.rmFrom.x, window.rmFrom.y)
+                                if (q.x < 0 || q.y < 0 || q.x >= c.width || q.y >= c.height)
+                                    continue
+                                if (!best || c.z >= best.z)
+                                    best = c
+                            }
+                            return best
+                        }
+                        for (let depth = 0; node && depth < 40; ++depth) {
+                            chain.push(String(node).replace(/\(0x[0-9a-f]+\)/, "") + (node.objectName ? "#" + node.objectName : "")
+                                       + (node.z ? " z" + node.z : ""))
+                            node = topAt(node)
+                        }
+                        console.log("[SELFTEST-ROUTEMARQUEE] under press: " + chain.join(" > "))
+                        SelfTest.move(window.rmFrom.x, window.rmFrom.y)
+                        SelfTest.press(window.rmFrom.x, window.rmFrom.y)
+                        window.rmPhase = 2
+                        return
+                    }
+                    if (window.rmPhase === 2) {
+                        // In steps, like a hand: a single jump is not a drag to every handler.
+                        for (let i = 1; i <= 10; ++i)
+                            SelfTest.move(window.rmFrom.x + (window.rmTo.x - window.rmFrom.x) * i / 10,
+                                          window.rmFrom.y + (window.rmTo.y - window.rmFrom.y) * i / 10)
+                        window.rmPhase = 3
+                        return
+                    }
+                    if (window.rmPhase === 3) {
+                        SelfTest.grab("routingScreen", "route_marquee.png")
+                        console.log("[SELFTEST-ROUTEMARQUEE] mid-drag picked=" + screen.pickedCount
+                                    + " contentY=" + flick.contentY.toFixed(0) + " contentX=" + flick.contentX.toFixed(0)
+                                    + " moving=" + flick.moving)
+                        window.rmPhase = 4   // (the picture renders asynchronously: release on the next beat)
+                        return
+                    }
+                    if (window.rmPhase === 4) {
+                        SelfTest.release(window.rmTo.x, window.rmTo.y)
+                        window.rmPhase = 5
+                        return
+                    }
+                    if (window.rmPhase === 5) {
+                        console.log("[SELFTEST-ROUTEMARQUEE] result picked=" + screen.pickedCount
+                                    + " contentY=" + flick.contentY.toFixed(0) + " contentX=" + flick.contentX.toFixed(0))
+                        // THE ON/OFF ICON ANSWERS A PLAIN CLICK: an output that is off is clicked on, then off again.
+                        window.rmToggleRow = -1
+                        for (let r = 0; r < OutputListModel.rowCount(); ++r) {
+                            const o = OutputListModel.getOutput(r)
+                            if (o && o.isEnabled !== true && SelfTest.findItem("routingEnableToggle_out:" + r)) {
+                                window.rmToggleRow = r
+                                break
+                            }
+                        }
+                        if (window.rmToggleRow < 0) {
+                            console.log("[SELFTEST-ROUTEMARQUEE] toggle skipped=no output is off")
+                            selfTestRouteMarquee.stop()
+                            SelfTest.quit()
+                            return
+                        }
+                        SelfTest.clickItem("routingEnableToggle_out:" + window.rmToggleRow)
+                        window.rmPhase = 6
+                        return
+                    }
+                    if (window.rmPhase === 6) {
+                        const on = OutputListModel.getOutput(window.rmToggleRow).isEnabled === true
+                        console.log("[SELFTEST-ROUTEMARQUEE] toggle row=" + window.rmToggleRow + " clickedOn=" + on)
+                        if (on)
+                            SelfTest.clickItem("routingEnableToggle_out:" + window.rmToggleRow)   // put it back
+                        window.rmPhase = 7
+                        return
+                    }
+                    console.log("[SELFTEST-ROUTEMARQUEE] toggle row=" + window.rmToggleRow
+                                + " restoredOff=" + (OutputListModel.getOutput(window.rmToggleRow).isEnabled !== true))
+                    selfTestRouteMarquee.stop()
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestOutsStart
+                running: typeof SelfTestOutputsLayout !== "undefined" && SelfTestOutputsLayout
+                interval: 9000            // boot, then the style roster adopts
+                onTriggered: {
+                    window.openSettings("routing")
+                    selfTestOutsTick.start()
+                }
+            }
+
+            Timer {
+                id: selfTestOutsTick
+                interval: 700
+                repeat: true
+                onTriggered: {
+                    if (window.outsPhase === 0) {
+                        const probe = SelfTest.findItem("routingScreen")
+                        if (!probe || OutputListModel.rowCount() < 1) {
+                            if (window.outsTries++ > 20) {
+                                console.log("[SELFTEST-OUTS] result missing=yes rows=0")
+                                selfTestOutsTick.stop()
+                                SelfTest.quit()
+                            }
+                            return
+                        }
+                        window.outsPhase = 1
+                        return
+                    }
+                    const found = window.outsSample()
+                    for (const line of found.lines)
+                        console.log(line)
+                    console.log("[SELFTEST-OUTS] result missing=no rows=" + found.rows
+                                + " styled=" + found.styled + " described=" + found.described
+                                + " reported=" + found.reported)
+                    selfTestOutsTick.stop()
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestOutsLiveStart
+                running: typeof SelfTestOutputsLive !== "undefined" && SelfTestOutputsLive
+                interval: 9000           // boot + first frame, like the other scenarios
+                onTriggered: {
+                    const slide = {
+                        valid: true,
+                        title: "Outputs Live Probe",
+                        text: "outputs live probe",
+                        background: "",
+                        blocks: [ { kind: "text", text: "outputs live probe", x: 60, y: 60,
+                                    width: 630, height: 300, meta: { fontSize: 48 } } ]
+                    }
+                    LiveOutputService.goLiveWithSlides("Outputs Live Probe", [ slide ])
+                    window.openSettings("routing")
+                    selfTestOutsLiveRead.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestOutsLiveRead
+                interval: 4000           // the 1 Hz probe has published a state by now
+                onTriggered: {
+                    window.outsLiveSample("live")
+                    settingsScrim.visible = false
+                    const dot = SelfTest.itemCenter("selfTestTileRuntime")
+                    window.outsHoverAt = dot
+                    SelfTest.move(dot.x, dot.y)
+                    selfTestOutsLiveHover.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestOutsLiveHover
+                interval: 900            // the tip's own 350 ms show delay + placement
+                onTriggered: {
+                    window.outsHoverTip = String(TipService.text)
+                    console.log("[SELFTEST-OUTSLIVE] hover tip=" + JSON.stringify(window.outsHoverTip))
+                    // Off the dot again (a tip must not outlive the hover), then the
+                    // blackout press, which is what the next phase reads.
+                    if (window.outsHoverAt)
+                        SelfTest.move(window.outsHoverAt.x, window.outsHoverAt.y + 140)
+                    SelfTest.clickItem("selfTestWallBlackout")
+                    selfTestOutsLiveBlackedOpen.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestTileFactsStart
+                running: typeof SelfTestTileFacts !== "undefined" && SelfTestTileFacts
+                interval: 9000
+                onTriggered: {
+                    window.tfReport("idle")
+                    window.tfGrab("idle")
+                    selfTestTileFactsMedia.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestBlankLiveStart
+                running: typeof SelfTestBlankLive !== "undefined" && SelfTestBlankLive
+                interval: 9000           // boot + first frame, like the other scenarios
+                onTriggered: {
+                    for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
+                        const row = VideoSourceListModel.getSource(i)
+                        const label = String(row && row.sublabel ? row.sublabel : "").trim()
+                        if (String(row.kind || "") !== "screen" || label === "")
+                            continue
+                        if (label === Qt.application.name)
+                            continue
+                        window.blLabel = label
+                        break
+                    }
+                    LiveOutputService.takeInput(window.blLabel, "screen", "")
+                    console.log("[SELFTEST-BLANKLIVE] take label=" + JSON.stringify(window.blLabel)
+                                + " taken=" + JSON.stringify(String(LiveOutputService.inputLabel)))
+                    selfTestBlankLiveGo.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestNdiLateStart
+                running: typeof SelfTestNdiLate !== "undefined" && SelfTestNdiLate
+                interval: 9000           // boot + first frame, like the other scenarios
+                onTriggered: {
+                    // A BASELINE NDI ROW the session already feeds: without one there is
+                    // no "the one that works" to compare the new row against.
+                    let hasBase = false
+                    for (let i = 0; i < OutputListModel.rowCount(); ++i)
+                        if (String(OutputListModel.getOutput(i).kind) === "NDI")
+                            hasBase = true
+                    if (!hasBase) {
+                        OutputListModel.addScreen(window.ndiLateBaseName, "NDI", "1920 × 1080", "30 Hz", "none")
+                        OutputListModel.setEnabled(window.ndiLateRowOf(window.ndiLateBaseName), true)
+                        window.ndiLateAddedBase = true
+                    }
+                    window.ndiLateReport("start")
+                    LiveOutputService.goLive()
+                    selfTestNdiLateBefore.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestBlackoutStart
+                running: typeof SelfTestBlackout !== "undefined" && SelfTestBlackout
+                interval: 9000           // boot + first frame, like the other scenarios
+                onTriggered: {
+                    for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
+                        const row = VideoSourceListModel.getSource(i)
+                        const label = String(row && row.sublabel ? row.sublabel : "").trim()
+                        if (String(row.kind || "") !== "camera" || label === "")
+                            continue
+                        window.boLabel = label
+                        break
+                    }
+                    if (window.boLabel !== "")
+                        LiveOutputService.takeInput(window.boLabel, "camera", "")
+                    console.log("[SELFTEST-BLACKOUT] take label=" + JSON.stringify(window.boLabel)
+                                + " taken=" + JSON.stringify(String(LiveOutputService.inputLabel)))
+                    const slide = {
+                        valid: true,
+                        title: "Blackout Probe",
+                        text: "blackout probe",
+                        background: "",
+                        blocks: [ { kind: "text", text: "blackout probe", x: 60, y: 60,
+                                    width: 630, height: 300, meta: { fontSize: 48 } } ]
+                    }
+                    LiveOutputService.goLiveWithSlides("Blackout Probe", [ slide ])
+                    console.log("[SELFTEST-BLACKOUT] live live=" + LiveOutputService.live)
+                    selfTestBlackoutPress.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestBlackoutPress
+                interval: 6000
+                onTriggered: {
+                    window.boVisible = SelfTest.itemVisible("selfTestWallBlackout")
+                    SelfTest.clickItem("selfTestWallBlackout")
+                    selfTestBlackoutPressed.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestBlackoutPressed
+                interval: 2500
+                onTriggered: {
+                    window.boPressed = LiveOutputService.blackedOut
+                    console.log("[SELFTEST-BLACKOUT] pressed visible=" + window.boVisible
+                                + " blackedOut=" + window.boPressed
+                                + " live=" + LiveOutputService.live)
+                    // The wall AS RENDERED with the blackout up — the control's lit row
+                    // and caption next to the tiles it just emptied (CWD is build/).
+                    SelfTest.grab("selfTestMonitorWall", "shot_blackout_wall.png")
+                    selfTestBlackoutEnd.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestBlackoutEnd
+                interval: 4000
+                onTriggered: {
+                    // The same control, once lit: this press is the way OUT of a blackout
+                    // and must put the content back without restarting the session.
+                    SelfTest.clickItem("selfTestWallBlackout")
+                    selfTestBlackoutEnded.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestVideoPerfStart
+                running: typeof SelfTestVideoPerf !== "undefined" && SelfTestVideoPerf
+                interval: 9000           // boot + the roster, like the other scenarios
+                onTriggered: {
+                    window.vpLabel = ""
+                    for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
+                        const row = VideoSourceListModel.getSource(i)
+                        const label = String(row && row.sublabel ? row.sublabel : "").trim()
+                        if (String(row.kind || "") !== "camera" || label === "")
+                            continue
+                        window.vpLabel = label
+                        break
+                    }
+                    if (window.vpLabel !== "")
+                        LiveOutputService.takeInput(window.vpLabel, "camera", "")
+                    const slide = {
+                        valid: true,
+                        title: "Video Perf Probe",
+                        text: "video perf probe",
+                        background: "",
+                        blocks: [ { kind: "text", text: "video perf probe", x: 60, y: 60,
+                                    width: 630, height: 300, meta: { fontSize: 48 } } ]
+                    }
+                    LiveOutputService.goLiveWithSlides("Video Perf Probe", [ slide ])
+                    console.log("[SELFTEST-VIDEOPERF] take label=" + JSON.stringify(window.vpLabel)
+                                + " taken=" + JSON.stringify(String(LiveOutputService.inputLabel))
+                                + " live=" + LiveOutputService.live
+                                + " outputs=" + OutputListModel.rowCount())
+                    window.vpSamples = 0
+                    window.vpFrames = ({})
+                    selfTestVideoPerfWarm.restart()
+                }
+            }
+
+            Timer {
+                interval: 16
+                repeat: true
+                running: typeof SelfTestVideoFps !== "undefined" && SelfTestVideoFps
+                onTriggered: {
+                    const t = Date.now()
+                    if (window.vfLastGui > 0) {
+                        const gap = t - window.vfLastGui
+                        window.vfGuiSum += gap
+                        window.vfGuiN += 1
+                        if (gap > window.vfGuiMax) window.vfGuiMax = gap
+                    }
+                    window.vfLastGui = t
+                }
+            }
+
+            Timer {
+                id: selfTestVideoFpsStart
+                running: typeof SelfTestVideoFps !== "undefined" && SelfTestVideoFps
+                interval: 9000
+                onTriggered: {
+                    // VGR_VIDEOFPS_GPU=1: measure the GPU renderer; the user's own choice is put back at the end.
+                    if (typeof SelfTestVideoGpu !== "undefined" && SelfTestVideoGpu) {
+                        window.vfGpuBefore = SettingsService.value("preferences.hardwareAcceleration")
+                        SettingsService.setValue("preferences.hardwareAcceleration", true)
+                        console.log("[SELFTEST-VIDEOFPS] GPU renderer requested (was " + window.vfGpuBefore + ")")
+                    }
+                    let label = ""
+                    for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
+                        const row = VideoSourceListModel.getSource(i)
+                        const l = String(row && row.sublabel ? row.sublabel : "").trim()
+                        if (String(row.kind || "") === "camera" && l !== "") { label = l; break }
+                    }
+                    if (label !== "")
+                        LiveOutputService.takeInput(label, "camera", "")
+                    LiveOutputService.goLiveWithSlides("Video Rate Probe", [ {
+                        valid: true, title: "Video Rate Probe", text: "video rate probe", background: "",
+                        blocks: [ { kind: "text", text: "video rate probe", x: 60, y: 300, width: 630,
+                                    height: 70, meta: { fontSize: 28 } } ] } ])
+                    console.log("[SELFTEST-VIDEOFPS] camera=" + JSON.stringify(label) + " file="
+                                + JSON.stringify(String(SelfTestVideoFpsFile)))
+                    window.vfPhase = "camera"
+                    window.vfSamples = 0
+                    window.vfPrev = ({})
+                    selfTestVideoFpsWarm.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestCardPreviewStart
+                running: typeof SelfTestCardPreview !== "undefined" && SelfTestCardPreview
+                interval: 9000
+                onTriggered: {
+                    for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
+                        const row = VideoSourceListModel.getSource(i)
+                        if (String(row.kind || "") === "camera" && String(row.sublabel || "").trim() !== "") {
+                            window.cpCam = String(row.sublabel).trim(); break
+                        }
+                    }
+                    for (let i = 0; i < AudioInputListModel.rowCount(); ++i) {
+                        const row = AudioInputListModel.getInput(i)
+                        if (String(row.sublabel || "").trim() !== "") { window.cpMic = String(row.sublabel).trim(); break }
+                    }
+                    console.log("[SELFTEST-CARD] camera=" + JSON.stringify(window.cpCam) + " mic=" + JSON.stringify(window.cpMic))
+                    window.cpRev0 = Number(LiveOutputService.inputRev)
+                    // The real pane: open the Media tab, show the Buses, hold each bus card like a click would.
+                    SelfTest.clickItem("selfTestTab_media")
+                    selfTestCardPreviewHold.start()
+                }
+            }
+
+            Timer {
+                id: selfTestCardPreviewHold
+                interval: 2000
+                onTriggered: {
+                    const pane = SelfTest.findItem("selfTestMediaPane")
+                    console.log("[SELFTEST-CARD] pane=" + (pane ? "found" : "MISSING"))
+                    if (!pane) { SelfTest.quit(); return }
+                    pane.selection = "inputs"
+                    const rows = pane.inputRows
+                    console.log("[SELFTEST-CARD] bus rows=" + JSON.stringify(rows))
+                    for (let i = 0; i < rows.length; ++i) {
+                        const b = BusListModel.getBus(Number(rows[i]))
+                        const vr = b.routedVideoSources || []
+                        let why = ""
+                        for (const r of vr) {
+                            const c = VideoSourceListModel.getSource(r)
+                            why += " [src " + r + " kind=" + c.kind + " label=" + JSON.stringify(c.sublabel)
+                                   + " healthy=" + LiveOutputService.inputHealthy(String(c.sublabel || "").trim(), String(c.kind || ""))
+                                   + " available=" + LiveOutputService.inputAvailable(String(c.sublabel || "").trim(), String(c.kind || "")) + "]"
+                        }
+                        console.log("[SELFTEST-CARD] bus " + rows[i] + " type=" + b.type + " muted=" + b.muted + " level=" + b.level
+                                    + " videoRoutes=" + vr.length + " audioRoutes=" + (b.routedAudioInputs || []).length + why)
+                        pane.toggleBusMonitorPreview(Number(rows[i]))
+                    }
+                    // The monitor tiles BEFORE going live: a media file taken to the output preview.
+                    // What a double-click on the Camera bus does: take its media source to the output preview.
+                    pane.toggleVideoSourcePreview(2)
+                    console.log("[SELFTEST-CARD] held: videoBusId=" + pane.busMonitorVideoBusId + " audioBusId=" + pane.busMonitorAudioBusId
+                                + " previews=" + JSON.stringify(LiveOutputService.cardPreviews)
+                                + " metered=" + JSON.stringify(pane.meteredLabels))
+                    selfTestCardPreviewSample.start()
+                }
+            }
+
+            Timer {
+                id: selfTestCardPreviewSample
+                interval: 1000
+                repeat: true
+                onTriggered: {
+                    const list = EngineBridge.inputMeterList()
+                    let peaks = "none"
+                    for (let i = 0; i < list.length; ++i)
+                        if (String(list[i].label || "") === window.cpMic)
+                            peaks = JSON.stringify(list[i].peaks) + " ch=" + list[i].channelCount
+                    console.log("[SELFTEST-CARD] t=" + window.cpTicks + " mediaRev=" + Number(LiveOutputService.mediaRev)
+                                + " decoded=" + Number(LiveOutputService.mediaFramesDecoded())
+                                + " busMeterPeaks=" + (function () {
+                                    const l = EngineBridge.inputMeterList(); const p = []
+                                    for (let i = 0; i < l.length; ++i) p.push(String(l[i].label).slice(-14) + ":" + JSON.stringify(l[i].peaks))
+                                    return p.join(" ") })()
+                                + " gui=" + (window.vfGuiN > 0 ? (window.vfGuiSum / window.vfGuiN).toFixed(1) : "-") + "/" + window.vfGuiMax.toFixed(0)
+                                + " producing=" + LiveOutputService.inputProducing(window.cpCam)
+                                + " inputRev+=" + (Number(LiveOutputService.inputRev) - window.cpRev0)
+                                + " meters=" + list.length + " micPeaks=" + peaks)
+                    if (window.cpTicks === 3) {
+                        const pane = SelfTest.findItem("selfTestMediaPane")
+                        const rows = pane ? pane.inputRows : []
+                        for (let i = 0; i < rows.length; ++i)
+                            SelfTest.grab("selfTestBusCard_" + rows[i], "cp_card_" + rows[i] + ".png")
+                        window.selfTestTileFacts("pre")
+                        selfTestCardPreviewWindowsEarly.start()   // the real output windows, same moment
+                        console.log("[SELFTEST-CARD] tile state: mediaOnAir=" + LiveOutputService.mediaOnAir + " path=" + LiveOutputService.mediaPath
+                                    + " live=" + LiveOutputService.live + " inputLabel=" + JSON.stringify(LiveOutputService.inputLabel)
+                                    + " mediaIsAudio=" + LiveOutputService.mediaIsAudio + " name=" + LiveOutputService.mediaName)
+                    }
+                    if (++window.cpTicks >= 8) {
+                        selfTestCardPreviewSample.stop()
+                        // ---- GO LIVE PHASE --------------------------------------------------------------
+                        // THE SAME TAKE, NOW LIVE. A tile draws a media file with LiveMediaSurface on both
+                        // sides of GO LIVE, so the grabs taken here must show the same kind of picture as the
+                        // pre-live ones — a swap to the engine's frame would show up as a changed grab.
+                        console.log("[SELFTEST-CARD] pressing GO LIVE (live before=" + LiveOutputService.live + ")")
+                        LiveOutputService.goLive()
+                        selfTestCardPreviewLive.start()
+                    }
+                }
+            }
+
+            Timer {
+                id: selfTestInputRateStart
+                running: typeof SelfTestInputRate !== "undefined" && SelfTestInputRate
+                interval: 9000           // boot + the roster, like the other scenarios
+                onTriggered: {
+                    for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
+                        const row = VideoSourceListModel.getSource(i)
+                        const label = String(row && row.sublabel ? row.sublabel : "").trim()
+                        if (String(row.kind || "") !== "camera" || label === "")
+                            continue
+                        window.irLabel = label
+                        break
+                    }
+                    if (window.irLabel === "") {
+                        console.log("[SELFTEST-INPUTRATE] nomedia no camera in the roster")
+                        SelfTest.quit()
+                        return
+                    }
+                    LiveOutputService.takeInput(window.irLabel, "camera", "")
+                    console.log("[SELFTEST-INPUTRATE] take label=" + JSON.stringify(window.irLabel)
+                                + " taken=" + JSON.stringify(String(LiveOutputService.inputLabel)))
+                    selfTestInputRateWarm.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestStyleBgStart
+                running: typeof SelfTestStyleBg !== "undefined" && SelfTestStyleBg
+                interval: 12000          // boot + first QML frame, like the other scenarios
+                onTriggered: {
+                    if (StyleListModel.rowCount() === 0)
+                        StyleListModel.addStyle()
+                    window.bsStyleRow = 0
+                    window.bsStyleId = String(StyleListModel.data(
+                        StyleListModel.index(0, 0), StyleListModel.IdRole))
+                    window.bsOriginalImage = String(StyleListModel.getStyle(0).backgroundImage)
+                    // The tile under test is the SHOW wall's first tile — the surface the
+                    // operator was looking at when they reported this.
+                    window.bsTileItem = window.bsFindTile(SelfTest.findItem("selfTestMonitorWall"), 0)
+                    window.bsTileIndex = (window.bsTileItem && window.bsTileItem.index !== undefined)
+                        ? Number(window.bsTileItem.index) : 0
+                    // The premise: THAT tile's output wears a style with NO background
+                    // image (the "selected the style when there was no bg image" state).
+                    const beforeStyle = OutputListModel.getOutput(window.bsTileIndex)
+                    window.bsOriginalStyleId = String(beforeStyle && beforeStyle.styleId !== undefined
+                                                      ? beforeStyle.styleId : "")
+                    OutputListModel.setStyle(window.bsTileIndex, window.bsStyleId)
+                    StyleListModel.setBackgroundImage(0, "")
+                    const probeColor = "#0f0e0d"
+                    const wasColor = String(StyleListModel.getStyle(window.bsStyleRow).backgroundColor)
+                    StyleListModel.setBackgroundColor(window.bsStyleRow, probeColor)
+                    const seenColor = String(OutputListModel.styleBackground(window.bsTileIndex).color)
+                    StyleListModel.setBackgroundColor(window.bsStyleRow, wasColor)
+                    console.log("[SELFTEST-STYLEBG] identity probe wrote=" + probeColor
+                                + " modelSeen=" + seenColor
+                                + " sameRoster=" + String(seenColor === probeColor)
+                                + " rowForId=" + StyleListModel.rowForId(window.bsStyleId))
+                    const probePrevColor = "#123456"
+                    const wasPrevColor = String(StyleListModel.getStyle(window.bsStyleRow).backgroundColor)
+                    StyleListModel.setBackgroundColor(window.bsStyleRow, probePrevColor)
+                    const synthetic = {
+                        valid: true,
+                        title: "Probe 1:1",
+                        text: "probe",
+                        background: "",
+                        blocks: [ { kind: "text", text: "probe", x: 60, y: 60,
+                                    width: 600, height: 200, meta: { fontSize: 40 } } ]
+                    }
+                    let composed = {}
+                    try { composed = LiveOutputService.previewWithStyle(synthetic, window.bsStyleId) } catch (e) { composed = {} }
+                    StyleListModel.setBackgroundColor(window.bsStyleRow, wasPrevColor)
+                    const composedBg = String(composed.background !== undefined ? composed.background : "")
+                    window.bsPreviewSameRoster = (composedBg === probePrevColor)
+                    console.log("[SELFTEST-STYLEBG] preview composition probe wrote=" + probePrevColor
+                                + " composedBg=" + JSON.stringify(composedBg)
+                                + " blocks=" + String((composed.blocks || []).length)
+                                + " sameRoster=" + String(window.bsPreviewSameRoster))
+                    const prevStyle = StyleListModel.getStyle(window.bsStyleRow)
+                    const prevFam = [ String(prevStyle.familyTemplateShows),
+                                      String(prevStyle.familyTemplateMedia),
+                                      String(prevStyle.familyTemplateScripture),
+                                      String(prevStyle.familyTemplateTable) ]
+                    const famKinds = [ "shows", "media", "scripture", "table" ]
+                    StyleListModel.setBackgroundColor(window.bsStyleRow, "")
+                    StyleListModel.setBackgroundImage(window.bsStyleRow, "")
+                    StyleListModel.setTemplateKey(window.bsStyleRow, "")
+                    for (let i = 0; i < famKinds.length; ++i)
+                        StyleListModel.setFamilyTemplateKey(window.bsStyleRow, famKinds[i], "")
+                    let unset = {}
+                    try { unset = LiveOutputService.previewWithStyle(synthetic, window.bsStyleId) } catch (e) { unset = {} }
+                    let unstyled = {}
+                    try { unstyled = LiveOutputService.previewWithStyle(synthetic, "") } catch (e) { unstyled = {} }
+                    StyleListModel.setBackgroundColor(window.bsStyleRow, String(prevStyle.backgroundColor))
+                    StyleListModel.setBackgroundImage(window.bsStyleRow, String(prevStyle.backgroundImage))
+                    StyleListModel.setTemplateKey(window.bsStyleRow, String(prevStyle.templateKey))
+                    for (let i = 0; i < famKinds.length; ++i)
+                        StyleListModel.setFamilyTemplateKey(window.bsStyleRow, famKinds[i], prevFam[i])
+                    const unsetBg = String(unset.background !== undefined ? unset.background : "")
+                    const unstyledBg = String(unstyled.background !== undefined ? unstyled.background : "")
+                    console.log("[SELFTEST-STYLEBG] unnamed background probe composedBg=" + JSON.stringify(unsetBg)
+                                + " blocks=" + String((unset.blocks || []).length)
+                                + " unpainted=" + String(unsetBg === ""))
+                    console.log("[SELFTEST-STYLEBG] unstyled default probe composedBg=" + JSON.stringify(unstyledBg)
+                                + " blocks=" + String((unstyled.blocks || []).length)
+                                + " unpainted=" + String(unstyledBg === ""))
+                    const bareSlide = { valid: true, title: "", text: "", background: "", blocks: [] }
+                    const titleOnly = { valid: true, title: "Blank", text: "", background: "", blocks: [] }
+                    const prevClear = StyleListModel.getStyle(window.bsStyleRow).clearBackgroundOnText === true
+                    StyleListModel.setClearBackgroundOnText(window.bsStyleRow, true)
+                    const cleared = LiveOutputService.previewWithStyle(synthetic, window.bsStyleId)
+                    const bare = LiveOutputService.previewWithStyle(bareSlide, window.bsStyleId)
+                    const titleOnlyOut = LiveOutputService.previewWithStyle(titleOnly, window.bsStyleId)
+                    StyleListModel.setClearBackgroundOnText(window.bsStyleRow, prevClear)
+                    const suppressed = String(cleared.suppressStyleImage === true)
+                    const keptBare = String(bare.suppressStyleImage === false)
+                    const keptTitleOnly = String(titleOnlyOut.suppressStyleImage === false)
+                    console.log("[SELFTEST-STYLEBG] style image rule contentSup=" + suppressed
+                                + " blankCarrierSup=" + keptBare
+                                + " titleOnlySup=" + keptTitleOnly
+                                + " ok=" + String(suppressed === "true" && keptBare === "true"
+                                                  && keptTitleOnly === "true"))
+                    const mediaSlide = {
+                        valid: true, title: "", text: "", background: "",
+                        blocks: [ { kind: "camera", text: "", x: 40, y: 40,
+                                    width: 300, height: 200,
+                                    meta: { source: "Camera 1" } } ]
+                    }
+                    let frMedia = {}
+                    let frText = {}
+                    try { frMedia = LiveOutputService.previewWithStyle(mediaSlide, "") } catch (e) { frMedia = {} }
+                    try { frText = LiveOutputService.previewWithStyle(synthetic, "") } catch (e) { frText = {} }
+                    const frMediaOn = frMedia.framePriority === true
+                    const frTextOn = frText.framePriority === true
+                    console.log("[SELFTEST-STYLEBG] frame rule mediaSlide=" + String(frMediaOn)
+                                + " textSlide=" + String(frTextOn)
+                                + " ok=" + String(frMediaOn === true && frTextOn === false))
+                    console.log("[SELFTEST-STYLEBG] setup style=" + window.bsStyleId
+                                + " outputs=" + OutputListModel.rowCount()
+                                + " styles=" + StyleListModel.rowCount())
+                    selfTestStyleBgCleared.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestStyleBgCleared
+                interval: 1200
+                onTriggered: {
+                    window.bsReport("cleared")
+                    window.bsImage = window.bsFindImage()
+                    if (window.bsImage === "") {
+                        console.log("[SELFTEST-STYLEBG] no usable image file on this machine — cannot exercise the image path")
+                        SelfTest.quit()
+                        return
+                    }
+                    StyleListModel.setBackgroundImage(0, window.bsImage)
+                    selfTestStyleBgAdded.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestHeaderStart
+                running: typeof SelfTestHeader !== "undefined" && SelfTestHeader
+                interval: 6000              // boot + the first QML frame, like the other scenarios
+                onTriggered: {
+                    SelfTest.activate()
+                    window.headerSizes = [
+                        { label: "launch",  w: Math.round(window.width), h: Math.round(window.height) },
+                        { label: "minimum", w: Math.round(window.minimumWidth), h: Math.round(window.minimumHeight) },
+                        { label: "mid",     w: Math.round((window.width + window.minimumWidth) / 2),
+                                            h: Math.round((window.height + window.minimumHeight) / 2) }
+                    ]
+                    window.headerStep = 0
+                    selfTestHeaderStep.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMetaStart
+                running: typeof SelfTestMetaPalette !== "undefined" && SelfTestMetaPalette
+                interval: 9000              // boot, then a show to put on the canvas
+                onTriggered: {
+                    SelfTest.activate()
+                    window.currentView = "edit"
+                    editScreen.newShow()
+                    selfTestMetaAddMenu.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMetaAddMenu
+                interval: 2500              // the edit screen and its canvas
+                onTriggered: {
+                    window.metaAll = MetadataFields.all
+                    if (window.metaAll.length < 2 || !SelfTest.findItem("selfTestCanvas")) {
+                        console.log("[SELFTEST-METAPAL] cannot run fields=" + window.metaAll.length
+                                    + " canvas=" + (SelfTest.findItem("selfTestCanvas") ? "yes" : "no"))
+                        SelfTest.quit()
+                        return
+                    }
+                    window.metaClickToken = String(window.metaAll[0].token)
+                    window.metaDragToken = String(window.metaAll[window.metaAll.length - 1].token)
+                    SelfTest.clickItem("selfTestAddChip")
+                    selfTestMetaMenuOpen.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMetaMenuOpen
+                interval: 1200              // the + menu's open
+                onTriggered: {
+                    if (!editScreen.addMenuOpen || !SelfTest.findItem("selfTestAddKindChip_metadata")) {
+                        console.log("[SELFTEST-METAPAL] the + menu did not open (open=" + editScreen.addMenuOpen
+                                    + ")")
+                        SelfTest.quit()
+                        return
+                    }
+                    SelfTest.clickItem("selfTestAddKindChip_metadata")
+                    selfTestMetaPaletteOpen.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMetaPaletteOpen
+                interval: 1200
+                onTriggered: {
+                    const pal = SelfTest.findItem("selfTestMetadataPalette")
+                    const open = editScreen.metadataPaletteOpen
+                    const clickChip = SelfTest.findItem(window.metaChipName(window.metaClickToken))
+                    const dragChip = SelfTest.findItem(window.metaChipName(window.metaDragToken))
+                    console.log("[SELFTEST-METAPAL] palette open=" + open
+                                + " item=" + (pal ? "yes" : "no")
+                                + " visible=" + (pal ? pal.visible : "?")
+                                + " fields=" + window.metaAll.length
+                                + " clickToken=" + window.metaClickToken
+                                + " dragToken=" + window.metaDragToken)
+                    if (!open || !pal || !pal.visible || !clickChip || !dragChip) {
+                        console.log("[SELFTEST-METAPAL] palette unusable open=" + open
+                                    + " clickChip=" + (clickChip ? "yes" : "no")
+                                    + " dragChip=" + (dragChip ? "yes" : "no"))
+                        SelfTest.quit()
+                        return
+                    }
+                    // Hover it first: the palette is meant to explain itself, so the
+                    // field under the pointer publishes its own sentence.
+                    const c = SelfTest.itemCenter(window.metaChipName(window.metaClickToken))
+                    SelfTest.move(c.x, c.y)
+                    selfTestMetaHint.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMetaHint
+                interval: 700
+                onTriggered: {
+                    const want = String(window.metaAll[0].hint)
+                    const got = String(editScreen.metadataHint)
+                    console.log("[SELFTEST-METAPAL] hint got=" + JSON.stringify(got)
+                                + " want=" + JSON.stringify(want) + " hintOk=" + (got === want))
+                    window.metaKeysBefore = window.metaCanvasKeys()
+                    SelfTest.clickItem(window.metaChipName(window.metaClickToken))
+                    selfTestMetaClick.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMetaClick
+                interval: 1000
+                onTriggered: {
+                    const key = window.metaNewKey()
+                    const f = window.metaFacts(key)
+                    window.metaClickKey = key
+                    console.log("[SELFTEST-METAPAL] click token=" + window.metaClickToken
+                                + " newKey=" + JSON.stringify(key)
+                                + " delegate=" + (f ? "yes" : "no")
+                                + " text=" + JSON.stringify(f ? f.text : "")
+                                + " at=" + (f ? Math.round(f.x) + "," + Math.round(f.y) : "?")
+                                + " textOk=" + (!!f && f.text === window.metaClickToken)
+                                + " box=" + (f ? Math.round(f.w) + "x" + Math.round(f.h) : "?")
+                                + " font=" + (f ? String(f.font) : "?")
+                                + " autoSize=" + JSON.stringify(f ? f.autoSize : "")
+                                + " styledOk=" + (!!f && f.font === 40 && f.autoSize === "shrinkToFit")
+                                + " bind=" + JSON.stringify(f ? f.bind : "")
+                                + " wantBind=" + JSON.stringify(String(window.metaAll[0].bind === undefined ? "" : window.metaAll[0].bind))
+                                + " bindOk=" + (!!f && f.bind === String(window.metaAll[0].bind === undefined ? "" : window.metaAll[0].bind)))
+                    if (!f) {
+                        SelfTest.quit()
+                        return
+                    }
+                    const canvas = SelfTest.findItem("selfTestCanvas")
+                    window.metaDropAt = { x: Math.round(canvas.width * 0.62),
+                                          y: Math.round(canvas.height * 0.30) }
+                    const target = canvas.mapToItem(null, window.metaDropAt.x, window.metaDropAt.y)
+                    window.metaDragTo = { x: target.x, y: target.y }
+                    const chip = SelfTest.itemCenter(window.metaChipName(window.metaDragToken))
+                    SelfTest.move(8, 8)     // no WM_MOUSEMOVE fires if the cursor is already there
+                    SelfTest.press(chip.x, chip.y)
+                    SelfTest.move((chip.x + target.x) / 2, (chip.y + target.y) / 2)
+                    SelfTest.move(target.x, target.y)
+                    selfTestMetaDrop.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMetaDrop
+                interval: 500               // a beat for the drag layer to carry it across
+                onTriggered: {
+                    SelfTest.release(window.metaDragTo.x, window.metaDragTo.y)
+                    selfTestMetaRead.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMetaRead
+                interval: 1000
+                onTriggered: {
+                    const key = window.metaNewKey(window.metaClickKey ? [window.metaClickKey] : [])
+                    const f = window.metaFacts(key)
+                    window.metaDragKey = key
+                    let dist = -1
+                    if (f) {
+                        const cx = f.x + f.w / 2
+                        const cy = f.y + f.h / 2
+                        dist = Math.round(Math.sqrt(Math.pow(cx - window.metaDropAt.x, 2)
+                                                    + Math.pow(cy - window.metaDropAt.y, 2)))
+                    }
+                    console.log("[SELFTEST-METAPAL] drag token=" + window.metaDragToken
+                                + " newKey=" + JSON.stringify(key)
+                                + " delegate=" + (f ? "yes" : "no")
+                                + " text=" + JSON.stringify(f ? f.text : "")
+                                + " center=" + (f ? Math.round(f.x + f.w / 2) + "," + Math.round(f.y + f.h / 2) : "?")
+                                + " dropAt=" + window.metaDropAt.x + "," + window.metaDropAt.y
+                                + " distance=" + dist
+                                + " textOk=" + (!!f && f.text === window.metaDragToken)
+                                + " landed=" + (dist >= 0 && dist <= 60)
+                                + " box=" + (f ? Math.round(f.w) + "x" + Math.round(f.h) : "?")
+                                + " font=" + (f ? String(f.font) : "?")
+                                + " autoSize=" + JSON.stringify(f ? f.autoSize : "")
+                                + " bind=" + JSON.stringify(f ? f.bind : "")
+                                + " wantBind=" + JSON.stringify(String(window.metaAll[window.metaAll.length - 1].bind === undefined ? "" : window.metaAll[window.metaAll.length - 1].bind))
+                                + " bindOk=" + (!!f && f.bind === String(window.metaAll[window.metaAll.length - 1].bind === undefined ? "" : window.metaAll[window.metaAll.length - 1].bind)))
+                    const canvas = SelfTest.findItem("selfTestCanvas")
+                    const palette = SelfTest.findItem("selfTestMetadataPalette")
+                    const obj = editScreen.canvasObjectByKey(window.metaClickKey)
+                    if (canvas && palette && obj) {
+                        const p = palette.mapToItem(canvas, 0, 0)
+                        obj.x = Math.round(p.x + 24)
+                        obj.y = Math.round(p.y + palette.height - 46)
+                        window.metaUnderAt = palette.mapToItem(null, 24, palette.height - 34)
+                        window.metaPadAt = { x: Math.round(window.metaUnderAt.x),
+                                             y: Math.round(window.metaUnderAt.y) }
+                    } else {
+                        console.log("[SELFTEST-METAPAL] popup canvas=" + (canvas ? "yes" : "no")
+                                    + " palette=" + (palette ? "yes" : "no")
+                                    + " item=" + (obj ? "yes" : "no"))
+                    }
+                    selfTestMetaPopup.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMetaPopup
+                interval: 900               // the moved item's own delegate, re-laid out
+                onTriggered: {
+                    const pal = SelfTest.findItem("selfTestMetadataPalette")
+                    const del = SelfTest.findItem("canvasItem_" + window.metaClickKey)
+                    // 1. On a CHIP: the field's own pointing hand must win (the canvas'
+                    //    I-beam used to shadow it app-wide — the report's own symptom).
+                    const chip = SelfTest.itemCenter(window.metaChipName(window.metaDragToken))
+                    window.metaChipCursor = SelfTest.cursorAt(chip.x, chip.y)
+                    // 2. On the panel's PADDING, over the text item beneath it: the
+                    //    panel's arrow — never the I-beam the item below claims.
+                    window.metaPanelCursor = SelfTest.cursorAt(window.metaPadAt.x, window.metaPadAt.y)
+                    // 3. The mechanism behind both, measured directly: while the panel
+                    //    is open over it, the item below reads BLOCKED (its cursor
+                    //    claims are dropped and its hover areas go quiet).
+                    window.metaBlocked = del ? AppCursor.blocked(del) : false
+                    const chipOk = window.metaChipCursor === "HAND"
+                    const padOk = window.metaPanelCursor !== "IBEAM"
+                    window.metaPopupOk = chipOk && padOk && window.metaBlocked
+                    selfTestMetaOutside.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMetaOutside
+                interval: 700               // the moved item's delegate, re-laid out clear of the panel
+                onTriggered: {
+                    const canvas = SelfTest.findItem("selfTestCanvas")
+                    const palette = SelfTest.findItem("selfTestMetadataPalette")
+                    const obj = editScreen.canvasObjectByKey(window.metaClickKey)
+                    if (canvas && palette && obj) {
+                        // The canvas is SCALED (stage units), the card is not. Compare in
+                        // scene space — the space the click itself uses — or a spot the
+                        // test calls "outside" lands inside a card wider than its stage
+                        // width. And "outside" must clear the card by a margin: a spot
+                        // that touches its edge tests the edge, not the dismiss.
+                        const pc = palette.mapToItem(null, 0, 0)
+                        const spots = [ { x: canvas.width * 0.10, y: canvas.height * 0.90 },
+                                        { x: canvas.width * 0.74, y: canvas.height * 0.90 },
+                                        { x: canvas.width * 0.10, y: canvas.height * 0.04 },
+                                        { x: canvas.width * 0.74, y: canvas.height * 0.04 } ]
+                        const margin = 24
+                        let pick = spots[0]
+                        for (let i = 0; i < spots.length; ++i) {
+                            const at = canvas.mapToItem(null, spots[i].x + obj.width / 2,
+                                                              spots[i].y + obj.height / 2)
+                            const inPanel = at.x >= pc.x - margin && at.x <= pc.x + palette.width + margin
+                                            && at.y >= pc.y - margin && at.y <= pc.y + palette.height + margin
+                            if (!inPanel) { pick = spots[i]; break }
+                        }
+                        obj.x = Math.round(pick.x)
+                        obj.y = Math.round(pick.y)
+                        window.metaOutsideAt = { x: Math.round(obj.x + obj.width / 2),
+                                                 y: Math.round(obj.y + obj.height / 2) }
+                    }
+                    selfTestMetaDismiss.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMetaDismiss
+                interval: 700               // the item's delegate at its new home
+                onTriggered: {
+                    // 4. And a click OUTSIDE the box closes it. The card covers most of
+                    //    the (scaled) canvas now, so "outside" is read from the card's
+                    //    own scene rect: a point just left of its edge. A click is an OS
+                    //    event, so the verdict is read a beat later — inside this JS call
+                    //    it raced the event and reported a box the click had not reached.
+                    const pal = SelfTest.findItem("selfTestMetadataPalette")
+                    const at = pal ? pal.mapToItem(null, 0, 0) : { x: 0, y: 0 }
+                    const clickX = Math.max(8, Math.round(at.x - 40))
+                    const clickY = Math.round(at.y + (pal ? pal.height : 0) / 2)
+                    SelfTest.click(clickX, clickY)
+                    window.metaClickAt = { x: clickX, y: clickY }
+                    selfTestMetaDismissRead.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMetaDismissRead
+                interval: 600
+                onTriggered: {
+                    const palette = SelfTest.findItem("selfTestMetadataPalette")
+                    const at = palette ? palette.mapToItem(null, 0, 0) : null
+                    window.metaClosedAfterOutside = !editScreen.metadataPaletteOpen
+                    window.metaDismissOk = window.metaClosedAfterOutside
+                    console.log("[SELFTEST-METAPAL] popup chipCursor=" + window.metaChipCursor
+                                + " padCursor=" + window.metaPanelCursor
+                                + " blocked=" + window.metaBlocked
+                                + " outsideAt=" + window.metaOutsideAt.x + "," + window.metaOutsideAt.y
+                                + " panelAt=" + (at ? Math.round(at.x) + "," + Math.round(at.y)
+                                                     + " " + Math.round(palette.width) + "x" + Math.round(palette.height)
+                                                   : "?")
+                                + " clickAt=" + (window.metaClickAt ? Math.round(window.metaClickAt.x) + ","
+                                                                   + Math.round(window.metaClickAt.y) : "?")
+                                + " closedAfterOutsideClick=" + window.metaClosedAfterOutside
+                                + " panelOpen=" + editScreen.metadataPaletteOpen
+                                + " cursorOk=" + window.metaPopupOk
+                                + " dismissOk=" + window.metaDismissOk)
+                    console.log("[SELFTEST-METAPAL] summary clickAdded=" + (window.metaClickKey !== "")
+                                + " dragAdded=" + (window.metaDragKey !== "")
+                                + " cursorOk=" + window.metaPopupOk
+                                + " dismissOk=" + window.metaDismissOk)
+                    SelfTest.activate()
+                    SelfTest.grab("selfTestMetadataPalette", "meta_palette.png")
+                    selfTestMetaDone.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestMetaDone
+                interval: 2500              // the grab saves asynchronously
+                onTriggered: SelfTest.quit()
+            }
+
+            Timer {
+                id: selfTestItemColorStart
+                running: typeof SelfTestItemColor !== "undefined" && SelfTestItemColor
+                interval: 9000              // boot, then a show to put on the canvas
+                onTriggered: {
+                    SelfTest.activate()
+                    window.currentView = "edit"
+                    editScreen.newShow()
+                    window.itemColorStep = 0
+                    selfTestItemColorTick.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestItemColorTick
+                interval: 700
+                repeat: true
+                onTriggered: {
+                    const step = window.itemColorStep++
+                    if (step === 0) {
+                        // RECTANGLE — the delegate's own fill box.
+                        const shape = editScreen.addCanvasItem("shape")
+                        if (!shape) {
+                            console.log("[SELFTEST-ITEMCOLOR] no shape item — the scenario cannot run")
+                            SelfTest.quit()
+                            return
+                        }
+                        shape.meta = Object.assign({}, shape.meta, { shapeType: "rectangle" })
+                        shape.style.backgroundColor = Theme.controlBg
+                        window.itemColorRectKey = shape.key
+                        window.itemColorRectBefore = window.itemColorItemHex(shape.key)
+                        SelfTest.grab("canvasItem_" + shape.key, "itemcolor_rect_before.png")
+                        window.itemColorOpenFor(shape.key, "itemBackground")
+                    } else if (step === 1) {
+                        window.itemColorApply(100)
+                    } else if (step === 2) {
+                        const r = window.itemColorRead(window.itemColorRectKey)
+                        window.itemColorRectSolidItem = r.item
+                        window.itemColorRectSolidDelegate = r.delegate
+                        console.log("[SELFTEST-ITEMCOLOR] rect solid key=" + window.itemColorRectKey
+                                    + " before=" + window.itemColorRectBefore
+                                    + " item=" + window.itemColorRectSolidItem
+                                    + " itemA=" + window.itemColorAlpha(window.itemColorRectSolidItem).toFixed(3)
+                                    + " delegate=" + window.itemColorRectSolidDelegate
+                                    + " delegateA=" + window.itemColorAlpha(window.itemColorRectSolidDelegate).toFixed(3))
+                        SelfTest.grab("canvasItem_" + window.itemColorRectKey, "itemcolor_rect_solid.png")
+                        window.itemColorOpenFor(window.itemColorRectKey, "itemBackground")
+                    } else if (step === 3) {
+                        window.itemColorApply(30)
+                    } else if (step === 4) {
+                        const r = window.itemColorRead(window.itemColorRectKey)
+                        window.itemColorRectFadedItem = r.item
+                        window.itemColorRectFadedDelegate = r.delegate
+                        console.log("[SELFTEST-ITEMCOLOR] rect faded item=" + window.itemColorRectFadedItem
+                                    + " itemA=" + window.itemColorAlpha(window.itemColorRectFadedItem).toFixed(3)
+                                    + " delegate=" + window.itemColorRectFadedDelegate
+                                    + " delegateA=" + window.itemColorAlpha(window.itemColorRectFadedDelegate).toFixed(3))
+                        // CIRCLE — the drawsOwnBody branch (shapeContent paints it).
+                        const circle = editScreen.addCanvasItem("shape")
+                        if (circle) {
+                            circle.meta = Object.assign({}, circle.meta, { shapeType: "circle" })
+                            circle.style.backgroundColor = Theme.controlBg
+                            window.itemColorCircleKey = circle.key
+                            window.itemColorCircleBefore = window.itemColorItemHex(circle.key)
+                            SelfTest.grab("canvasItem_" + circle.key, "itemcolor_circle_before.png")
+                            window.itemColorOpenFor(circle.key, "itemBackground")
+                        } else {
+                            console.log("[SELFTEST-ITEMCOLOR] no circle item — the body branch is unmeasured")
+                            window.itemColorCircleKey = ""
+                        }
+                    } else if (step === 5) {
+                        if (window.itemColorCircleKey !== "")
+                            window.itemColorApply(100)
+                    } else if (step === 6) {
+                        const r = window.itemColorRead(window.itemColorCircleKey)
+                        window.itemColorCircleSolidItem = r.item
+                        window.itemColorCircleSolidDelegate = r.delegate
+                        console.log("[SELFTEST-ITEMCOLOR] circle solid key=" + window.itemColorCircleKey
+                                    + " before=" + window.itemColorCircleBefore
+                                    + " item=" + window.itemColorCircleSolidItem
+                                    + " itemA=" + window.itemColorAlpha(window.itemColorCircleSolidItem).toFixed(3)
+                                    + " delegate=" + window.itemColorCircleSolidDelegate
+                                    + " delegateA=" + window.itemColorAlpha(window.itemColorCircleSolidDelegate).toFixed(3))
+                        if (window.itemColorCircleKey !== "") {
+                            SelfTest.grab("canvasItem_" + window.itemColorCircleKey, "itemcolor_circle_solid.png")
+                            window.itemColorOpenFor(window.itemColorCircleKey, "itemBackground")
+                        }
+                    } else if (step === 7) {
+                        if (window.itemColorCircleKey !== "")
+                            window.itemColorApply(30)
+                    } else if (step === 8) {
+                        const r = window.itemColorRead(window.itemColorCircleKey)
+                        window.itemColorCircleFadedItem = r.item
+                        window.itemColorCircleFadedDelegate = r.delegate
+                        console.log("[SELFTEST-ITEMCOLOR] circle faded item=" + window.itemColorCircleFadedItem
+                                    + " itemA=" + window.itemColorAlpha(window.itemColorCircleFadedItem).toFixed(3)
+                                    + " delegate=" + window.itemColorCircleFadedDelegate
+                                    + " delegateA=" + window.itemColorAlpha(window.itemColorCircleFadedDelegate).toFixed(3))
+                        // THE KNOWN-GOOD PATH, in the same run: a text item's own colour.
+                        const text = editScreen.addCanvasItem("text")
+                        if (text) {
+                            window.itemColorTextKey = text.key
+                            window.itemColorTextBefore = window.itemColorHex(text.meta ? text.meta.color : "")
+                            window.itemColorOpenWith(text.key, "textColor")
+                        } else {
+                            window.itemColorTextKey = ""
+                            window.itemColorTextBefore = "(no text item)"
+                        }
+                    } else if (step === 9) {
+                        window.itemColorApply(100)
+                    } else if (step === 10) {
+                        // Read back by KEY, like every other item in this scenario.
+                        const text = window.itemColorTextKey !== ""
+                            ? window.itemColorItemOf(window.itemColorTextKey) : null
+                        window.itemColorTextAfter = text && text.meta
+                            ? window.itemColorHex(text.meta.color) : ""
+                        console.log("[SELFTEST-ITEMCOLOR] text before=" + window.itemColorTextBefore
+                                    + " after=" + window.itemColorTextAfter
+                                    + " a=" + window.itemColorAlpha(window.itemColorTextAfter).toFixed(3))
+                    } else if (step === 11) {
+                        window.itemColorClickProbe("circle-under-text", "canvasItem_" + window.itemColorCircleKey)
+                    } else if (step === 12) {
+                        window.itemColorClickProbe("text", "canvasItem_" + window.itemColorTextKey)
+                    } else if (step === 13) {
+                        window.itemColorCycleFirst = window.itemColorCycleClick("click1", window.itemColorTextKey)
+                    } else if (step === 14) {
+                        window.itemColorCycleSecond = window.itemColorCycleClick("click2", window.itemColorTextKey)
+                    } else if (step === 15) {
+                        console.log("[SELFTEST-ITEMCOLOR] cycle summary first=" + window.itemColorCycleFirst
+                                    + " second=" + window.itemColorCycleSecond)
+                        selfTestItemColorTick.stop()
+                        selfTestItemColorDone.start()
+                    }
+                }
+            }
+
+            Timer {
+                id: selfTestItemColorDone
+                interval: 1500              // the grabs save asynchronously
+                onTriggered: {
+                    // The property half of the verdict; the runner adds the pixel half.
+                    const ok = (v) => window.itemColorAlpha(v) >= 0.9
+                    const faded = (v) => window.itemColorAlpha(v) > 0 && window.itemColorAlpha(v) < 0.4
+                    const rectOk = ok(window.itemColorRectSolidItem) && ok(window.itemColorRectSolidDelegate)
+                        && faded(window.itemColorRectFadedItem) && faded(window.itemColorRectFadedDelegate)
+                    const circleOk = window.itemColorCircleKey !== ""
+                        && ok(window.itemColorCircleSolidItem) && ok(window.itemColorCircleSolidDelegate)
+                        && faded(window.itemColorCircleFadedItem) && faded(window.itemColorCircleFadedDelegate)
+                    // The click-through: the second tap at the shared point must land
+                    // on the SHAPE, not on the text item that answered the first one.
+                    const cycleOk = window.itemColorCycleSecond === window.itemColorCircleKey
+                    console.log("[SELFTEST-ITEMCOLOR] summary rectPropsOk=" + rectOk
+                                + " circlePropsOk=" + circleOk
+                                + " cycleOk=" + cycleOk)
+                    console.log("[SELFTEST-ITEMCOLOR] verdict=" + (rectOk && circleOk && cycleOk
+                                ? "PROPS-OK" : "NOT-APPLIED"))
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {
+                id: selfTestTableFolderStart
+                running: typeof SelfTestTableFolder !== "undefined" && SelfTestTableFolder
+                // Boot, the library's own load and the first frame: the sweep writes
+                // into the library the boot is still filling, so it must not race it.
+                interval: 9000
+                onTriggered: {
+                    const dir = (typeof SelfTestTableFolderDir !== "undefined" && SelfTestTableFolderDir) || ""
+                    console.log("[SELFTEST-TABLEFOLDER] start dir=" + dir)
+                    const started = dir !== "" && TheTableService.importSermonFolder(dir)
+                    console.log("[SELFTEST-TABLEFOLDER] started=" + started)
+                    if (!started) {
+                        console.log("[SELFTEST-TABLEFOLDER] result started=false notices=0")
+                        selfTestTableFolderQuit.restart()
+                        return
+                    }
+                    selfTestTableFolderTick.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestTableFolderTick
+                interval: 500
+                repeat: true
+                onTriggered: {
+                    ++window.tableFolderTick
+                    window.tableFolderCollect()
+                    const settled = !TheTableService.importing && window.tableFolderTick > 4
+                    const bounded = window.tableFolderTick >= 120
+                    if (!settled && !bounded)
+                        return
+                    selfTestTableFolderTick.stop()
+                    window.tableFolderCollect()
+                    let refused = ""
+                    for (let i = 0; i < window.tableFolderSeen.length; ++i)
+                        if (String(window.tableFolderSeen[i]).indexOf("Skipped ") === 0)
+                            refused = window.tableFolderSeen[i]
+                    const overlay = SelfTest.findItem("selfTestToast")
+                    const kids = overlay ? overlay.children : []
+                    let cards = 0
+                    let last = null
+                    for (let i = 0; i < kids.length; ++i) {
+                        if (kids[i].objectName !== "selfTestToastCard")
+                            continue
+                        ++cards
+                        last = kids[i]
+                    }
+                    console.log("[SELFTEST-TABLEFOLDER] summary importing=" + TheTableService.importing
+                                + " tick=" + window.tableFolderTick
+                                + " notices=" + window.tableFolderSeen.length
+                                + " refusedLen=" + refused.length
+                                + " bounded=" + bounded)
+                    console.log("[SELFTEST-TABLEFOLDER] cards=" + cards
+                                + " lastMessage=" + (last ? last.message : ""))
+                    selfTestTableFolderQuit.restart()
+                }
+            }
+
+            Timer {
+                id: selfTestTableFolderQuit
+                interval: 1500              // the log lines above, on their way to the log
+                onTriggered: SelfTest.quit()
+            }
+            }
         }
-    }
-    Timer {
-        id: selfTestTableFolderQuit
-        interval: 1500              // the log lines above, on their way to the log
-        onTriggered: SelfTest.quit()
     }
 }

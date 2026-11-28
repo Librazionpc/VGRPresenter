@@ -1,16 +1,12 @@
 #include "modules/project/Project.hpp"
 
 #include <cstring>
+#include "core/common/Common.hpp"
 
 namespace bps::project {
 
 namespace {
 
-int64_t MsNow() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
 
 json::Value V(std::string_view s) { return json::Value::String(std::string(s)); }
 

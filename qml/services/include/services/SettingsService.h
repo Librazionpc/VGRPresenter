@@ -111,7 +111,6 @@ public:
     Q_INVOKABLE bool setValue(const QString &key, const QVariant &value);
     Q_INVOKABLE QVariant value(const QString &key) const;
     // The label of the choice a Choice setting is on now ("Dark", "Every 30 minutes"...).
-    Q_INVOKABLE QString choiceLabel(const QString &key) const;
     // Every setting back to its default; returns how many changed.
     Q_INVOKABLE int resetAll();
 

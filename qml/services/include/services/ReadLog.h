@@ -83,33 +83,52 @@ public:
         return rows;
     }
 
-    // The read numbers still switched on, ascending (sorted as ints: Qt 6 gives QVariant no operator<).
-    QVariantList includedNumbers(const QString &unit) const
+    // The read runs with the switched-off numbers cut out of them: 23-30 with 25 off is 23-24 and
+    // 26-30. The runs are merged and ascending already, so one pass per run is the whole job — no
+    // per-number membership test against a growing list, and nothing to sort afterwards.
+    QVariantList includedRuns(const QString &unit) const
     {
         const QSet<int> excluded = off_.value(unit);
-        QList<int> sorted;
+        QVariantList out;
         for (const QVariant &v : runs_.value(unit)) {
             const QVariantList run = v.toList();
             if (run.size() < 2)
                 continue;
-            for (int n = run.at(0).toInt(); n <= run.at(1).toInt(); ++n)
-                if (n > 0 && !excluded.contains(n) && !sorted.contains(n))
-                    sorted.append(n);
+            const int last = run.at(1).toInt();
+            int start = 0;
+            for (int n = qMax(run.at(0).toInt(), 1); n <= last; ++n) {
+                if (!excluded.contains(n)) {
+                    if (start == 0)
+                        start = n;
+                    continue;
+                }
+                if (start > 0) {
+                    out.append(QVariant(QVariantList{start, n - 1}));
+                    start = 0;
+                }
+            }
+            if (start > 0)
+                out.append(QVariant(QVariantList{start, last}));
         }
-        std::sort(sorted.begin(), sorted.end());
+        return out;
+    }
+
+    // The read numbers still switched on, ascending.
+    QVariantList includedNumbers(const QString &unit) const
+    {
         QVariantList numbers;
-        for (int n : std::as_const(sorted))
-            numbers.append(n);
+        for (const QVariant &v : includedRuns(unit)) {
+            const QVariantList run = v.toList();
+            for (int n = run.at(0).toInt(); n <= run.at(1).toInt(); ++n)
+                numbers.append(n);
+        }
         return numbers;
     }
 
     // Every run, as the rail words it ("1, 15, 16, 23-30").
     QString label(const QString &unit) const { return readparts::label(runs_.value(unit)); }
     // Only the numbers still switched on, worded the same way — what a push names.
-    QString includedLabel(const QString &unit) const
-    {
-        return readparts::label(readparts::added({}, includedNumbers(unit)));
-    }
+    QString includedLabel(const QString &unit) const { return readparts::label(includedRuns(unit)); }
 
     bool contains(const QString &unit, int number) const
     {

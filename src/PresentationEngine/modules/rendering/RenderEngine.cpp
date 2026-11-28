@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <mutex>
@@ -309,7 +310,38 @@ const BackendCapabilities& RenderEngine::BackendCaps() const {
 
 Result<std::shared_ptr<Scene>> RenderEngine::CreateScene(std::string_view id,
                                                          std::string_view name, Size size) {
-    return scenes_.CreateScene(id, name, size);
+    // VGR_SCENE_CAP=<n> overrides how many slide scenes are kept (0 = keep every one, the old
+    // behaviour — for an A/B soak). Read once; see SceneGraph's note on retiring.
+    static std::once_flag capOnce;
+    std::call_once(capOnce, [this] {
+        if (const char* cap = std::getenv("VGR_SCENE_CAP"); cap && *cap) {
+            scenes_.SetRetainCap(static_cast<size_t>(std::max(0, std::atoi(cap))));
+            Logger::Instance().Info(std::format("scene retain cap {} (VGR_SCENE_CAP)",
+                                                scenes_.RetainCap()), "RenderEngine");
+        }
+    });
+    std::vector<std::string> retired;
+    auto made = scenes_.CreateScene(id, name, size, &retired);
+    if (!retired.empty()) {
+        // A retired scene's cost profile goes with it (it was keyed by the scene, and grew with them).
+        std::lock_guard<std::mutex> lock(renderMutex_);
+        for (const std::string& gone : retired)
+            costProfiles_.erase(gone);
+    }
+    // One line per hundred retired: the graph's size stays visible in the log without a line per pick.
+    static std::atomic<uint64_t> retiredTotal{0};
+    if (!retired.empty()) {
+        const uint64_t before = retiredTotal.fetch_add(retired.size());
+        if (before / 100 != (before + retired.size()) / 100)
+            Logger::Instance().Info(std::format("scenes: {} slide scene(s) retired so far, {} kept",
+                                                before + retired.size(), scenes_.Count()),
+                                    "RenderEngine");
+    }
+    return made;
+}
+
+bool RenderEngine::HasScene(std::string_view id) const {
+    return scenes_.HasScene(id);
 }
 
 Result<std::shared_ptr<Scene>> RenderEngine::GetScene(std::string_view id) const {
@@ -700,6 +732,8 @@ void RenderEngine::DrawTextObject(TextObject* obj, std::vector<DrawCommand>& cmd
         }
         tid = up.value();
     }
+    if (entry.textureName != atlasName)   // (read under renderMutex_, the only writer's lock too)
+        cache_.NoteAtlasTexture(&entry, atlasName);   // the texture leaves with the atlas (Trim)
 
     const auto& result = layoutRes.value();
     const float lineHeight = result.lineStep > 0.0f ? result.lineStep
@@ -930,6 +964,26 @@ uint64_t CommandWork(const DrawCommand& cmd, int frameW, int frameH) {
 }
 } // namespace
 
+// Once a second, at the start of a frame (caller holds renderMutex_): retire the glyph atlases and text
+// layouts no frame has used for a while, and release the retired atlases' textures (see RenderCache::Trim).
+void RenderEngine::TrimTextCachesLocked(std::chrono::steady_clock::time_point now) {
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              now.time_since_epoch()).count();
+    if (nowMs - lastCacheTrimMs_ < 1000)
+        return;
+    lastCacheTrimMs_ = nowMs;
+    const RenderCache::TrimReport trim = cache_.Trim(nowMs);
+    for (const std::string& name : trim.retiredTextures)
+        (void)gpu_.ReleaseTexture(name);
+    if (trim.atlasesRetired > 0 || trim.layoutsRetired > 0)
+        Logger::Instance().Info(std::format(
+            "text caches: retired {} glyph atlas(es) ({:.1f} MB) and {} layout(s); kept {} atlas(es) "
+            "({:.1f} MB) and {} layout(s)",
+            trim.atlasesRetired, static_cast<double>(trim.atlasBytesRetired) / 1048576.0,
+            trim.layoutsRetired, trim.atlasesLeft,
+            static_cast<double>(trim.atlasBytesLeft) / 1048576.0, trim.layoutsLeft), "RenderEngine");
+}
+
 Result<RgbaImage> RenderEngine::Render(std::string_view sceneId, const RenderOptions& opts) {
     static timing::StageTiming stageTiming("render");
     if (!backend_) return Error::Make(Err::Render_BackendUnavailable, "Render", "no backend");
@@ -949,6 +1003,7 @@ Result<RgbaImage> RenderEngine::Render(std::string_view sceneId, const RenderOpt
     const auto frameStart = std::chrono::steady_clock::now();
     frameNumber = frameCounter_.fetch_add(1) + 1;
     scene.value()->BumpFrame();
+    TrimTextCachesLocked(frameStart);   // between frames: nothing handed out by the cache is in use
 
     // Layout: size the backend to the scene.
     const int w = static_cast<int>(scene.value()->SceneSize().width);
@@ -1221,7 +1276,8 @@ void RenderEngine::ResetStats() {
 void RenderEngine::OnMemoryPressure(PressureLevel level) {
     pressure_.store(level);
     std::lock_guard<std::mutex> lock(renderMutex_);
-    cache_.InvalidateGlyphAtlas();
+    for (const std::string& atlasTexture : cache_.InvalidateGlyphAtlas())
+        (void)gpu_.ReleaseTexture(atlasTexture);   // (an atlas built again uploads its texture again)
     cache_.InvalidateLayouts();
     if (level >= PressureLevel::High) {
         const size_t evicted = gpu_.TextureCount();

@@ -179,7 +179,8 @@ private:
     void Loop() {
         (void)platform::PlatformAccessor::Get().Threading().SetCurrentThreadName("gpu-rhi");
         // Same priority the render thread runs at: the GPU thread is on the frame's critical path.
-        (void)platform::PlatformAccessor::Get().Threading().SetCurrentThreadPriority(4);
+        auto& threading = platform::PlatformAccessor::Get().Threading();
+        (void)threading.SetCurrentThreadPriority(platform::OutputThreadPriority(threading));
         for (;;) {
             std::function<void()> job;
             {

@@ -27,13 +27,6 @@ class SlideListModel : public QAbstractListModel
     QML_ELEMENT
 
     Q_PROPERTY(int activeSlideId READ activeSlideId NOTIFY activeSlideChanged)
-    Q_PROPERTY(int activeNum READ activeNum NOTIFY activeSlideChanged)
-    Q_PROPERTY(QString activeTag READ activeTag NOTIFY activeSlideChanged)
-    Q_PROPERTY(QString activeTagColor READ activeTagColor NOTIFY activeSlideChanged)
-    Q_PROPERTY(QString activeTitle READ activeTitle NOTIFY activeSlideChanged)
-    Q_PROPERTY(QString activeLine1 READ activeLine1 NOTIFY activeSlideChanged)
-    Q_PROPERTY(QString activeLine2 READ activeLine2 NOTIFY activeSlideChanged)
-    Q_PROPERTY(QString activeRef READ activeRef NOTIFY activeSlideChanged)
 
 public:
     enum Role {
@@ -81,19 +74,7 @@ public:
     Q_INVOKABLE QVariantMap slideFieldsAt(int index) const;
     Q_INVOKABLE QVariantMap syncFromEngine(const QVariantList &slides);
 
-    Q_INVOKABLE void setActiveTitle(const QString &title);
-    Q_INVOKABLE void setActiveLine1(const QString &line1);
-    Q_INVOKABLE void setActiveLine2(const QString &line2);
-    Q_INVOKABLE void setActiveRef(const QString &ref);
-
-    int activeNum() const;
     int activeSlideId() const;
-    QString activeTag() const;
-    QString activeTagColor() const;
-    QString activeTitle() const;
-    QString activeLine1() const;
-    QString activeLine2() const;
-    QString activeRef() const;
 
 signals:
     void activeSlideChanged();

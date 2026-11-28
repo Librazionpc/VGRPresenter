@@ -650,6 +650,8 @@ qt_add_executable(appVGRPresenterUI
     qml/services/include/services/PressTimeline.h
     qml/services/include/services/TelemetryService.h
     qml/services/TelemetryService.cpp
+    qml/services/include/services/FieldReportService.h
+    qml/services/FieldReportService.cpp
     qml/services/include/services/ShowService.h
     qml/services/ShowService.cpp
     qml/services/include/services/SearchService.h

@@ -155,7 +155,9 @@ function split(slides, maxWords, on) {
 function itemPages(text, maxLines, maxWords) {
     const lines = Number(maxLines) || 0
     const words = Number(maxWords) || 0
-    let pages = [String(text ?? "")]
+    // (blank lines at the end are not lines to page: a list built line by line ends in a newline, and its last
+    // "page" would be an empty slide)
+    let pages = [String(text ?? "").replace(/(?:\s*\n)+\s*$/, "")]
     if (lines > 0) {
         const all = pages[0].split("\n")
         pages = []
@@ -169,15 +171,30 @@ function itemPages(text, maxLines, maxWords) {
                 out.push(part)
         pages = out
     }
+    pages = pages.filter((page) => page.trim() !== "")
     return pages.length > 0 ? pages : [""]
+}
+
+function hasItemLimit(slide) {
+    for (const block of (slide && slide.blocks) || []) {
+        const meta = block && block.meta ? block.meta : {}
+        if (block && String(block.kind ?? "") === "text" && (Number(meta.maxLines) > 0 || Number(meta.maxWords) > 0))
+            return true
+    }
+    return false
 }
 
 // `formatList(text, style)` (optional) puts an item's list markers on ("1. ", "• "): a NUMBERED item is numbered
 // ONCE, whole, before it is cut — its parts then carry on (4., 5., 6. on the second page) instead of each starting at
 // 1 again — and the parts are marked as already numbered (meta.list "none"), so nothing numbers them a second time.
 function splitByItems(slides, resolve, formatList) {
-    const out = []
     const list = slides || []
+    // NO ITEM LIMITS ANYWHERE (most shows): the slides as they are — `split` tags them by their index, which is then
+    // still the stored index — so they are not copied twice, and no variable is resolved (nothing re-splits as one
+    // changes).
+    if (!list.some(hasItemLimit))
+        return list
+    const out = []
     for (let i = 0; i < list.length; ++i) {
         const slide = list[i]
         const blocks = slide.blocks || []

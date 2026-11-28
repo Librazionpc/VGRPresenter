@@ -56,6 +56,8 @@ class EngineBridge : public QObject
     Q_PROPERTY(bool booted READ booted NOTIFY bootedChanged)
     // Deployment mode (services/DeploymentMode.h): the shipped app's quiet, operator-friendly behaviour.
     Q_PROPERTY(bool deploymentMode READ deploymentMode CONSTANT)
+    // Raw engine / Qt / QML warnings shown as toasts — off unless VGR_TECH_TOASTS=1 (deployment::technicalToasts).
+    Q_PROPERTY(bool technicalToasts READ technicalToasts CONSTANT)
     // The boot failure reason ("" = no failure). The boot splash gates its
     // reveal on `booted || bootError` — a FAILED boot must still bring the
     // splash down (the UI keeps working against mock data and the error
@@ -187,6 +189,7 @@ public:
     bool canRedo() const;
     bool booted() const;
     bool deploymentMode() const;
+    bool technicalToasts() const;
 
     // Boots the real Kernel with a sandboxed, real-world-safe configuration:
     // an isolated per-app data/log directory under the OS's standard app

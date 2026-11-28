@@ -391,12 +391,15 @@ void RoutingService::refreshFeedHealth()
             found.insert(r, sample);
         }
         vgr::EngineWorker::onInterfaceThread(this, [this, found] {
-            if (feed_ == found)
-                return;
+            // ONLY A FEED STARTING OR STOPPING REBUILDS THE ROWS. The age and frame count move on every sample
+            // while live, and rebuilding (and re-publishing) every routing row twice a second for them was one of
+            // the interface thread's top costs on air; the screens read `feedLive` only.
+            bool liveMoved = feed_.size() != found.size();
+            for (auto it = found.constBegin(); !liveMoved && it != found.constEnd(); ++it)
+                liveMoved = feed_.value(it.key()).live != it.value().live || !feed_.contains(it.key());
             feed_ = found;
-            // The published rows carry these, so the canvas repaints the moment
-            // a feed starts or stops — no separate binding for QML to forget.
-            rebuildRows();
+            if (liveMoved)
+                rebuildRows();   // the canvas repaints the moment a feed starts or stops
         });
     });
 }

@@ -17,8 +17,8 @@
   "Genesis 1 — Fri 27 Nov 2026"), kept in a fixed **Converted history** category under Unlabeled, and pressing
   Make show again updates that same show instead of making a new copy — your own edits stay.
 - **Dynamic shows.** Under Functions, design a show freely on the Edit canvas and it goes on air exactly as you placed
-  it, with live variables and clocks. Each one shows a live picture of its first slide, so you can see what it holds
-  at a glance.
+  it, with live variables and clocks. They are listed like your shows — one click shows a dynamic show in the centre
+  preview, slides and all; a double-click opens it to edit.
 - **Max lines and Max words on any text.** Right-click a text or a variable on the Edit canvas and give it a limit.
   When its words go over, the slide plays as several slides: that text shows its next lines on each, and everything
   else on the slide stays exactly where it is. A list variable that grows during the service simply spreads over more
@@ -31,6 +31,12 @@
 
 - **Going on air from Scripture and The Table is quicker.** The slide appears first; the record of what you read
   is kept a moment later, so it never slows the press.
+- **NDI outputs ask much less of the computer.** Several NDI outputs on a modest laptop no longer keep it busy
+  between pictures, so the window stays smooth while they send.
+- **On a smaller computer the window comes first.** On a two- or four-core laptop the outputs no longer take priority
+  over the app's own window, and the monitor previews, Routing and hover effects do far less work while you are live.
+- **Big shows open faster on the Show page**, and searching or opening chapters starts less work behind the scenes.
+- **The app is a little lighter to start.** Built-in testing tools are no longer loaded on a normal start.
 - **Select many things at once.** Drag a box over empty space, or Ctrl/Shift-click, to pick several shows, overlays,
   templates, dynamic shows or variables — and in Settings, styles, routing, audio and video, recording presets and
   backups. Then move, duplicate or delete them together.
@@ -54,6 +60,9 @@
   picker to narrow them. A favourite is filed under the day you starred it. A click opens the sermon or chapter.
 - **Clicking a paragraph in History opens it** in the sermon or chapter; only its switch turns it on or off.
 - **Every autosave says so** with a short notice naming the show.
+- **Notices speak plainly.** Pop-up messages are only ones written for you, like "Saved" or "NDI is not sending".
+  Technical messages meant for developers go quietly to the log file instead of the screen.
+- **Functions opens where you left it** — Variables, Dynamic shows or any other section — even after a restart.
 - **Overlays and Media are worked one at a time.** Selecting several there is switched off, and a short notice says so
   instead of leaving a selection nothing can act on.
 - **Only one copy of the app runs.** Opening it again just brings the open one to the front.
@@ -80,6 +89,14 @@
 - **Text set to fit its box now fits on the outputs too.** On NDI and the output screens a long slide could run out of
   the top and bottom of its box while the monitors showed it fitting; the outputs now size it exactly as the
   monitors do.
+- **Clearing and going live again straight away is safe.** Done quickly enough, the outputs could end up drawing
+  every picture twice, which made a slower computer stall.
+- **Max lines no longer adds an empty slide** when a list ends with a new line.
+- **Quitting while a search is still running** no longer risks a crash on the way out.
+- **Screens follow a reloaded list of outputs or devices** — the monitor wall and the Settings pages used to keep the
+  old one until something else changed.
+- **A numbered list spread over several slides keeps counting.** With Max lines set, the second slide carries on at
+  4. (or wherever the first one stopped) instead of starting again at 1.
 - **History shows what was read straight away** in Scripture and The Table — the verses or paragraphs line no longer
   waits until you leave History and come back.
 - **The on/off button on an output in Routing works with one click,** and two quick clicks on it no longer open the

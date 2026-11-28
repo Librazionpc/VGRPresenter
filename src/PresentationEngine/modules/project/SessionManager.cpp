@@ -4,20 +4,11 @@
 
 #include <chrono>
 #include <format>
+#include "core/common/Common.hpp"
 
 namespace bps::project {
 
 namespace {
-int64_t MsNow() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
-std::string GenerateId() {
-    auto t = std::chrono::high_resolution_clock::now().time_since_epoch().count();
-    uint64_t v = static_cast<uint64_t>(t) ^ (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&v)) << 5);
-    return std::format("sess-{:x}", v);
-}
 } // namespace
 
 SessionManager& SessionManager::Instance() {
@@ -28,7 +19,7 @@ SessionManager& SessionManager::Instance() {
 Result<void> SessionManager::Begin(std::string_view user) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        info_.id = GenerateId();
+        info_.id = GenerateTaggedId("sess", 5);
         info_.user = std::string(user);
         info_.startedAtMs = MsNow();
         info_.lastActiveAtMs = info_.startedAtMs;

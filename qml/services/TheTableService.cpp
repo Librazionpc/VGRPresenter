@@ -17,6 +17,7 @@
 #include "modules/library/TheTableLibrary.hpp"
 #include "modules/presentation/BookFill.hpp"
 #include "platform/PlatformAccessor.hpp"
+#include "services/QmlStrings.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -41,8 +42,8 @@ namespace bl = bps::library;
 
 namespace {
 
-QString qstr(const std::string &s) { return QString::fromStdString(s); }
 QString qstr(const bps::library::VerseText &t) { return QString::fromUtf8(t.data(), static_cast<qsizetype>(t.size())); }
+using ::qstr;
 
 bl::TheTableLibrary *tableLibrary(void *opaque)
 {
@@ -416,7 +417,7 @@ QVariantList TheTableService::chapter(const QString &bookId, int chapter) const
 void TheTableService::previewChapterAsync(const QString &bookId, int chapter, int token)
 {
     latestPreviewToken_ = token;
-    auto *runner = QThread::create([this, bookId, chapter, token] {
+    vgr::EngineWorker::instance().runPooledOffThread([this, bookId, chapter, token] {
         if (token != latestPreviewToken_.load(std::memory_order_acquire))
             return;
         const QVariantList rows = this->chapter(bookId, chapter);
@@ -425,8 +426,6 @@ void TheTableService::previewChapterAsync(const QString &bookId, int chapter, in
                 emit previewChapterReady(token, bookId, chapter, rows);
         }, Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    runner->start();
 }
 
 void TheTableService::chapterAsync(const QString &bookId, int chapter, int token)
@@ -454,7 +453,8 @@ void TheTableService::chapterAsync(const QString &bookId, int chapter, int token
     cutChapter_ = chapter;
     cutToken_ = token;
     cutKey_ = key;
-    auto *runner = QThread::create([this, bookId, chapter, token, key, templateBlocks, neighbourKeys, epoch] {
+    latestChapterToken_ = token;   // (set before the job can look)
+    vgr::EngineWorker::instance().runPooledOffThread([this, bookId, chapter, token, key, templateBlocks, neighbourKeys, epoch] {
         // READ AHEAD FIRST: a sermon a step already brought in is held whole (words and
         // cut), so this load skips the engine read entirely — the read is what a step
         // normally waits on (see ScriptureService::chapterAsync).
@@ -612,9 +612,6 @@ void TheTableService::chapterAsync(const QString &bookId, int chapter, int token
                                     .arg(SlideBuilder::warmedChapterCount(key.contentType)));
         }, Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    latestChapterToken_ = token;
-    runner->start();
 }
 
 // The split identity of a sermon, as this tab asks for it. No source id: a sermon has
@@ -731,36 +728,21 @@ QVariantList TheTableService::searchCancellable(const QString &text, int limit, 
 void TheTableService::searchAsync(const QString &text, int limit, int token, bool exactWords,
                                   const QString &scopeBookId, int scopeChapter)
 {
-    // TEMPORARY PERF TRACE (remove with the TableSearch lines): one clock per
-    // request, started where the pane called in, read when the pane is answered.
-    QElapsedTimer traceClock;
-    traceClock.start();
-    auto *runner = QThread::create([this, text, limit, token, exactWords, scopeBookId, scopeChapter, traceClock] {
+    latestSearchToken_ = token;   // newest request wins (set before the job can look)
+    vgr::EngineWorker::instance().runPooledOffThread([this, text, limit, token, exactWords, scopeBookId, scopeChapter] {
         // Typing creates newer requests faster than the full corpus scan can
         // finish. Skip queued stale work before it enters the serialized scan.
-        if (token != latestSearchToken_.load(std::memory_order_acquire)) {
-            EngineBridge::write(QStringLiteral("info"), QStringLiteral("TableSearch"),
-                                QStringLiteral("\"%1\": skipped as stale after %2 ms")
-                                    .arg(text).arg(traceClock.elapsed()));
+        if (token != latestSearchToken_.load(std::memory_order_acquire))
             return;
-        }
         const QVariantList rows = searchCancellable(text, limit, exactWords, false,
                                                     scopeBookId, scopeChapter, [this, token] {
             return token != latestSearchToken_.load(std::memory_order_acquire);
         });
-        QMetaObject::invokeMethod(this, [this, token, rows, text, traceClock] {
-            if (token == latestSearchToken_) {
-                EngineBridge::write(QStringLiteral("info"), QStringLiteral("TableSearch"),
-                                    QStringLiteral("\"%1\": %2 row(s), %3 ms from the pane's call to the answer")
-                                        .arg(text, QString::number(rows.size()))
-                                        .arg(traceClock.elapsed()));
+        QMetaObject::invokeMethod(this, [this, token, rows] {
+            if (token == latestSearchToken_)
                 emit searchResultsReady(token, rows);
-            }
         }, Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    latestSearchToken_ = token;   // newest request wins
-    runner->start();
 }
 
 // ---------------------------------------------------------------------------
@@ -1225,6 +1207,64 @@ QVariantList TheTableService::slides(const QString &bookId, int chapter, const Q
                                 QStringLiteral("table"));
 }
 
+// ONE GROUP PER PARAGRAPH: [{ number, slides }]. The read is taken once for the whole selection and the
+// template is looked up once; only the fill is per paragraph (a paragraph must never share a slide with the
+// next one — that is the point of building a show from the reads). Called per paragraph instead, as the rail
+// used to, each paragraph paid for a full `sourceFor` — a copy of the whole sermon's verses, a copy of the
+// book index, and three citation lookups — and for its own template lookup on top.
+QVariantList TheTableService::slidesEach(const QString &bookId, int chapter, const QVariantList &verses) const
+{
+    QVariantList out;
+    if (bookId.isEmpty() || chapter <= 0 || verses.isEmpty())
+        return out;
+    pf::BookSource all;
+    const bool sourced = library_ && EngineBridge::instance().booted()
+            && sourceFor(tableLibrary(library_), bookId, chapter, verses, all);
+    const std::vector<pf::ContentBlock> blocks = sourced ? SlideBuilder::templateBlocks(templateId())
+                                                         : std::vector<pf::ContentBlock>{};
+    const pf::BookFillOptions options = SettingsService::instance().theTableSettings();
+    out.reserve(verses.size());
+    for (const QVariant &v : verses) {
+        const int n = v.toInt();
+        if (n <= 0)
+            continue;
+        // A paragraph whose cut is already held is served from it, exactly as slides() does for a single pick.
+        if (const auto warm = warmFor(bookId, chapter, n)) {
+            out.append(QVariantMap{ { QStringLiteral("number"), n },
+                                    { QStringLiteral("slides"),
+                                      SlideBuilder::slidesOf(warm->slides, QStringLiteral("table")) } });
+            continue;
+        }
+        if (!sourced)
+            continue;
+        // The sermon's own fields, and only THIS paragraph's words: copying the whole selection and
+        // clearing it would copy every paragraph's text once per paragraph.
+        pf::BookSource one;
+        one.family = all.family;
+        one.versionName = all.versionName;
+        one.copyright = all.copyright;
+        one.book = all.book;
+        one.bookAbbr = all.bookAbbr;
+        one.code = all.code;
+        one.year = all.year;
+        one.title = all.title;
+        one.chapter = all.chapter;
+        for (const pf::BookItem &item : all.items) {
+            if (item.number == n) {
+                one.items.push_back(item);
+                break;
+            }
+        }
+        if (one.items.empty())
+            continue;
+        out.append(QVariantMap{ { QStringLiteral("number"), n },
+                                { QStringLiteral("slides"),
+                                  SlideBuilder::slidesOf(pf::FillBookSlides(blocks, one, options),
+                                                         QStringLiteral("table")) } });
+    }
+    return out;
+}
+
 // The Table's template chrome (the shared pane's template card + picker):
 // its own setting key, its own content-type filter in the shared library.
 QString TheTableService::templateId() const
@@ -1643,24 +1683,6 @@ QVariantList TheTableService::highlights() const
 // ---- id-shaped reads -------------------------------------------------------
 // The pane knows the book's engine id ("Y1953") and the paragraph number —
 // no reference synthesis in QML (the year-book grammar lives HERE, once).
-
-bool TheTableService::isVerseHighlighted(const QString &bookId, int chapter, int verse) const
-{
-    if (!library_ || !EngineBridge::instance().booted())
-        return false;
-    auto r = tableLibrary(library_)->IsHighlighted(bookId.toStdString(), chapter, verse);
-    return r.ok() && r.value();
-}
-
-QString TheTableService::verseNote(const QString &bookId, int chapter, int verse) const
-{
-    if (!library_ || !EngineBridge::instance().booted())
-        return {};
-    auto r = tableLibrary(library_)->Notes(bookId.toStdString(), chapter, verse);
-    if (!r.ok() || r.value().empty())
-        return {};
-    return qstr(r.value().front().text);
-}
 
 QVariantMap TheTableService::chapterUserData(const QString &bookId, int chapter) const
 {

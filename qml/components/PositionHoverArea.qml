@@ -36,8 +36,13 @@ Item {
     }
 
     function _recompute() {
-        const inside = AppCursor.windowHovered && root.chainShown()
-                       && AppCursor.hovered(root) && !AppCursor.blocked(root)
+        // EVERY area hears every pointer move (hundreds: each row, each button). One that is not hovered and not shown
+        // — most of them sit on pages and tabs that are hidden — has nothing to change: `visible` is already false when
+        // any parent is hidden. Then the cheap "is the pointer over me" before the walk up the parents.
+        if (!root.hovered && (!root.visible || !AppCursor.windowHovered))
+            return
+        const inside = AppCursor.windowHovered && AppCursor.hovered(root)
+                       && root.chainShown() && !AppCursor.blocked(root)
         if (inside !== root.hovered) {
             root.hovered = inside
             if (inside)

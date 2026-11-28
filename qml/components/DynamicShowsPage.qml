@@ -52,7 +52,7 @@ Item {
             required property var modelData
             required property int index
             readonly property string path: String(modelData.path)
-            readonly property bool picked: { void showPicks.map; return showPicks.isSelected(card.path) }
+            readonly property bool picked: { Deps.on(showPicks.map); return showPicks.isSelected(card.path) }
             readonly property bool selected: root.selectedPath === card.path
 
             width: ListView.view.width - 8

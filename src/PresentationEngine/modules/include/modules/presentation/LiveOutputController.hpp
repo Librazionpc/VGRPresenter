@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -98,6 +99,9 @@ public:
     // The current index and the active set's size, from the same snapshot (what
     // the on-air mirror's title/index/total line reads).
     void OnAirPositionSnapshot(size_t& index, size_t& total) const;
+    // Moves every time the snapshot is published: a reader that converted the snapshot for this serial (and the same
+    // style revision) already has its answer and need not copy and convert it again.
+    uint64_t OnAirSnapshotSerial() const;
     // The loop's own publish point (caller holds control_): copies the runtime's
     // active slides + current index into the snapshot above.
     void PublishOnAirSnapshot();
@@ -109,7 +113,7 @@ public:
 private:
     LiveOutputController() = default;
 
-    void Loop();
+    void Loop(uint64_t generation);
 public:
     // Called once on the compose thread as its loop starts: lets the app (not the engine, which stays OS-free) learn which
     // thread that is, for the opt-in render-thread profiler (BPS_LIVE_PROFILE).
@@ -133,6 +137,19 @@ private:
     std::string CurrentSceneId() const;
 
     std::atomic<bool> running_{false};
+    // ONE LIVE LOOP AT A TIME. A start bumps the generation and the loop it starts runs only while the generation is
+    // still its own: StopLiveAsync only clears running_ and leaves the join to a reaper, so a Clear followed at once by
+    // Go Live used to set running_ back before the old loop looked — and that loop carried on beside the new one (two
+    // threads composing and sending every frame). A start also waits (briefly) for a retiring loop to finish.
+    std::atomic<uint64_t> loopGeneration_{0};
+    std::mutex retireMutex_;
+    std::condition_variable retired_;
+    int retiring_ = 0;   // loops handed to a reaper and not joined yet (retireMutex_)
+    void WaitForRetiredLoop();
+    // Starts the live loop for a new generation (caller holds lifecycle_).
+    void LaunchLoop();
+    // The preview feed output, registered once (both starts share it). Caller holds control_.
+    void EnsurePreviewOutput(rendering::RenderEngine& render);
     std::atomic<bool> initialized_{false};
     std::atomic<uint64_t> frames_{0};
     // See ComposedFrames()/RepresentedFrames()/SharedOutputCopies().
@@ -212,5 +229,6 @@ private:
     mutable std::mutex snapshotMutex_;
     std::vector<presentation::Slide> onAirSnapshot_;
     size_t onAirIndexSnapshot_ = 0;
+    uint64_t onAirSnapshotSerial_ = 0;
 };
 } // namespace bps::live

@@ -153,7 +153,11 @@ public:
 
 private:
     RasterPool() {
-        const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+        // The CPUs this process may use, not the machine's: on a process limited to two cores, five workers plus
+        // the caller only queued for them (and crowded out the interface thread).
+        unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+        if (platform::PlatformAccessor::Installed())
+            hw = std::max(1u, platform::PlatformAccessor::Get().Threading().AvailableCpus());
         workers_ = hw > 1 ? std::min(hw - 1u, 5u) : 0u;
         for (unsigned i = 0; i < workers_; ++i)
             std::thread([this] { WorkerMain(); }).detach();
@@ -170,8 +174,10 @@ private:
         }
     }
     void WorkerMain() {
-        if (platform::PlatformAccessor::Installed())
-            (void)platform::PlatformAccessor::Get().Threading().SetCurrentThreadPriority(4);
+        if (platform::PlatformAccessor::Installed()) {
+            auto& threading = platform::PlatformAccessor::Get().Threading();
+            (void)threading.SetCurrentThreadPriority(platform::OutputThreadPriority(threading));
+        }
         uint64_t seen = 0;
         for (;;) {
             {

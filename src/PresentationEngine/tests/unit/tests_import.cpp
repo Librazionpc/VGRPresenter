@@ -4,6 +4,7 @@
 #include <fstream>
 #include <set>
 
+#include "modules/import/Archive.hpp"
 #include "modules/import/ImportEngine.hpp"
 #include "modules/import/SongText.hpp"
 #include "modules/content/Vfs.hpp"
@@ -448,4 +449,34 @@ void TestShowFromImported() {
     // ---- the clipboard converter ----
     auto pasted = im::ShowFromClipboardText("[Verse]\nSome words\nMore words");
     CHECK(pasted.origin == "clipboard" && pasted.sections.size() == 1);
+}
+// WriteZip (the problem report's archive) reads back through ReadZip byte for byte: a text that compresses, a binary
+// blob that does not (stored), an empty file and a UTF-8 name.
+void TestZipRoundTrip() {
+    std::string log;
+    for (int i = 0; i < 2000; ++i) log += "12:00:00.000 [WARN][Core][Thread-1][Render] frame " + std::to_string(i) + " late\n";
+    std::string blob(4096, '\0');
+    uint32_t x = 2463534242u;
+    for (char& c : blob) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; c = static_cast<char>(x & 0xFF); }
+    const std::vector<im::ArchiveEntry> in = {
+        {"summary.md", "# report\n\nnothing wrong\n"},
+        {"logs/engine.log", log},
+        {"crashes/hang.dmp", blob},
+        {"empty.txt", ""},
+        {"notes/\xC3\xA9t\xC3\xA9.txt", "summer"},
+    };
+    auto zip = im::WriteZip(in);
+    CHECK(zip.ok());
+    if (!zip.ok()) return;
+    CHECK(im::LooksLikeZip(zip.value()));
+    CHECK(zip.value().size() < log.size());   // the log was deflated
+    auto back = im::ReadZip(zip.value());
+    CHECK(back.ok());
+    if (!back.ok()) return;
+    CHECK(back.value().size() == in.size());
+    for (size_t i = 0; i < in.size() && i < back.value().size(); ++i) {
+        CHECK(back.value()[i].name == in[i].name);
+        CHECK(back.value()[i].data == in[i].data);
+    }
+    CHECK(!im::WriteZip({{"", "nameless"}}).ok());
 }

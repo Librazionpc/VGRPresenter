@@ -100,12 +100,12 @@ Item {
         function onEventPosted(topic, payload) {
             if (!payload || !payload.message)
                 return
-            // Deployment mode: a technical notice is for the log file, never for the operator's screen. That is a raw
+            // A technical notice is for the log file, never for the screen — in a debug build too. That is a raw
             // engine / Qt / QML warning relayed from the log, and the engine's own housekeeping events (kernel state,
             // health and pressure readings, render / GPU internals, dropped frames, validation detail, bus changes).
             // Notices written for the operator — saved, imported, recording failed or recovered, an output not sending,
-            // a missing device, a crash recovery — carry other topics and still show.
-            if (EngineBridge.deploymentMode && root.isTechnical(topic, payload))
+            // a missing device, a crash recovery — carry other topics and still show. VGR_TECH_TOASTS=1 shows them all.
+            if (!EngineBridge.technicalToasts && root.isTechnical(topic, payload))
                 return
             // Settings > General > Notifications (and Lock In Mode): switched off, only errors still interrupt.
             const settings = SettingsService.values

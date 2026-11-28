@@ -3,7 +3,9 @@
 // ============================================================================
 // ============================================================================
 
+#include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -466,10 +468,72 @@ using EngineTime = EngineClock::time_point;
 
 inline EngineTime Now() { return EngineClock::now(); }
 
+// Milliseconds since the Unix epoch, from the wall clock. The project, media,
+// presentation, content, library and notification modules each carried their own
+// copy, under one of these two names; they were the same function.
+inline int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+inline int64_t MsNow() { return NowMs(); }
+
+// ---------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------
+// ASCII lower-casing: std::tolower under the C locale (the app never calls
+// setlocale) maps A-Z to a-z and leaves every other byte alone.
+inline std::string Lower(std::string_view s) {
+    std::string out(s);
+    for (char& c : out)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+// Surrounding whitespace removed (std::isspace: space, \t, \n, \v, \f, \r).
+inline std::string Trim(std::string_view s) {
+    std::size_t b = 0, e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    return std::string(s.substr(b, e - b));
+}
+
+// The narrower set the song and table importers trim: space, tab, CR and LF.
+// They treat \v and \f as content, so those stay.
+inline std::string TrimBreaks(std::string_view s) {
+    auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    std::size_t b = 0, e = s.size();
+    while (b < e && space(s[b])) ++b;
+    while (e > b && space(s[e - 1])) --e;
+    return std::string(s.substr(b, e - b));
+}
+
 // ---------------------------------------------------------------------------
 // Identity
 // ---------------------------------------------------------------------------
 using ModuleId = std::string;
+
+// Lower-case hex, no padding: the text std::format("{:x}", v) produces.
+inline std::string HexId(std::uint64_t v) {
+    char buf[17];
+    int i = 16;
+    buf[i] = '\0';
+    do {
+        buf[--i] = "0123456789abcdef"[v & 0xF];
+        v >>= 4;
+    } while (v);
+    return std::string(buf + i);
+}
+
+// "<tag>-<hex>", from the high-resolution clock mixed with the address of the
+// local. The project module's copies differed only in tag and shift; the sixth
+// built a v4 UUID instead, and stays with its one caller (ProjectManager.cpp).
+inline std::string GenerateTaggedId(std::string_view tag, unsigned mix) {
+    auto t = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+    std::uint64_t v = static_cast<std::uint64_t>(t) ^ (static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&v)) << mix);
+    return std::string(tag) + "-" + HexId(v);
+}
 
 // ---------------------------------------------------------------------------
 // Version inline implementations

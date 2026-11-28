@@ -3,6 +3,7 @@
 #include "core/threading/ThreadPool.hpp"
 
 #include <algorithm>
+#include <chrono>
 
 namespace bps::rendering {
 // ===========================================================================
@@ -185,19 +186,29 @@ void GPUResourceManager::BindBackend(IGraphicsBackend* backend) {
 // RenderCache
 // ===========================================================================
 
+namespace {
+int64_t SteadyNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+} // namespace
+
 Result<const RenderCache::AtlasEntry*> RenderCache::GlyphAtlas(float sizePx) {
     std::lock_guard<std::mutex> lock(mutex_);
     const int key = static_cast<int>(sizePx + 0.5f);
     auto it = atlases_.find(key);
-    if (it != atlases_.end()) return it->second.get();
+    if (it != atlases_.end()) {
+        it->second->lastUseMs = SteadyNowMs();
+        return it->second.get();
+    }
 
     auto entry = std::make_unique<AtlasEntry>();
     entry->atlas = fonts_.BuildAtlas(sizePx, entry->glyphs);
+    entry->lastUseMs = SteadyNowMs();
     auto* raw = entry.get();
     atlases_[key] = std::move(entry);
     return raw;
 }
-
 Result<const RenderCache::AtlasEntry*> RenderCache::GlyphAtlas(const TextStyle& style,
                                                                 const FontManager& fonts) {
     const std::string substituted = fonts.SubstituteFamily(style.fontId);
@@ -211,7 +222,10 @@ Result<const RenderCache::AtlasEntry*> RenderCache::GlyphAtlas(const TextStyle& 
     const FontAtlasKey key{drawFamily, sizeKey, fontWeight, style.italic,
                            style.underline, style.strikeout};
     auto it = fontAtlases_.find(key);
-    if (it != fontAtlases_.end()) return it->second.get();
+    if (it != fontAtlases_.end()) {
+        it->second->lastUseMs = SteadyNowMs();
+        return it->second.get();
+    }
 
     auto entry = std::make_unique<AtlasEntry>();
     if (useSystemFont)
@@ -220,15 +234,91 @@ Result<const RenderCache::AtlasEntry*> RenderCache::GlyphAtlas(const TextStyle& 
                                               style.underline, style.strikeout);
     if (entry->atlas.empty())
         entry->atlas = fonts.BuildAtlas(style.size, entry->glyphs);
+    entry->lastUseMs = SteadyNowMs();
     auto* raw = entry.get();
     fontAtlases_[key] = std::move(entry);
     return raw;
 }
 
-void RenderCache::InvalidateGlyphAtlas() {
+void RenderCache::NoteAtlasTexture(const AtlasEntry* entry, const std::string& textureName) {
+    if (!entry) return;
     std::lock_guard<std::mutex> lock(mutex_);
+    entry->textureName = textureName;
+}
+
+RenderCache::TrimReport RenderCache::Trim(int64_t nowMs) {
+    TrimReport report;
+    std::vector<std::unique_ptr<AtlasEntry>> dropped;   // freed after the lock
+    std::lock_guard<std::mutex> lock(mutex_);
+    // ---- glyph atlases: both maps, one budget ----
+    struct Candidate { int64_t lastUseMs; bool sized; const void* key; };
+    std::vector<Candidate> idle;
+    size_t total = 0;
+    for (auto& [key, e] : atlases_) {
+        ++total;
+        if (nowMs - e->lastUseMs >= kRetireIdleMs) idle.push_back({e->lastUseMs, true, &key});
+    }
+    for (auto& [key, e] : fontAtlases_) {
+        ++total;
+        if (nowMs - e->lastUseMs >= kRetireIdleMs) idle.push_back({e->lastUseMs, false, &key});
+    }
+    if (total > kAtlasKeep && !idle.empty()) {
+        const size_t excess = std::min(idle.size(), total - kAtlasKeep);
+        std::partial_sort(idle.begin(), idle.begin() + excess, idle.end(),
+                          [](const Candidate& a, const Candidate& b) { return a.lastUseMs < b.lastUseMs; });
+        for (size_t i = 0; i < excess; ++i) {
+            std::unique_ptr<AtlasEntry> gone;
+            if (idle[i].sized) {
+                auto it = atlases_.find(*static_cast<const int*>(idle[i].key));
+                gone = std::move(it->second);
+                atlases_.erase(it);
+            } else {
+                auto it = fontAtlases_.find(*static_cast<const FontAtlasKey*>(idle[i].key));
+                gone = std::move(it->second);
+                fontAtlases_.erase(it);
+            }
+            ++report.atlasesRetired;
+            report.atlasBytesRetired += gone->atlas.ByteSize();
+            if (!gone->textureName.empty())
+                report.retiredTextures.push_back(gone->textureName);
+            dropped.push_back(std::move(gone));
+        }
+    }
+    for (const auto& [key, e] : atlases_) { (void)key; report.atlasBytesLeft += e->atlas.ByteSize(); }
+    for (const auto& [key, e] : fontAtlases_) { (void)key; report.atlasBytesLeft += e->atlas.ByteSize(); }
+    report.atlasesLeft = atlases_.size() + fontAtlases_.size();
+    // ---- text layouts ----
+    if (layouts_.size() > kLayoutKeep) {
+        std::vector<std::pair<int64_t, const LayoutKey*>> old;
+        for (const auto& [key, slot] : layouts_)
+            if (nowMs - slot.lastUseMs >= kRetireIdleMs) old.emplace_back(slot.lastUseMs, &key);
+        const size_t excess = std::min(old.size(), layouts_.size() - kLayoutKeep);
+        std::partial_sort(old.begin(), old.begin() + excess, old.end(),
+                          [](const auto& a, const auto& b) { return a.first < b.first; });
+        std::vector<LayoutKey> keys;
+        keys.reserve(excess);
+        for (size_t i = 0; i < excess; ++i) keys.push_back(*old[i].second);
+        for (const LayoutKey& k : keys) layouts_.erase(k);
+        report.layoutsRetired = excess;
+    }
+    report.layoutsLeft = layouts_.size();
+    return report;
+}
+
+std::vector<std::string> RenderCache::InvalidateGlyphAtlas() {
+    std::vector<std::string> textures;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& [key, e] : atlases_) {
+        (void)key;
+        if (!e->textureName.empty()) textures.push_back(e->textureName);
+    }
+    for (const auto& [key, e] : fontAtlases_) {
+        (void)key;
+        if (!e->textureName.empty()) textures.push_back(e->textureName);
+    }
     atlases_.clear();
     fontAtlases_.clear();
+    return textures;
 }
 
 Result<TextLayoutResult> RenderCache::Layout(const std::string& text,
@@ -249,9 +339,12 @@ Result<TextLayoutResult> RenderCache::Layout(const std::string& text,
     key.italic = style.italic;
     key.fontWeight = style.fontWeight;
     auto it = layouts_.find(key);
-    if (it != layouts_.end()) return it->second;
+    if (it != layouts_.end()) {
+        it->second.lastUseMs = SteadyNowMs();
+        return it->second.result;
+    }
     auto result = TextLayout::Measure(text, style, fonts);
-    layouts_[key] = result;
+    layouts_[std::move(key)] = LayoutSlot{result, SteadyNowMs()};
     return result;
 }
 

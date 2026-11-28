@@ -11,6 +11,7 @@
 #include <format>
 #include <set>
 #include <system_error>
+#include "core/common/Common.hpp"
 
 namespace bps::library {
 namespace {
@@ -18,18 +19,6 @@ constexpr const char* kModule = "ProjectLibrary";
 constexpr size_t kMaxItems = 5000;
 constexpr int64_t kFiveDaysMs = 5ll * 24 * 3600 * 1000;
 using J = json::Value;
-
-std::string Lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
-std::string Trim(std::string_view s) {
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
-    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
-    return std::string(s.substr(a, b - a));
-}
 
 bool In(std::string_view v, std::initializer_list<std::string_view> list) {
     return std::find(list.begin(), list.end(), v) != list.end();
@@ -436,16 +425,6 @@ Result<void> ProjectLibrary::SetArchived(std::string_view id, bool v) {
     {
         WITH_PROJECT(id)
         project->archived = v;
-        Touch(*project);
-        json = BuildStoreJsonLocked();
-    }
-    return CommitStore(json);
-}
-Result<void> ProjectLibrary::SetSectionsCollapsed(std::string_view id, bool v) {
-    std::string json;
-    {
-        WITH_PROJECT(id)
-        project->sectionsCollapsed = v;
         Touch(*project);
         json = BuildStoreJsonLocked();
     }

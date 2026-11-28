@@ -7,25 +7,9 @@ Item {
     id: root
 
     property int modelsRev: 0
-    Connections {
-        target: AudioInputListModel
-        function onDataChanged() { root.modelsRev++ }
-        function onRowsInserted() { root.modelsRev++ }
-        function onRowsRemoved() { root.modelsRev++ }
-        function onModelReset() { root.modelsRev++ }
-    }
-    Connections {
-        target: VideoSourceListModel
-        function onDataChanged() { root.modelsRev++ }
-        function onRowsInserted() { root.modelsRev++ }
-        function onRowsRemoved() { root.modelsRev++ }
-    }
-    Connections {
-        target: BusListModel
-        function onDataChanged() { root.modelsRev++ }
-        function onRowsInserted() { root.modelsRev++ }
-        function onRowsRemoved() { root.modelsRev++ }
-    }
+    ModelWatch { model: AudioInputListModel; onTouched: root.modelsRev++ }
+    ModelWatch { model: VideoSourceListModel; onTouched: root.modelsRev++ }
+    ModelWatch { model: BusListModel; onTouched: root.modelsRev++ }
 
     // ---- Self-test hook (VGR_SELFTEST scenarios only): mimic the Add
     function selfTestPickVideoSource(label, kind) {
@@ -2402,24 +2386,9 @@ Text {
     SelectionModel { id: avPicks; name: qsTr("Selected sources and buses") }
     // A row added or removed renumbers the rows after it: the selection starts again. (Not on every data
     // change — the meters move the rows' levels many times a second.)
-    Connections {
-        target: AudioInputListModel
-        function onRowsInserted() { avPicks.clear() }
-        function onRowsRemoved() { avPicks.clear() }
-        function onModelReset() { avPicks.clear() }
-    }
-    Connections {
-        target: VideoSourceListModel
-        function onRowsInserted() { avPicks.clear() }
-        function onRowsRemoved() { avPicks.clear() }
-        function onModelReset() { avPicks.clear() }
-    }
-    Connections {
-        target: BusListModel
-        function onRowsInserted() { avPicks.clear() }
-        function onRowsRemoved() { avPicks.clear() }
-        function onModelReset() { avPicks.clear() }
-    }
+    ModelWatch { model: AudioInputListModel; onRowsMoved: avPicks.clear() }
+    ModelWatch { model: VideoSourceListModel; onRowsMoved: avPicks.clear() }
+    ModelWatch { model: BusListModel; onRowsMoved: avPicks.clear() }
     function avKeys(kind) {
         const n = kind === "audio" ? AudioInputListModel.rowCount()
                 : kind === "video" ? VideoSourceListModel.rowCount() : BusListModel.rowCount()

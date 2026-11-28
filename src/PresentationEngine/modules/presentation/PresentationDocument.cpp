@@ -10,10 +10,6 @@ namespace bps::presentation {
 namespace {
 constexpr const char* kModule = "PresentationDocument";
 
-int64_t NowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch()).count();
-}
 
 // A stable id for a brand-new show. (Presentations opened from a file keep the
 // id stored in it.)

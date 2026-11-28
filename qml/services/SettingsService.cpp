@@ -13,8 +13,10 @@
 #include "platform/PlatformAccessor.hpp"
 #include "services/DesignLibraryService.h"
 #include "services/EngineBridge.h"
+#include "services/EngineWorker.h"
 #include "services/EventBus.h"
 #include "services/ListVariableService.h"
+#include "services/QmlStrings.h"
 
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -39,7 +41,6 @@ namespace {
 // One place the app's version is written for the Settings screens (the nav rail and menus still carry their own copy).
 constexpr const char *kAppVersion = "0.1.4";
 
-QString qstr(const std::string &s) { return QString::fromStdString(s); }
 
 // The Functions pane's text variables, published to the engine's fill: a slide's
 // {variable_<id>} token resolves from THIS list (see VariableText.hpp), so the
@@ -338,19 +339,6 @@ bool SettingsService::setValue(const QString &key, const QVariant &value)
     return true;
 }
 
-QString SettingsService::choiceLabel(const QString &key) const
-{
-    const bs::SettingDef *def = bs::AppSettings::Find(key.toStdString());
-    if (!def)
-        return {};
-    const QVariant current = values_.value(key);
-    const QString text = current.toString();
-    for (const bs::SettingChoice &c : def->choices)
-        if (qstr(c.value) == text)
-            return qstr(c.label);
-    return text;
-}
-
 int SettingsService::resetAll()
 {
     if (!settings_)
@@ -596,9 +584,8 @@ void SettingsService::applyLaunchAtLogin()
 
 void SettingsService::runOffThread(std::function<void()> fn)
 {
-    auto *runner = QThread::create(std::move(fn));
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    runner->start();
+    // The shared pool (reused threads, drained before the engine teardown) — not a new thread per call.
+    vgr::EngineWorker::instance().runPooledOffThread(std::move(fn));
 }
 
 void SettingsService::applyEngineSettingsAsync()

@@ -58,13 +58,10 @@ public:
     Q_INVOKABLE bool openProject(const QString &id);
     Q_INVOKABLE void closeProject();
     Q_INVOKABLE bool setSectionsLocked(bool locked);
-    Q_INVOKABLE bool setSectionsCollapsed(bool collapsed);
     // Puts the item at `index` on the centre page (-1 = none).
     Q_INVOKABLE void selectItem(int index);
     Q_INVOKABLE bool removeItem(int index);
     Q_INVOKABLE bool renameItem(int index, const QString &name);
-    Q_INVOKABLE bool setItemLayout(int index, const QString &layout);
-    Q_INVOKABLE bool setItemColor(int index, const QString &color);
     Q_INVOKABLE bool addSection(const QString &name = QString(), int index = -1);
     // Moves the items at `indexes` together to `position` (an index in the list as it is now).
     Q_INVOKABLE bool moveItems(const QVariantList &indexes, int position);

@@ -844,38 +844,6 @@ void AudioInputListModel::pushRoutingOffThread(int index)
     });
 }
 
-void AudioInputListModel::toggleChannelRoute(int index, int channel, int busIndex)
-{
-    if (index < 0 || index >= m_inputs.size())
-        return;
-    AudioInputItem &item = m_inputs[index];
-    if (channel < 0 || channel >= item.channels || busIndex < 0)
-        return;
-    // QML passes a bus ROW; store the bus's stable NUMBER (rows shift on
-    // removal, numbers don't).
-    if (BusListModel *buses = BusListModel::Instance(); !buses)
-        return;
-    const int busNo = BusListModel::busNumberAt(busIndex);
-    if (busNo < 0)
-        return;
-
-    // Route lists are sparse to the channel count — extend on first touch.
-    while (item.channelRoutes.size() <= channel)
-        item.channelRoutes.append(QList<int>());
-
-    QList<int> &route = item.channelRoutes[channel];
-    const int at = route.indexOf(busNo);
-    if (at >= 0)
-        route.removeAt(at);
-    else
-        route.append(busNo);
-
-    const QModelIndex changed = this->index(index);
-    emit dataChanged(changed, changed, { RoutingRole });
-    scheduleSave();
-    pushRoutingOffThread(index);   // the cell IS a route into that bus
-}
-
 void AudioInputListModel::setChannelRoutes(int index, const QVariantList &perChannel)
 {
     if (index < 0 || index >= m_inputs.size())

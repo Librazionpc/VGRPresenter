@@ -834,31 +834,6 @@ void TestShowEditor() {
     CHECK(cPastor.ok() && cPastor.value() == "category-2");
     CHECK(show.categories[1].templateId.empty());
 
-    // Update: partial, validated, and a refused update changes NOTHING.
-    const std::string before = Snap(show);
-    p::CategoryPatch bad;
-    bad.name = "";
-    CHECK(!E::UpdateCategory(show, cPastor.value(), bad).ok());
-    p::CategoryPatch badT;
-    badT.name = "Renamed";                       // valid part…
-    badT.templateId = "template-404";            // …with an invalid part
-    CHECK(!E::UpdateCategory(show, cPastor.value(), badT).ok());
-    CHECK(Snap(show) == before);                 // atomic: the valid half was NOT applied
-    CHECK(!E::UpdateCategory(show, "category-404", p::CategoryPatch{}).ok());
-    p::CategoryPatch good;
-    good.name = "Pastor's Notes";
-    good.outputs = std::vector<std::string>{"stage"};
-    CHECK(E::UpdateCategory(show, cPastor.value(), good).ok());
-    CHECK(show.categories[1].name == "Pastor's Notes" && show.categories[1].outputs.size() == 1);
-    CHECK(show.categories[1].contentType == "pastor-notes");          // untouched field kept
-
-    CHECK(E::AssignTemplate(show, cPastor.value(), tNotes.value()).ok());
-    CHECK(show.categories[1].templateId == "template-2");
-    CHECK(!E::AssignTemplate(show, cPastor.value(), "template-404").ok());
-    CHECK(E::AssignTemplate(show, cPastor.value(), "").ok());         // clear
-    CHECK(show.categories[1].templateId.empty());
-    CHECK(E::AssignTemplate(show, cPastor.value(), tNotes.value()).ok());
-
     // ---- Slides ----
     p::Slide bad1;
     bad1.categoryId = "category-404";
@@ -875,24 +850,13 @@ void TestShowEditor() {
     sl.categoryId.clear();
     auto s0 = E::AddSlide(show, sl, 0);                               // insert at the front
     CHECK(s0.ok() && show.slides.front().title == "Loose" && show.slides.size() == 3);
-    CHECK(E::SetSlideCategory(show, s0.value(), cSongs.value()).ok());
-    CHECK(show.slides[0].categoryId == cSongs.value());
-    CHECK(!E::SetSlideCategory(show, s0.value(), "category-404").ok());
-    CHECK(!E::SetSlideCategory(show, "slide-404", cSongs.value()).ok());
-    CHECK(E::SetSlideCategory(show, s0.value(), "").ok());            // back to uncategorised
 
-    // Move (with clamping) and duplicate.
-    CHECK(E::MoveSlide(show, s0.value(), 99).ok() && show.slides.back().id == s0.value());
-    CHECK(E::MoveSlide(show, s0.value(), 0).ok() && show.slides.front().id == s0.value());
-    CHECK(E::MoveCategory(show, cPastor.value(), 0).ok() && show.categories[0].id == cPastor.value());
-    CHECK(E::MoveCategory(show, cPastor.value(), 1).ok() && show.categories[1].id == cPastor.value());
+    // Duplicate.
     show.slides[1].blocks.push_back(p::ContentBlock{});
     auto dup = E::DuplicateSlide(show, s1.value());
     CHECK(dup.ok() && dup.value() != s1.value());
     CHECK(show.slides[2].id == dup.value());                          // right after the original
     CHECK(show.slides[2].title == "Amazing Grace" && show.slides[2].blocks.size() == 1);
-    auto dupT = E::DuplicateTemplate(show, tSong.value());
-    CHECK(dupT.ok() && show.templates.back().name == "Song copy" && show.templates.back().blocks.size() == 1);
 
     // Update keeps identity/position.
     p::Slide replacement;
@@ -900,11 +864,6 @@ void TestShowEditor() {
     replacement.title = "Retitled";
     CHECK(E::UpdateSlide(show, s1.value(), replacement).ok());
     CHECK(show.slides[1].id == s1.value() && show.slides[1].title == "Retitled");
-    p::SlideTemplate retemplate = NamedTemplate("Song v2");
-    retemplate.id = "other";
-    CHECK(E::UpdateTemplate(show, tSong.value(), retemplate).ok());
-    CHECK(show.templates[0].id == tSong.value() && show.templates[0].name == "Song v2");
-    CHECK(!E::UpdateTemplate(show, tSong.value(), unnamed).ok());
 
     // ---- Overlays ----
     p::Overlay ov;
@@ -923,20 +882,11 @@ void TestShowEditor() {
     ov.targetId = s2.value();
     auto oSlide = E::AddOverlay(show, ov);
     CHECK(oSlide.ok());
-    CHECK(E::SetOverlayEnabled(show, oAll.value(), false).ok() && !show.overlays[0].enabled);
-    p::Overlay moved = show.overlays[2];
-    moved.targetId = "slide-404";
-    CHECK(!E::UpdateOverlay(show, oSlide.value(), moved).ok());
-    moved.targetId = s1.value();
-    CHECK(E::UpdateOverlay(show, oSlide.value(), moved).ok() && show.overlays[2].targetId == s1.value());
-    CHECK(!E::SetOverlayEnabled(show, "overlay-404", true).ok());
-    CHECK(!E::RemoveOverlay(show, "overlay-404").ok());
 
     // ---- Removal rules ----
-    CHECK(E::AssignTemplate(show, cSongs.value(), tSong.value()).ok());
     auto inUse = E::RemoveTemplate(show, tSong.value());              // still used by "Songs"
     CHECK(!inUse.ok() && inUse.error().message.find("Songs") != std::string::npos);
-    CHECK(show.templates.size() == 3);
+    CHECK(show.templates.size() == 2);
     CHECK(E::RemoveTemplate(show, tSong.value(), /*force=*/true).ok());
     for (const auto& c : show.categories)
         if (c.id == cSongs.value()) CHECK(c.templateId.empty());       // force cleared the reference
@@ -956,18 +906,10 @@ void TestShowEditor() {
     clashBlock.id = "item-1";
     CHECK(!E::AddBlock(show, s1.value(), clashBlock).ok());           // id unique per slide
     CHECK(!E::AddBlock(show, "slide-404", blk).ok());
-    p::ContentBlock edited = blk;
-    edited.id = "ignored";
-    edited.text = "edited";
-    edited.width = 999;
-    CHECK(E::UpdateBlock(show, s1.value(), b1.value(), edited).ok());
-    CHECK(show.slides[1].blocks[0].id == "item-1" && show.slides[1].blocks[0].text == "edited");
-    CHECK(!E::UpdateBlock(show, s1.value(), "item-404", edited).ok());
     auto bDup = E::DuplicateBlock(show, s1.value(), b1.value());
     CHECK(bDup.ok() && show.slides[1].blocks[1].id == bDup.value());  // right above the original
     CHECK(show.slides[1].blocks[1].x == 120 && show.slides[1].blocks[1].y == 70);
-    CHECK(show.slides[1].blocks[1].text == "edited");
-    CHECK(E::MoveBlock(show, s1.value(), b1.value(), 99).ok() && show.slides[1].blocks.back().id == b1.value());
+    CHECK(show.slides[1].blocks[1].text == "hello");
     CHECK(E::RemoveBlock(show, s1.value(), bDup.value()).ok());
     CHECK(!E::RemoveBlock(show, s1.value(), bDup.value()).ok());
     CHECK(show.slides[1].blocks.size() == 2);                         // item-1 and item-2 remain (UpdateSlide replaced the slide earlier)
@@ -1121,33 +1063,22 @@ void TestNextTimer() {
     show.slides[2].hidden = true;
     const std::string first = show.slides[0].id;
 
-    CHECK(E::TotalNextTimer(show) == 0.0);
     CHECK(E::SetNextTimer(show, 8.0).ok());                       // every slide that is showing
     CHECK(show.slides[0].durationMs == 8000.0 && show.slides[1].durationMs == 8000.0);
     CHECK(show.slides[2].durationMs == 0.0);                      // the hidden one is left alone
-    CHECK(E::TotalNextTimer(show) == 16.0);
 
     CHECK(E::SetNextTimer(show, 30.0, { first }).ok());           // one slide
     CHECK(show.slides[0].durationMs == 30000.0 && show.slides[1].durationMs == 8000.0);
-    CHECK(E::TotalNextTimer(show) == 38.0);
 
     CHECK(!E::SetNextTimer(show, -1.0).ok());                     // refused, nothing changed
     CHECK(!E::SetNextTimer(show, 3601.0).ok());
     CHECK(!E::SetNextTimer(show, 5.0, { "no-such-slide" }).ok());
-    CHECK(E::TotalNextTimer(show) == 38.0);
+    CHECK(!E::SetNextTimer(show, 5.0, { first, "no-such-slide" }).ok());   // one bad id refuses the whole call
+    CHECK(show.slides[0].durationMs == 30000.0 && show.slides[1].durationMs == 8000.0);   // ...and nothing moved
+    CHECK(show.slides[2].durationMs == 0.0);
 
     CHECK(E::SetNextTimer(show, 0.0).ok());                       // 0 clears
-    CHECK(E::TotalNextTimer(show) == 0.0);
-
-    // it survives a save and a read
-    CHECK(E::SetNextTimer(show, 12.0).ok());
-    p::PresentationSerializer serializer;
-    auto text = serializer.Serialize(show);
-    CHECK(text.ok());
-    if (text.ok()) {
-        auto back = serializer.Deserialize(text.value());
-        CHECK(back.ok() && E::TotalNextTimer(back.value()) == 24.0);
-    }
+    CHECK(show.slides[0].durationMs == 0.0 && show.slides[1].durationMs == 0.0);
 }
 
 void TestDocumentEdit() {

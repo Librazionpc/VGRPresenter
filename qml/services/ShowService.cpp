@@ -9,7 +9,6 @@
 #include "modules/import/ImportEngine.hpp"
 #include "modules/import/SongText.hpp"
 #include "modules/presentation/PresentationEngine.hpp"
-#include "modules/presentation/PresentationTemplates.hpp"
 #include "modules/presentation/ShowEditor.hpp"
 #include "modules/presentation/ShowLibrary.hpp"
 #include "platform/PlatformAccessor.hpp"
@@ -331,6 +330,37 @@ void ShowService::newShowDocument(const QString &name)
     }
 }
 
+// The tail all three save paths end with (saveShowFile, saveCurrentShow, writeShowFile). Keeping it
+// in one place is what stops them drifting: they used to carry the same six assignments and the same
+// error mapping, copied. (renameCurrentShow saves too, but removes the old file between the save and
+// the report, so its tail is its own.)
+bool ShowService::saveShowDocumentAt(bp::PresentationDocument &doc, const std::string &target,
+                                     const JobContext &ctx, const QString &logFormat, JobResult &r)
+{
+    if (auto saved = doc.Save(target); !saved.ok()) {
+        r.error = message(saved.error());
+        return false;
+    }
+    const QString savedPath = QString::fromStdString(doc.Path());
+    r.ok = true;
+    r.logLine = logFormat.arg(QString::fromStdString(doc.Snapshot().name), savedPath);
+    r.touchedPath = savedPath;
+    r.libraryChanged = ctx.inLibrary(savedPath);
+    r.payload = { { QStringLiteral("path"), savedPath } };
+    return true;
+}
+
+// The other tail the file-editing jobs share (rewriteShowFromText, updateShowTextItems):
+// both change a show ON DISK rather than the working document, so the file they touched is
+// re-read, its peek dropped, and the library swept.
+void ShowService::noteFileEdit(const QString &path, JobResult &r)
+{
+    r.ok = true;
+    r.documentChanged = true;
+    r.libraryChanged = true;
+    r.touchedPath = cleanPath(path);
+}
+
 int ShowService::saveShowFile(const QVariantMap &show, const QString &path)
 {
     const bool booted = EngineBridge::instance().booted();
@@ -354,23 +384,14 @@ int ShowService::saveShowFile(const QVariantMap &show, const QString &path)
         incoming.createdAt = current.createdAt;
         doc->Replace(std::move(incoming));
 
-        auto saved = doc->Save(target);
         r.documentChanged = true;   // announced either way, as it always was
-        if (!saved.ok()) {
+        // Only rescans when the file landed inside the library — a scan reads every show
+        // in it, which is wasted work for a save somewhere else (see saveShowDocumentAt).
+        if (!saveShowDocumentAt(*doc, target, ctx, QStringLiteral("Saved '%1' to %2"), r)) {
             r.title = QStringLiteral("Couldn't save the show");
-            r.error = message(saved.error());
             return r;
         }
-        const QString savedPath = QString::fromStdString(doc->Path());
-        r.ok = true;
-        r.logLine = QStringLiteral("Saved '%1' to %2")
-                        .arg(QString::fromStdString(doc->Snapshot().name), savedPath);
-        r.savedToast = savedPath;
-        r.touchedPath = savedPath;
-        // Only rescan when the file landed inside the library — a scan reads every
-        // show in it, which is wasted work for a save somewhere else.
-        r.libraryChanged = ctx.inLibrary(savedPath);
-        r.payload = { { QStringLiteral("path"), savedPath } };
+        r.savedToast = r.touchedPath;
         return r;
     });
 }
@@ -389,24 +410,17 @@ int ShowService::saveCurrentShow(const QString &path, bool quiet)
             r.error = QStringLiteral("There is no show to save.");
             return r;
         }
-        auto saved = doc->Save(target);
         r.documentChanged = true;
-        if (!saved.ok()) {
+        // The log line names the auto-save; an auto-save says nothing on screen (no toast).
+        const QString logFormat = quiet ? QStringLiteral("Auto-saved '%1' to %2")
+                                        : QStringLiteral("Saved '%1' to %2");
+        if (!saveShowDocumentAt(*doc, target, ctx, logFormat, r)) {
             r.title = QStringLiteral("Couldn't save the show");
-            r.error = message(saved.error());
             return r;
         }
-        const QString savedPath = QString::fromStdString(doc->Path());
-        r.ok = true;
-        r.logLine = QStringLiteral("%1 '%2' to %3")
-                        .arg(quiet ? QStringLiteral("Auto-saved") : QStringLiteral("Saved"),
-                             QString::fromStdString(doc->Snapshot().name), savedPath);
         if (!quiet)
-            r.savedToast = savedPath;
-        r.touchedPath = savedPath;
-        r.libraryChanged = ctx.inLibrary(savedPath);
-        r.payload = { { QStringLiteral("path"), savedPath },
-                      { QStringLiteral("name"), QString::fromStdString(doc->Snapshot().name) } };
+            r.savedToast = r.touchedPath;
+        r.payload.insert(QStringLiteral("name"), QString::fromStdString(doc->Snapshot().name));
         return r;
     });
 }
@@ -823,111 +837,10 @@ QString ShowService::addCategory(const QVariantMap &category)
     });
 }
 
-bool ShowService::updateCategory(const QString &id, const QVariantMap &patch)
-{
-    bp::CategoryPatch p;
-    if (patch.contains(QStringLiteral("name")))
-        p.name = patch.value(QStringLiteral("name")).toString().toStdString();
-    if (patch.contains(QStringLiteral("contentType")))
-        p.contentType = patch.value(QStringLiteral("contentType")).toString().toStdString();
-    if (patch.contains(QStringLiteral("templateId")))
-        p.templateId = patch.value(QStringLiteral("templateId")).toString().toStdString();
-    if (patch.contains(QStringLiteral("outputs"))) {
-        std::vector<std::string> outputs;
-        for (const QVariant &o : patch.value(QStringLiteral("outputs")).toList())
-            outputs.push_back(o.toString().toStdString());
-        p.outputs = std::move(outputs);
-    }
-    if (patch.contains(QStringLiteral("meta")))
-        p.metaJson = ShowConverter::categoryFromVariant({ { QStringLiteral("meta"), patch.value(QStringLiteral("meta")) } }).metaJson;
-    return applyEdit(QStringLiteral("Couldn't update the category"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::UpdateCategory(s, id.toStdString(), p);
-    });
-}
-
 bool ShowService::removeCategory(const QString &id)
 {
     return applyEdit(QStringLiteral("Couldn't remove the category"), [&](bp::Presentation &s) {
         return bp::ShowEditor::RemoveCategory(s, id.toStdString());
-    });
-}
-
-bool ShowService::moveCategory(const QString &id, int index)
-{
-    return applyEdit(QStringLiteral("Couldn't move the category"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::MoveCategory(s, id.toStdString(), size_t(std::max(index, 0)));
-    });
-}
-
-bool ShowService::assignCategoryTemplate(const QString &categoryId, const QString &templateId)
-{
-    return applyEdit(QStringLiteral("Couldn't assign the template"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::AssignTemplate(s, categoryId.toStdString(), templateId.toStdString());
-    });
-}
-
-bool ShowService::setSlideCategory(const QString &slideId, const QString &categoryId)
-{
-    return applyEdit(QStringLiteral("Couldn't change the slide's category"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::SetSlideCategory(s, slideId.toStdString(), categoryId.toStdString());
-    });
-}
-
-// ---- Templates ----
-QString ShowService::addTemplate(const QVariantMap &tmpl)
-{
-    return applyEditForId(QStringLiteral("Couldn't add the template"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::AddTemplate(s, ShowConverter::templateFromVariant(tmpl));
-    });
-}
-
-bool ShowService::updateTemplate(const QString &id, const QVariantMap &tmpl)
-{
-    return applyEdit(QStringLiteral("Couldn't update the template"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::UpdateTemplate(s, id.toStdString(), ShowConverter::templateFromVariant(tmpl));
-    });
-}
-
-bool ShowService::removeTemplate(const QString &id, bool force)
-{
-    return applyEdit(QStringLiteral("Couldn't remove the template"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::RemoveTemplate(s, id.toStdString(), force);
-    });
-}
-
-QString ShowService::duplicateTemplate(const QString &id)
-{
-    return applyEditForId(QStringLiteral("Couldn't duplicate the template"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::DuplicateTemplate(s, id.toStdString());
-    });
-}
-
-// ---- Overlays ----
-QString ShowService::addOverlay(const QVariantMap &overlay)
-{
-    return applyEditForId(QStringLiteral("Couldn't add the overlay"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::AddOverlay(s, ShowConverter::overlayFromVariant(overlay));
-    });
-}
-
-bool ShowService::updateOverlay(const QString &id, const QVariantMap &overlay)
-{
-    return applyEdit(QStringLiteral("Couldn't update the overlay"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::UpdateOverlay(s, id.toStdString(), ShowConverter::overlayFromVariant(overlay));
-    });
-}
-
-bool ShowService::removeOverlay(const QString &id)
-{
-    return applyEdit(QStringLiteral("Couldn't remove the overlay"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::RemoveOverlay(s, id.toStdString());
-    });
-}
-
-bool ShowService::setOverlayEnabled(const QString &id, bool enabled)
-{
-    return applyEdit(QStringLiteral("Couldn't change the overlay"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::SetOverlayEnabled(s, id.toStdString(), enabled);
     });
 }
 
@@ -1009,13 +922,6 @@ bool ShowService::removeSlide(const QString &id)
     });
 }
 
-bool ShowService::moveSlide(const QString &id, int index)
-{
-    return applyEdit(QStringLiteral("Couldn't move the slide"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::MoveSlide(s, id.toStdString(), size_t(std::max(index, 0)));
-    });
-}
-
 QString ShowService::duplicateSlide(const QString &id)
 {
     return applyEditForId(QStringLiteral("Couldn't duplicate the slide"), [&](bp::Presentation &s) {
@@ -1031,25 +937,10 @@ QString ShowService::addBlock(const QString &slideId, const QVariantMap &block, 
     });
 }
 
-bool ShowService::updateBlock(const QString &slideId, const QString &blockId, const QVariantMap &block)
-{
-    return applyEdit(QStringLiteral("Couldn't update the item"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::UpdateBlock(s, slideId.toStdString(), blockId.toStdString(),
-                                           ShowConverter::blockFromVariant(block));
-    });
-}
-
 bool ShowService::removeBlock(const QString &slideId, const QString &blockId)
 {
     return applyEdit(QStringLiteral("Couldn't delete the item"), [&](bp::Presentation &s) {
         return bp::ShowEditor::RemoveBlock(s, slideId.toStdString(), blockId.toStdString());
-    });
-}
-
-bool ShowService::moveBlock(const QString &slideId, const QString &blockId, int index)
-{
-    return applyEdit(QStringLiteral("Couldn't reorder the item"), [&](bp::Presentation &s) {
-        return bp::ShowEditor::MoveBlock(s, slideId.toStdString(), blockId.toStdString(), size_t(std::max(index, 0)));
     });
 }
 
@@ -1061,7 +952,7 @@ QString ShowService::duplicateBlock(const QString &slideId, const QString &block
 }
 
 // ===========================================================================
-// Categories, templates, overlays at work
+// Resolving a show's slides (preview, outputs)
 // ===========================================================================
 
 QVariantMap ShowService::resolveSlide(const QVariantMap &show, const QString &slideId,
@@ -1072,52 +963,19 @@ QVariantMap ShowService::resolveSlide(const QVariantMap &show, const QString &sl
     return resolved.ok() ? ShowConverter::resolvedToVariant(resolved.value()) : QVariantMap{};
 }
 
-QStringList ShowService::validateShow(const QVariantMap &show)
+QVariantMap ShowService::resolveSlides(const QVariantMap &show, const QStringList &slideIds,
+                                       const QString &outputId)
 {
-    QStringList out;
-    for (const std::string &issue : bp::SlideResolver::DanglingReferences(ShowConverter::fromVariant(show)))
-        out << QString::fromStdString(issue);
+    const bp::Presentation presentation = ShowConverter::fromVariant(show);
+    const std::string output = outputId.toStdString();
+    QVariantMap out;
+    for (const QString &id : slideIds) {
+        if (out.contains(id))
+            continue;
+        auto resolved = bp::SlideResolver::Resolve(presentation, id.toStdString(), output);
+        out.insert(id, resolved.ok() ? ShowConverter::resolvedToVariant(resolved.value()) : QVariantMap{});
+    }
     return out;
-}
-
-int ShowService::saveTemplateFile(const QVariantMap &tmpl, const QString &path)
-{
-    return runDocumentJobOffThread(QStringLiteral("templateSave"), JobDurability::Durable,
-                                   [tmpl, path]() {
-        const std::string target = vgrPath(path);
-        const QString cleanTarget = cleanPath(path);
-        JobResult r;
-        r.title = QStringLiteral("Couldn't save the template");
-        auto saved = bp::TemplateFile::Save(ShowConverter::templateFromVariant(tmpl), target);
-        if (!saved.ok()) {
-            r.error = message(saved.error());
-            return r;
-        }
-        r.ok = true;
-        r.payload = { { QStringLiteral("path"), cleanTarget } };
-        return r;
-    });
-}
-
-int ShowService::loadTemplateFile(const QString &path)
-{
-    return runDocumentJobOffThread(QStringLiteral("templateLoad"), JobDurability::Abandonable,
-                                   [path]() {
-        const std::string target = vgrPath(path);
-        JobResult r;
-        r.title = QStringLiteral("Couldn't open the template");
-        auto loaded = bp::TemplateFile::Load(target);
-        if (!loaded.ok()) {
-            r.error = message(loaded.error());
-            r.payload = { { QStringLiteral("ok"), false }, { QStringLiteral("error"), r.error } };
-            return r;
-        }
-        r.ok = true;
-        r.payload = { { QStringLiteral("ok"), true },
-                      { QStringLiteral("error"), QString() },
-                      { QStringLiteral("template"), ShowConverter::templateToVariant(loaded.value()) } };
-        return r;
-    });
 }
 
 // ===========================================================================
@@ -1341,17 +1199,8 @@ int ShowService::writeShowFile(const QVariantMap &show, const QString &path)
         bp::PresentationDocument doc;
         doc.New(incoming.name);
         doc.Replace(std::move(incoming));
-        if (auto saved = doc.Save(target); !saved.ok()) {
-            r.error = message(saved.error());
-            return r;
-        }
-        const QString savedPath = QString::fromStdString(doc.Path());
-        r.ok = true;
-        r.logLine = QStringLiteral("Built '%1' at %2")
-                        .arg(QString::fromStdString(doc.Snapshot().name), savedPath);
-        r.touchedPath = savedPath;
-        r.libraryChanged = ctx.inLibrary(savedPath);
-        r.payload = { { QStringLiteral("path"), savedPath } };
+        // A failure leaves r.title alone: "Couldn't build the show" already says it.
+        saveShowDocumentAt(doc, target, ctx, QStringLiteral("Built '%1' at %2"), r);
         return r;
     });
 }
@@ -1399,10 +1248,7 @@ int ShowService::rewriteShowFromText(const QString &path, const QString &text)
             r.error = message(saved.error());
             return r;
         }
-        r.ok = true;
-        r.libraryChanged = true;
-        r.documentChanged = true;
-        r.touchedPath = cleanPath(path);
+        noteFileEdit(path, r);
         return r;
     });
 }
@@ -1478,10 +1324,7 @@ int ShowService::updateShowTextItems(const QString &path, const QString &slideId
             return r;
         }
 
-        r.ok = true;
-        r.documentChanged = true;
-        r.libraryChanged = true;
-        r.touchedPath = cleanPath(path);
+        noteFileEdit(path, r);
         r.logLine = QStringLiteral("Quick-edited text items on slide %1 in %2")
                         .arg(slideId, path);
         return r;
@@ -1668,17 +1511,6 @@ QString ShowService::deleteShow(const QString &path)
     }
     publishLibrary();
     return QString::fromStdString(r.value());
-}
-
-bool ShowService::emptyDeletedShows()
-{
-    auto *lib = library();
-    if (!lib) return false;
-    if (auto r = lib->EmptyDeleted(); !r.ok()) {
-        reportError(QStringLiteral("Couldn't empty the deleted shows"), message(r.error()));
-        return false;
-    }
-    return true;
 }
 
 void ShowService::removeDuplicateShows()

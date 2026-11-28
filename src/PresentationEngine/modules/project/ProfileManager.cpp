@@ -6,20 +6,11 @@
 #include <algorithm>
 #include <chrono>
 #include <format>
+#include "core/common/Common.hpp"
 
 namespace bps::project {
 
 namespace {
-int64_t MsNow() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
-std::string GenerateId() {
-    auto t = std::chrono::high_resolution_clock::now().time_since_epoch().count();
-    uint64_t v = static_cast<uint64_t>(t) ^ (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&v)) << 17);
-    return std::format("prof-{:x}", v);
-}
 } // namespace
 
 ProfileManager& ProfileManager::Instance() {
@@ -33,7 +24,7 @@ Result<std::string> ProfileManager::Create(std::string_view kind, std::string_vi
     if (kind.empty() || name.empty())
         return Error::Make(Err::InvalidArgument, "Profile", "kind and name required");
     Profile p;
-    p.id = GenerateId();
+    p.id = GenerateTaggedId("prof", 17);
     p.kind = std::string(kind);
     p.name = std::string(name);
     p.description = std::string(description);

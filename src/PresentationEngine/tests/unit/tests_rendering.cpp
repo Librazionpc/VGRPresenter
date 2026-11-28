@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <thread>
 
 void TestGlyphAtlasTextureIdentity() {
     auto& engine = r::RenderEngine::Instance();
@@ -583,6 +584,63 @@ void TestRenderText() {
     cache.InvalidateLayouts();
     cache.Clear();
     CHECK(cache.AtlasCount() == 0 && cache.LayoutCount() == 0);
+
+    // RenderCache::Trim: idle atlases / layouts beyond the caps go, oldest first; recent ones stay.
+    {
+        r::RenderCache trimmed;
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch()).count();
+        const size_t atlasCount = r::RenderCache::kAtlasKeep + 4;
+        for (size_t i = 0; i < atlasCount; ++i) {
+            auto a = trimmed.GlyphAtlas(static_cast<float>(10 + i));
+            CHECK(a.ok());
+            trimmed.NoteAtlasTexture(a.value(), "atlas-tex-" + std::to_string(i));
+        }
+        for (int i = 0; i < static_cast<int>(r::RenderCache::kLayoutKeep) + 20; ++i)
+            (void)trimmed.Layout("line " + std::to_string(i), r::TextStyle{}, cfm);
+        // Everything was used just now: nothing is idle, nothing goes.
+        auto none = trimmed.Trim(nowMs);
+        CHECK(none.atlasesRetired == 0 && none.layoutsRetired == 0);
+        CHECK(trimmed.AtlasCount() == atlasCount);
+        // Twenty seconds on, without a use: trimmed to the caps, and each retired atlas names its texture.
+        auto later = trimmed.Trim(nowMs + 20000);
+        CHECK(later.atlasesRetired == 4);
+        CHECK(later.retiredTextures.size() == 4);
+        CHECK(trimmed.AtlasCount() == r::RenderCache::kAtlasKeep);
+        CHECK(later.layoutsRetired == 20);
+        CHECK(trimmed.LayoutCount() == r::RenderCache::kLayoutKeep);
+        CHECK(trimmed.InvalidateGlyphAtlas().size() == r::RenderCache::kAtlasKeep);
+    }
+
+    // SceneGraph: "pres:" slide scenes beyond the cap retire least-recently-used first; other scenes never.
+    {
+        r::SceneGraph graph;
+        graph.SetRetainCap(3);
+        graph.SetRetireIdleMs(0);
+        CHECK(graph.CreateScene("busfeed:1@1920x1080", "bus", r::Size(16, 9)).ok());
+        CHECK(graph.CreateScene("pres:a", "a", r::Size(16, 9)).ok());
+        CHECK(graph.CreateScene("pres:b", "b", r::Size(16, 9)).ok());
+        CHECK(graph.CreateScene("pres:c", "c", r::Size(16, 9)).ok());
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        CHECK(graph.GetScene("pres:a").ok());   // a use: "a" is now the most recent
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        std::vector<std::string> retired;
+        CHECK(graph.CreateScene("pres:d", "d", r::Size(16, 9), &retired).ok());
+        CHECK(retired.size() == 1 && retired[0] == "pres:b");
+        CHECK(graph.HasScene("pres:a") && !graph.HasScene("pres:b"));
+        CHECK(graph.HasScene("busfeed:1@1920x1080"));
+        CHECK(graph.Count() == 4);
+        // With the idle guard on, a scene used just now is never retired, even over the cap.
+        graph.SetRetireIdleMs(60000);
+        retired.clear();
+        CHECK(graph.CreateScene("pres:e", "e", r::Size(16, 9), &retired).ok());
+        CHECK(retired.empty());
+        // Cap 0 = keep everything (VGR_SCENE_CAP=0).
+        graph.SetRetainCap(0);
+        graph.SetRetireIdleMs(0);
+        CHECK(graph.CreateScene("pres:f", "f", r::Size(16, 9), &retired).ok());
+        CHECK(retired.empty());
+    }
 }
 void TestRenderAnimation() {
     // Easing bounds and monotonicity.

@@ -12,19 +12,10 @@
 #include <algorithm>
 #include <chrono>
 #include <format>
+#include "core/common/Common.hpp"
 
 namespace bps::project {
 namespace {
-int64_t MsNow() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
-std::string GenerateId() {
-    auto t = std::chrono::high_resolution_clock::now().time_since_epoch().count();
-    uint64_t v = static_cast<uint64_t>(t) ^ (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&v)) << 11);
-    return std::format("bak-{:x}", v);
-}
 } // namespace
 
 BackupManager& BackupManager::Instance() {
@@ -62,7 +53,7 @@ Result<std::string> BackupManager::Backup(std::string_view projectId, std::strin
     }
 
     BackupRecord rec;
-    rec.id = GenerateId();
+    rec.id = GenerateTaggedId("bak", 11);
     rec.projectId = std::string(projectId);
     rec.kind = doFull ? "full" : "incremental";
     rec.timestampMs = MsNow();

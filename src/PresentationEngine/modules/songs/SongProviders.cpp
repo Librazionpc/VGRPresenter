@@ -10,26 +10,13 @@
 #include <chrono>
 #include <sstream>
 #include <format>
+#include "core/common/Common.hpp"
 
 namespace bps::song {
 namespace {
 using XmlNode = xml::Node;
 
-std::string Trim(std::string_view s) { return xml::Trim(s); }
 std::string Collapse(std::string_view s) { return xml::Collapse(s); }
-
-int64_t NowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
-
-std::string Lower(std::string_view s) {
-    std::string out;
-    for (char c : s)
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    return out;
-}
 
 // Generates a stable-ish section id from a section name + index.
 std::string SectionId(std::string_view name, size_t index) {

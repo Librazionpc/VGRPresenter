@@ -2,15 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include "core/common/Common.hpp"
 
 namespace bps::presentation {
 namespace {
-std::string Lower(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    return out;
-}
 
 bool ContainsCI(std::string_view haystack, std::string_view needle) {
     return Lower(haystack).contains(Lower(needle));

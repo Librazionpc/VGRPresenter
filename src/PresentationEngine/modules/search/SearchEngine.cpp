@@ -12,6 +12,7 @@
 #include <format>
 #include <sstream>
 #include <unordered_map>
+#include "core/common/Common.hpp"
 
 namespace bps::search {
 namespace {
@@ -23,7 +24,6 @@ constexpr int kCacheRankedCap = 500;
 
 constexpr size_t kPartialCap = 2500;
 
-std::string Lower(std::string_view s);
 
 // Default ranking (docs/specs/20 §Ranking): exact > prefix > partial > metadata
 // + recency decay + rankBoost.
@@ -211,13 +211,6 @@ bool NearestCoveringSpan(const std::string& content, const std::vector<std::stri
     return found;
 }
 
-std::string Lower(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s)
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    return out;
-}
 } // namespace
 
 SearchEngine& SearchEngine::Instance() {

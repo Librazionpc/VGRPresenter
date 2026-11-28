@@ -13,6 +13,7 @@
 #include "services/SettingsService.h"
 #include "services/SlideBuilder.h"
 #include "services/ShowConverter.h"
+#include "services/QmlStrings.h"
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -21,6 +22,7 @@
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QPointer>
+#include <QSet>
 #include <QThread>
 
 #include <QJSEngine>
@@ -34,7 +36,6 @@ namespace pf = bps::presentation;
 
 namespace {
 
-QString qstr(const std::string &s) { return QString::fromStdString(s); }
 
 // The Scripture reference divider this tab writes and parses with. Read on the
 // interface thread before a worker starts (SettingsService is not a worker's).
@@ -325,7 +326,7 @@ void ScriptureService::refreshBiblesOffThread() const
     biblesInFlight_ = true;
     const int gen = corpusGeneration_;   // the corpus this read describes (see dropCorpusCaches)
     corpusDiag(QStringLiteral("bibles: read queued"));
-    auto *runner = QThread::create([this, gen] {
+    vgr::EngineWorker::instance().runPooledOffThread([this, gen] {
         const QVariantList rows = readBibles();
         QMetaObject::invokeMethod(const_cast<ScriptureService *>(this), [this, gen, rows]() {
             biblesInFlight_ = false;
@@ -345,8 +346,6 @@ void ScriptureService::refreshBiblesOffThread() const
             emit const_cast<ScriptureService *>(this)->changed();   // the pane's sources binding re-reads
         }, Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    runner->start();
 }
 
 void ScriptureService::refreshBooksOffThread(const QString &bibleId) const
@@ -360,7 +359,7 @@ void ScriptureService::refreshBooksOffThread(const QString &bibleId) const
     booksInFlight_.insert(bibleId);
     const int gen = corpusGeneration_;   // the corpus this read describes (see dropCorpusCaches)
     corpusDiag(QStringLiteral("books '%1': read queued").arg(bibleId));
-    auto *runner = QThread::create([this, bibleId, gen] {
+    vgr::EngineWorker::instance().runPooledOffThread([this, bibleId, gen] {
         const QVariantList rows = readBooks(bibleId);
         QMetaObject::invokeMethod(const_cast<ScriptureService *>(this), [this, bibleId, gen, rows]() {
             booksInFlight_.remove(bibleId);
@@ -375,8 +374,6 @@ void ScriptureService::refreshBooksOffThread(const QString &bibleId) const
             emit const_cast<ScriptureService *>(this)->changed();   // the pane's openSource re-reads the outline
         }, Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    runner->start();
 }
 
 void ScriptureService::refreshChapterOffThread(const QString &bibleId, const QString &bookId,
@@ -387,7 +384,7 @@ void ScriptureService::refreshChapterOffThread(const QString &bibleId, const QSt
         return;
     chapterInFlight_.insert(key);
     const int gen = corpusGeneration_;   // the corpus this read describes (see dropCorpusCaches)
-    auto *runner = QThread::create([this, bibleId, bookId, chapter, key, gen] {
+    vgr::EngineWorker::instance().runPooledOffThread([this, bibleId, bookId, chapter, key, gen] {
         const QVariantList rows = readChapter(bibleId, bookId, chapter);
         QMetaObject::invokeMethod(const_cast<ScriptureService *>(this),
                                   [this, bibleId, bookId, chapter, key, gen, rows]() {
@@ -401,8 +398,6 @@ void ScriptureService::refreshChapterOffThread(const QString &bibleId, const QSt
             emit const_cast<ScriptureService *>(this)->chapterCached(bibleId, bookId, chapter);
         }, Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    runner->start();
 }
 
 void ScriptureService::refreshReferenceOffThread(const QString &bibleId, const QString &text,
@@ -413,7 +408,7 @@ void ScriptureService::refreshReferenceOffThread(const QString &bibleId, const Q
         return;
     referenceInFlight_.insert(key);
     const int gen = corpusGeneration_;   // the corpus this read describes (see dropCorpusCaches)
-    auto *runner = QThread::create([this, bibleId, text, divider, key, gen] {
+    vgr::EngineWorker::instance().runPooledOffThread([this, bibleId, text, divider, key, gen] {
         const QVariantMap ref = readResolve(text, bibleId, divider);
         QMetaObject::invokeMethod(const_cast<ScriptureService *>(this), [this, bibleId, text, divider, key, gen, ref]() {
             referenceInFlight_.remove(key);
@@ -427,8 +422,6 @@ void ScriptureService::refreshReferenceOffThread(const QString &bibleId, const Q
             emit const_cast<ScriptureService *>(this)->referenceCached(bibleId, text);
         }, Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    runner->start();
 }
 
 void ScriptureService::refreshSearchOffThread(const QString &text, const QString &bibleId, int limit,
@@ -442,7 +435,7 @@ void ScriptureService::refreshSearchOffThread(const QString &text, const QString
         return;
     searchInFlight_.insert(key);
     const int gen = corpusGeneration_;   // the corpus this read describes (see dropCorpusCaches)
-    auto *runner = QThread::create([this, text, bibleId, limit, exactWords, scopeBookId, scopeChapter, divider, key, gen] {
+    vgr::EngineWorker::instance().runPooledOffThread([this, text, bibleId, limit, exactWords, scopeBookId, scopeChapter, divider, key, gen] {
         const QVariantList rows = readSearch(text, bibleId, limit, exactWords, scopeBookId, scopeChapter, divider);
         QMetaObject::invokeMethod(const_cast<ScriptureService *>(this), [this, text, bibleId, limit, exactWords, scopeBookId, scopeChapter, divider, key, gen, rows]() {
             searchInFlight_.remove(key);
@@ -457,8 +450,6 @@ void ScriptureService::refreshSearchOffThread(const QString &text, const QString
             emit const_cast<ScriptureService *>(this)->searchCached(text.trimmed());
         }, Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    runner->start();
 }
 
 // ---- the reads themselves (off the interface thread) ------------------------
@@ -552,7 +543,8 @@ void ScriptureService::chapterAsync(const QString &bibleId, const QString &bookI
     cutChapter_ = chapter;
     cutToken_ = token;
     cutKey_ = key;
-    auto *runner = QThread::create([this, bibleId, bookId, chapter, token, key, templateBlocks, parallelIds,
+    latestChapterToken_ = token;   // (set before the job can look)
+    vgr::EngineWorker::instance().runPooledOffThread([this, bibleId, bookId, chapter, token, key, templateBlocks, parallelIds,
                                     neighbourKeys, epoch] {
         // READ AHEAD FIRST. A chapter a step already brought in is held whole — its words
         // AND its cut — so this load needs no engine read at all (SlideBuilder::warmedRows).
@@ -694,9 +686,6 @@ void ScriptureService::chapterAsync(const QString &bibleId, const QString &bookI
                                     .arg(SlideBuilder::warmedChapterCount(key.contentType)));
         }, Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    latestChapterToken_ = token;
-    runner->start();
 }
 
 // The split identity of a chapter, as this tab asks for it. Built identically by the
@@ -891,16 +880,14 @@ void ScriptureService::searchAsync(const QString &text, const QString &bibleId,
                                    const QString &scopeBookId, int scopeChapter)
 {
     const QString divider = referenceDivider();
-    auto *runner = QThread::create([this, text, bibleId, limit, token, exactWords, scopeBookId, scopeChapter, divider] {
+    latestSearchToken_ = token;   // newest request wins (set before the job can look)
+    vgr::EngineWorker::instance().runPooledOffThread([this, text, bibleId, limit, token, exactWords, scopeBookId, scopeChapter, divider] {
         const QVariantList rows = readSearch(text, bibleId, limit, exactWords, scopeBookId, scopeChapter, divider);
         QMetaObject::invokeMethod(this, [this, token, rows] {
             if (token == latestSearchToken_)
                 emit searchResultsReady(token, rows);
         }, Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    latestSearchToken_ = token;   // newest request wins
-    runner->start();
 }
 
 // ---------------------------------------------------------------------------
@@ -1003,6 +990,73 @@ QVariantList ScriptureService::slides(const QString &bibleId, const QString &boo
         return {};
     return SlideBuilder::slides(templateId(), source, SettingsService::instance().scriptureSettings(),
                                 QStringLiteral("scripture"));
+}
+
+// ONE GROUP PER VERSE: [{ number, slides }] (see TheTableService::slidesEach — same contract, same reason).
+QVariantList ScriptureService::slidesEach(const QString &bibleId, const QString &bookId, int chapter,
+                                          const QVariantList &verses) const
+{
+    QVariantList out;
+    if (bookId.isEmpty() || chapter <= 0 || verses.isEmpty())
+        return out;
+    pf::BookSource all;
+    const bool sourced = EngineBridge::instance().booted()
+            && sourceFor(bibleId, bookId, chapter, verses, all);
+    const std::vector<pf::ContentBlock> blocks = sourced ? SlideBuilder::templateBlocks(templateId())
+                                                         : std::vector<pf::ContentBlock>{};
+    const pf::BookFillOptions options = SettingsService::instance().scriptureSettings();
+    out.reserve(verses.size());
+    for (const QVariant &v : verses) {
+        const int n = v.toInt();
+        if (n <= 0)
+            continue;
+        if (const auto warm = warmFor(bibleId, bookId, chapter, n)) {
+            out.append(QVariantMap{ { QStringLiteral("number"), n },
+                                    { QStringLiteral("slides"),
+                                      SlideBuilder::slidesOf(warm->slides, QStringLiteral("scripture")) } });
+            continue;
+        }
+        if (!sourced)
+            continue;
+        // The passage's own fields, and only THIS verse's words (each parallel version keeps only its
+        // matching verse too): copying the whole selection per verse would copy every verse of every
+        // version once per verse.
+        pf::BookSource one;
+        one.family = all.family;
+        one.versionName = all.versionName;
+        one.copyright = all.copyright;
+        one.book = all.book;
+        one.bookAbbr = all.bookAbbr;
+        one.code = all.code;
+        one.year = all.year;
+        one.title = all.title;
+        one.chapter = all.chapter;
+        for (const pf::BookItem &item : all.items) {
+            if (item.number == n) {
+                one.items.push_back(item);
+                break;
+            }
+        }
+        if (one.items.empty())
+            continue;
+        for (const pf::ParallelBible &parallel : all.parallels) {
+            pf::ParallelBible mine;
+            mine.name = parallel.name;
+            mine.bookAbbr = parallel.bookAbbr;
+            for (const pf::BookItem &item : parallel.items) {
+                if (item.number == n) {
+                    mine.items.push_back(item);
+                    break;
+                }
+            }
+            one.parallels.push_back(std::move(mine));
+        }
+        out.append(QVariantMap{ { QStringLiteral("number"), n },
+                                { QStringLiteral("slides"),
+                                  SlideBuilder::slidesOf(pf::FillBookSlides(blocks, one, options),
+                                                         QStringLiteral("scripture")) } });
+    }
+    return out;
 }
 
 bool ScriptureService::importBible()
@@ -1108,7 +1162,7 @@ void ScriptureService::refreshMarksOffThread(const QString &bibleId, bool force)
     if (marksInFlight_.contains(id))
         return;   // one read per Bible at a time
     marksInFlight_.insert(id);
-    QThread *runner = QThread::create([this, id]() {
+    vgr::EngineWorker::instance().runPooledOffThread([this, id]() {
         QList<CachedMark> marks;
         QList<CachedNote> notes;
         auto &engine = bb::BibleEngine::Instance();
@@ -1126,8 +1180,6 @@ void ScriptureService::refreshMarksOffThread(const QString &bibleId, bool force)
                                   [this, id, marks, notes]() { publishMarks(id, marks, notes); },
                                   Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    runner->start();
 }
 
 void ScriptureService::publishMarks(const QString &bibleId, QList<CachedMark> marks,
@@ -1157,7 +1209,7 @@ const QString *ScriptureService::canonicalRef(const QString &bibleId, const QStr
     if (refPending_.contains(key))
         return nullptr;   // in flight: no answer for this question yet
     refPending_.insert(key);
-    QThread *runner = QThread::create([this, key, bibleId, text, divider]() {
+    vgr::EngineWorker::instance().runPooledOffThread([this, key, bibleId, text, divider]() {
         const QString id = bibleId.trimmed();
         auto ref = bb::BibleEngine::Instance().ResolveReference(text.trimmed().toStdString(),
                                                                 id.toStdString(),
@@ -1174,15 +1226,13 @@ const QString *ScriptureService::canonicalRef(const QString &bibleId, const QStr
                 emit const_cast<ScriptureService *>(this)->userDataChanged();
         }, Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    runner->start();
     return nullptr;
 }
 
 void ScriptureService::writeNoteOffThread(const QString &bibleId, const QString &reference,
                                           const QString &text, bool remove) const
 {
-    QThread *runner = QThread::create([this, bibleId, reference, text, remove]() {
+    vgr::EngineWorker::instance().runPooledOffThread([this, bibleId, reference, text, remove]() {
         auto &engine = bb::BibleEngine::Instance();
         auto ref = engine.ResolveReference(reference.toStdString(), bibleId.toStdString());
         if (!ref.ok() || !ref.value().Valid()) {
@@ -1206,14 +1256,12 @@ void ScriptureService::writeNoteOffThread(const QString &bibleId, const QString 
                                   [this, bibleId]() { refreshMarksOffThread(bibleId, true); },
                                   Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    runner->start();
 }
 
 void ScriptureService::writeHighlightOffThread(const QString &bibleId, const QString &reference,
                                                bool on) const
 {
-    QThread *runner = QThread::create([this, bibleId, reference, on]() {
+    vgr::EngineWorker::instance().runPooledOffThread([this, bibleId, reference, on]() {
         auto &engine = bb::BibleEngine::Instance();
         auto ref = engine.ResolveReference(reference.toStdString(), bibleId.toStdString());
         if (!ref.ok() || !ref.value().Valid()) {
@@ -1234,8 +1282,6 @@ void ScriptureService::writeHighlightOffThread(const QString &bibleId, const QSt
                                   [this, bibleId]() { refreshMarksOffThread(bibleId, true); },
                                   Qt::QueuedConnection);
     });
-    connect(runner, &QThread::finished, runner, &QObject::deleteLater);
-    runner->start();
 }
 
 bool ScriptureService::setNote(const QString &bibleId, const QString &reference, const QString &text)
@@ -1396,10 +1442,16 @@ QString chapterKey(const QString &bookId, int chapter)
 QVariantList ScriptureService::buildChapterRows(const QString &bibleId) const
 {
     QVariantList out;
-    QHash<QString, QVariantMap> outline;   // bookId -> the engine's outline entry
+    QHash<QString, QVariantMap> outline;      // bookId -> the engine's outline entry
+    QHash<QString, QSet<int>> chapterSets;    // bookId -> its chapter numbers, once
     for (const QVariant &v : readBooks(bibleId)) {
         const QVariantMap book = v.toMap();
-        outline.insert(book.value(QStringLiteral("id")).toString(), book);
+        const QString id = book.value(QStringLiteral("id")).toString();
+        outline.insert(id, book);
+        QSet<int> numbers;
+        for (const QVariant &c : book.value(QStringLiteral("chapters")).toList())
+            numbers.insert(c.toInt());
+        chapterSets.insert(id, numbers);
     }
     for (const QString &key : record_.keys()) {
         const int sep = key.indexOf(QLatin1Char(':'));
@@ -1412,8 +1464,8 @@ QVariantList ScriptureService::buildChapterRows(const QString &bibleId) const
         const auto book = outline.constFind(bookId);
         if (book == outline.constEnd())
             continue;   // this Bible has no such book
-        if (!book.value().value(QStringLiteral("chapters")).toList().contains(chapter))
-            continue;   // ...or no such chapter
+        if (!chapterSets.value(bookId).contains(chapter))
+            continue;   // ...or no such chapter (one set per book: the list used to be rebuilt per key)
         const QString name = book.value().value(QStringLiteral("name")).toString();
         QVariantMap row;
         row.insert(QStringLiteral("key"), key);

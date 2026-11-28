@@ -173,56 +173,6 @@ const SlideItem *SlideListModel::activeItem() const
     return i >= 0 ? &m_slides.at(i) : nullptr;
 }
 
-void SlideListModel::setActiveTitle(const QString &title)
-{
-    const int i = activeIndex();
-    if (i < 0 || m_slides[i].title == title)
-        return;
-    m_slides[i].title = title;
-    const QModelIndex changed = index(i);
-    emit dataChanged(changed, changed, { TitleRole });
-    emit activeSlideChanged();
-}
-
-void SlideListModel::setActiveLine1(const QString &line1)
-{
-    const int i = activeIndex();
-    if (i < 0 || m_slides[i].line1 == line1)
-        return;
-    m_slides[i].line1 = line1;
-    const QModelIndex changed = index(i);
-    emit dataChanged(changed, changed, { Line1Role });
-    emit activeSlideChanged();
-}
-
-void SlideListModel::setActiveLine2(const QString &line2)
-{
-    const int i = activeIndex();
-    if (i < 0 || m_slides[i].line2 == line2)
-        return;
-    m_slides[i].line2 = line2;
-    const QModelIndex changed = index(i);
-    emit dataChanged(changed, changed, { Line2Role });
-    emit activeSlideChanged();
-}
-
-void SlideListModel::setActiveRef(const QString &ref)
-{
-    const int i = activeIndex();
-    if (i < 0 || m_slides[i].ref == ref)
-        return;
-    m_slides[i].ref = ref;
-    const QModelIndex changed = index(i);
-    emit dataChanged(changed, changed, { RefRole });
-    emit activeSlideChanged();
-}
-
-int SlideListModel::activeNum() const
-{
-    const SlideItem *item = activeItem();
-    return item ? item->num : 0;
-}
-
 int SlideListModel::activeSlideId() const
 {
     const SlideItem *item = activeItem();
@@ -333,38 +283,3 @@ int SlideListModel::slideIdAt(int index) const
     return m_slides.at(index).id;
 }
 
-QString SlideListModel::activeTag() const
-{
-    const SlideItem *item = activeItem();
-    return item ? item->tag : QString();
-}
-
-QString SlideListModel::activeTagColor() const
-{
-    const SlideItem *item = activeItem();
-    return item ? item->tagColor : QString();
-}
-
-QString SlideListModel::activeTitle() const
-{
-    const SlideItem *item = activeItem();
-    return item ? item->title : QString();
-}
-
-QString SlideListModel::activeLine1() const
-{
-    const SlideItem *item = activeItem();
-    return item ? item->line1 : QString();
-}
-
-QString SlideListModel::activeLine2() const
-{
-    const SlideItem *item = activeItem();
-    return item ? item->line2 : QString();
-}
-
-QString SlideListModel::activeRef() const
-{
-    const SlideItem *item = activeItem();
-    return item ? item->ref : QString();
-}

@@ -1641,7 +1641,7 @@ Rectangle {
 
                                 radius: 4
                                 readonly property bool selectorSelected: index === table_body.showCursor
-                                readonly property bool picked: { void showSelection.map; return showSelection.isSelected(String(modelData.path)) }
+                                readonly property bool picked: { Deps.on(showSelection.map); return showSelection.isSelected(String(modelData.path)) }
                                 color: picked ? Qt.alpha(Theme.accent, 0.20)
                                      : selectorSelected ? Theme.activeBg : ListRows.stripeOverlay(index)
                                 Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }

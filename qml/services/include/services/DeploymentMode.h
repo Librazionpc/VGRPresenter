@@ -57,4 +57,14 @@ inline bool enabled()
     settled.store(answer);
     return answer != 0;
 }
+
+// Raw engine / Qt / QML warnings as TOASTS — separate from the log level above. A toast is for the operator, so it is
+// written for them ("Saved", "NDI is not sending ..."); a raw warning ("OutputListModel: a second roster object ...")
+// is logged in full but never put on screen, in a debug build or a deployed one alike. A developer who wants them on
+// screen again sets VGR_TECH_TOASTS=1.
+inline bool technicalToasts()
+{
+    static const bool on = qEnvironmentVariableIntValue("VGR_TECH_TOASTS") != 0;
+    return on;
+}
 } // namespace deployment

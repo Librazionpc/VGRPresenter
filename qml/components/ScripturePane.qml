@@ -89,6 +89,8 @@ ReferencePane {
         readonly property var searchAsync: (text, srcId, token, exact, bookId, chapter) => ScriptureService.searchAsync(text, srcId, 60, token, exact, bookId, chapter)
         readonly property var preview: (src, bookId, ch, nums) => ScriptureService.preview(src, bookId, ch, nums)
         readonly property var slides: (src, bookId, ch, nums) => ScriptureService.slides(src, bookId, ch, nums)
+        // One group of slides per verse, from ONE read of the chapter (the rail builds a show from the reads).
+        readonly property var slidesEach: (src, bookId, ch, nums) => ScriptureService.slidesEach(src, bookId, ch, nums)
         readonly property var goLive: (name, slides) => LiveOutputService.stageSlides(name, slides, QStringLiteral("scripture"))
         readonly property var liveIsOurs: (refText) => LiveOutputService.live
                                              && refText !== "" && LiveOutputService.onAirTitle === refText

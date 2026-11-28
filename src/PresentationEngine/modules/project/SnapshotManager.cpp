@@ -5,20 +5,11 @@
 #include <algorithm>
 #include <chrono>
 #include <format>
+#include "core/common/Common.hpp"
 
 namespace bps::project {
 
 namespace {
-int64_t MsNow() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
-std::string GenerateId() {
-    auto t = std::chrono::high_resolution_clock::now().time_since_epoch().count();
-    uint64_t v = static_cast<uint64_t>(t) ^ (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&v)) << 7);
-    return std::format("snap-{:x}", v);
-}
 } // namespace
 
 SnapshotManager& SnapshotManager::Instance() {
@@ -40,7 +31,7 @@ Result<void> SnapshotManager::Persist(const Snapshot& s) {
 Result<std::string> SnapshotManager::Create(std::string_view projectId, std::string_view label,
                                             const json::Value& data, bool automatic) {
     Snapshot s;
-    s.id = GenerateId();
+    s.id = GenerateTaggedId("snap", 7);
     s.projectId = std::string(projectId);
     s.label = std::string(label);
     s.automatic = automatic;

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <format>
 #include <set>
+#include "core/common/Common.hpp"
 
 namespace bps::presentation {
 
@@ -102,12 +103,6 @@ std::vector<std::string> SplitTextByWords(const std::string& text, int words) {
     return out;
 }
 
-std::string Trim(std::string s) {
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
-    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
-    return s.substr(a, b - a);
-}
 
 // "King James Version (KJV)" -> "King James Version"
 std::string WithoutBrackets(const std::string& name) {

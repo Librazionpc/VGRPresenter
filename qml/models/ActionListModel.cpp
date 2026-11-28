@@ -204,18 +204,6 @@ void ActionListModel::setIcon(int index, const QString &icon)
     save();
 }
 
-void ActionListModel::setEffect(int index, const QString &effectId, const QString &effectValue)
-{
-    if (index < 0 || index >= m_actions.size())
-        return;
-    QVariantList steps = m_actions[index].steps;
-    if (steps.isEmpty())
-        steps.append(QVariantMap{{ "effectId", effectId }, { "effectValue", effectValue }});
-    else
-        steps[0] = QVariantMap{{ "effectId", effectId }, { "effectValue", effectValue }};
-    setSteps(index, steps);
-}
-
 void ActionListModel::setSteps(int index, const QVariantList& steps)
 {
     if (index < 0 || index >= m_actions.size())
@@ -239,17 +227,6 @@ void ActionListModel::setSteps(int index, const QVariantList& steps)
         ? QString{} : clean.front().toMap().value(QStringLiteral("effectValue")).toString();
     const QModelIndex changed = this->index(index);
     emit dataChanged(changed, changed, { StepsRole, EffectIdRole, EffectValueRole });
-    save();
-}
-
-void ActionListModel::setVisibleInFunctions(int index, bool visible)
-{
-    if (index < 0 || index >= m_actions.size()
-        || m_actions[index].visibleInFunctions == visible)
-        return;
-    m_actions[index].visibleInFunctions = visible;
-    const QModelIndex changed = this->index(index);
-    emit dataChanged(changed, changed, { VisibleInFunctionsRole });
     save();
 }
 
