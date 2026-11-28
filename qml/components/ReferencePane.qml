@@ -936,12 +936,43 @@ Item {
     //   * slides you added yourself stay where they were, and the other tab's slides are never touched.
     // Nothing opens by itself (so an unsaved show on the Edit canvas is never interrupted): a notice says
     // what changed and carries "Open".
-    function readsShowName() {
+    // THE SHOW IS NAMED BY WHAT IS IN IT: its sermons and chapters, in order, then the service day \u2014
+    // "50-0813E - God Revealing Himself To His People \u00b7 Genesis 1 \u2014 Fri 27 Nov 2026" (the first two and "+N more"
+    // past three). Every slide carries its group's label (fill.historyLabel), so the name covers BOTH tabs' groups,
+    // whichever tab pressed Make show. The DAY is what identifies the show to update ("\u2014 <day>" at the end), so
+    // the name can follow the content: an update renames it. (It was "Reads \u00b7 <day>", which said nothing of it.)
+    function readsShowDayLabel() {
         const day = root.effectiveDay
         if (day === "all")
-            return qsTr("Reads \u00b7 All dates")
+            return qsTr("All dates")
         const start = day === "today" ? root.serviceStart(Date.now()) : Number(day)
-        return qsTr("Reads \u00b7 %1").arg(Qt.formatDate(new Date(start), "ddd d MMM yyyy"))
+        return Qt.formatDate(new Date(start), "ddd d MMM yyyy")
+    }
+    function readsShowNameFor(dayLabel, slides) {
+        const labels = []
+        for (const s of (slides || [])) {
+            const fill = s.fill || {}
+            let label = String(fill.historyLabel ?? "").trim()
+            // (a slide made before the label was carried: its own reference, without the verse / paragraph —
+            // "Genesis 1:1-3" -> "Genesis 1", "50-0813E - … People 45" -> "50-0813E - … People")
+            if (label === "" && String(fill.historyKey ?? "") !== "") {
+                const ref = String(s.ref ?? "").trim()
+                label = String(s.contentType ?? "") === "scripture"
+                    ? ref.replace(/:[\d\-–,\s]+$/, "")                  // the verses go, the chapter stays
+                    : ref.replace(/\s+\d+([\-–,\s]+\d+)*$/, "")         // the paragraph numbers go
+            }
+            if (label !== "" && labels.indexOf(label) < 0)
+                labels.push(label)
+        }
+        const what = labels.length === 0 ? qsTr("Reads")
+                   : labels.length <= 3 ? labels.join(" \u00b7 ")
+                   : qsTr("%1 +%2 more").arg(labels.slice(0, 2).join(" \u00b7 ")).arg(labels.length - 2)
+        return what + " \u2014 " + dayLabel
+    }
+    // Is `name` the converted show of this day? (the old "Reads \u00b7 <day>" names too, so they are updated and renamed)
+    function isReadsShowOf(name, dayLabel) {
+        const n = String(name)
+        return n.endsWith(" \u2014 " + dayLabel) || n === "Reads \u00b7 " + dayLabel
     }
     function buildShowFromReads() {
         if (!root.canBuildShow)
@@ -954,14 +985,23 @@ Item {
             const numbers = root.pickedNumbersOf(row)
             if (numbers.length === 0)
                 continue
-            const made = root.adapter.slides(root.sourceId, String(row.bookId), Number(row.chapter), numbers) || []
+            // EACH PARAGRAPH / VERSE THAT WAS READ IS ITS OWN SLIDE (or slides, when the tab's own max words splits a
+            // long one) — never several read pieces folded onto one slide ("Genesis 1:1-3"): the show represents
+            // what was read, piece by piece. The Shows tab's max words then divides any long one further.
+            const made = []
+            for (const n of numbers)
+                for (const s of (root.adapter.slides(root.sourceId, String(row.bookId), Number(row.chapter), [n]) || []))
+                    made.push(s)
             if (made.length === 0)
                 continue
             const key = tab + ":" + String(row.bookId) + ":" + String(row.chapter)
             const parts = HistoryWindow.partsLabel(numbers)
+            const label = String(row.citation ?? "")   // what the show's name calls this group
             groups.push({ key: key, parts: parts, slides: made.map((s) => {
                 const tagged = Object.assign({}, s)
-                tagged.fill = Object.assign({}, s.fill || {}, { historyKey: key, historyParts: parts })
+                // (historyForm "each": one slide per read piece — a group made before that is rebuilt once)
+                tagged.fill = Object.assign({}, s.fill || {}, { historyKey: key, historyParts: parts,
+                                                                historyLabel: label, historyForm: "each" })
                 return tagged
             }) })
         }
@@ -975,22 +1015,24 @@ Item {
         const category = "Converted history"
         if (ShowService.libraryCategories.indexOf(category) < 0)
             ShowService.createLibraryCategory(category)
-        const name = root.readsShowName()
-        const existing = ShowService.libraryShowsIn(category).find((s) => String(s.name) === name)
+        const day = root.readsShowDayLabel()
+        const existing = ShowService.libraryShowsIn(category).find((s) => root.isReadsShowOf(String(s.name), day))
         if (!existing) {
+            const slides = []
+            for (const g of groups)
+                for (const s of g.slides)
+                    slides.push(s)
+            const name = root.readsShowNameFor(day, slides)
             const path = ShowService.newLibraryShowPath(category, name)
             if (path === "") {
                 EventBus.notify(qsTr("The show could not be given a place in the library."), "warning", qsTr("History"))
                 return
             }
-            const slides = []
-            for (const g of groups)
-                for (const s of g.slides)
-                    slides.push(s)
             root.writeReadsShow({ name: name, slides: slides }, path, name,
                                 qsTr("made with %n sermon(s)", "", groups.length), false)
             return
         }
+        const name = String(existing.name)
         const path = String(existing.path)
         // The show is open on the Edit canvas with changes not on disk yet: those go to the file first,
         // and the update runs once they are there (it then reads the show WITH them).
@@ -1005,8 +1047,27 @@ Item {
         }
         root.upsertReadsShow(path, name, groups)
     }
+    // A show not read yet (peekShow answers "pending" until its file is read in the background) waits for the read,
+    // then the update runs — it used to stop at once with "could not be read".
+    property var pendingUpsert: null
+    Connections {
+        target: ShowService
+        enabled: root.pendingUpsert !== null
+        function onPeekRevisionChanged() {
+            const job = root.pendingUpsert
+            const peek = job ? ShowService.peekShow(job.path) : null
+            if (!job || (peek && peek.pending))
+                return
+            root.pendingUpsert = null
+            root.upsertReadsShow(job.path, job.name, job.groups)
+        }
+    }
     function upsertReadsShow(path, name, groups) {
         const peek = ShowService.peekShow(path)
+        if (peek && peek.pending) {
+            root.pendingUpsert = { path: path, name: name, groups: groups }
+            return
+        }
         if (!peek || !peek.ok || !peek.show) {
             EventBus.notify(qsTr("\u201c%1\u201d could not be read to update it.").arg(name), "warning", qsTr("History"))
             return
@@ -1042,7 +1103,8 @@ Item {
                 const g = wanted[key]
                 if (!g) {
                     ++removed                                   // switched off: its slides go, yours stay
-                } else if (g.parts === tagged[key].parts) {
+                } else if (g.parts === tagged[key].parts
+                           && tagged[key].slides.every((s) => String((s.fill || {}).historyForm ?? "") === "each")) {
                     for (const s of tagged[key].slides) out.push(s)   // unchanged: kept as edited
                 } else {
                     for (const s of g.slides) out.push(s)             // more / other paragraphs: fresh slides
@@ -1059,25 +1121,38 @@ Item {
             for (const s of g.slides) out.push(s)
             ++added
         }
+        // The name follows what the show holds now (both tabs' groups): an update renames it when that changed.
+        const newName = root.readsShowNameFor(root.readsShowDayLabel(), out)
         if (added + updated + removed === 0) {
-            root.notifyReadsShow(path, qsTr("\u201c%1\u201d is already up to date.").arg(name))
+            const finalPath = newName !== name ? root.renameReadsShow(path, newName) : path
+            root.notifyReadsShow(finalPath, qsTr("\u201c%1\u201d is already up to date.").arg(newName))
             return
         }
         const parts = []
         if (added > 0) parts.push(qsTr("%n added", "", added))
         if (updated > 0) parts.push(qsTr("%n updated", "", updated))
         if (removed > 0) parts.push(qsTr("%n removed", "", removed))
-        root.writeReadsShow(Object.assign({}, peek.show, { slides: out }), path, name, parts.join(", "),
-                            ShowService.showPath === path)
+        root.writeReadsShow(Object.assign({}, peek.show, { slides: out }), path, newName, parts.join(", "),
+                            ShowService.showPath === path, newName !== name)
     }
-    function writeReadsShow(show, path, name, summary, reopen) {
+    // Renames the converted show (its stored name and its file); answers its path afterwards.
+    function renameReadsShow(path, newName) {
+        const renamed = ShowService.renameShow(path, newName)
+        if (renamed === "")
+            return path   // (the toast says why; the show keeps its old name)
+        // The show open on the Edit canvas was the one renamed: it is opened again under its new file.
+        if (ShowService.showPath === path)
+            ShowService.openShowFile(renamed)
+        return renamed
+    }
+    function writeReadsShow(show, path, name, summary, reopen, rename) {
         const token = ShowService.writeShowFile(show, path)
         if (!(token > 0)) {
             EventBus.notify(qsTr("The show could not be built."), "warning", qsTr("History"))
             return
         }
         const jobs = Object.assign({}, root.showBuildJobs)
-        jobs[token] = { kind: "write", path: path, name: name, summary: summary, reopen: reopen }
+        jobs[token] = { kind: "write", path: path, name: name, summary: summary, reopen: reopen, rename: rename === true }
         root.showBuildJobs = jobs
     }
     // Says what happened, with "Open" to put the show on the Edit canvas (through the usual unsaved guard).
@@ -1110,7 +1185,9 @@ Item {
             // The show open on the Edit canvas was the one updated: it is read again from its file.
             if (job.reopen && ShowService.showPath === job.path)
                 ShowService.openShowFile(job.path)
-            root.notifyReadsShow(job.path, qsTr("\u201c%1\u201d in Converted history: %2.").arg(job.name).arg(job.summary))
+            // ...and named after what it holds now (renaming reopens it under its new file when it is open).
+            const finalPath = job.rename ? root.renameReadsShow(job.path, job.name) : job.path
+            root.notifyReadsShow(finalPath, qsTr("\u201c%1\u201d in Converted history: %2.").arg(job.name).arg(job.summary))
         }
     }
 

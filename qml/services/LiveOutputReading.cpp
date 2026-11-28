@@ -828,7 +828,16 @@ void LiveOutputService::activatePendingTextSource()
     for (int i = 0; i < readingPages.size(); ++i) {
         if (i == selectedPage)
             selectedChar = passage.size();
-        passage += readingTextOf(readingPages.at(i).toMap());
+        const QVariantMap pageMap = readingPages.at(i).toMap();
+        QString pageText = readingTextOf(pageMap);
+        // A SONG'S SLIDES ARE SEPARATE STANZAS: a page that is not Scripture or The Table text (whose pages carry
+        // their own spacing) and ends mid-line is closed with a line break, so the next page starts on its own
+        // line — back to back, a verse's last line and "CHORUS" ran together ("shine.CHORUS").
+        const QString pageType = pageMap.value(QStringLiteral("contentType")).toString();
+        if (i + 1 < readingPages.size() && !pageText.isEmpty() && !pageText.back().isSpace()
+                && pageType != QLatin1String("scripture") && pageType != QLatin1String("table"))
+            pageText += QLatin1Char('\n');
+        passage += pageText;
         readingTextSourcePageEnds_.append(passage.size());
     }
     readingTextSourceText_ = passage;
@@ -1366,63 +1375,22 @@ void LiveOutputService::LogReadingFitAccepted(const QString &styleId, const Read
 
 // THE WORDS SCROLL MODE FITS — the ONE answer every surface uses: this service's column size
 // (scrollColumnSize) and every DesignPreview's own probe (the `readingFitProbe` property). Two copies of this
-// rule used to exist (one here, one in DesignPreview), and a show's slide got the reading tabs' budget from
-// both. `budgetOut` / `pickOut` (optional) say how many words and from which character of the flow.
+// rule used to exist (one here, one in DesignPreview), free to drift apart. `budgetOut` / `pickOut` (optional)
+// say how many words and from which character of the flow.
 QString LiveOutputService::readingFitProbeText(int *budgetOut, int *pickOut) const
 {
     const QString flow = lineSourceTextOnly_ ? readingTextSourceText_ : readingFlowText_;
     if (flow.trimmed().isEmpty())
         return {};
-    int budget = qMax(3, readingWordBudget_);
+    const int budget = qMax(3, readingWordBudget_);
     // THE WORDS THAT ARE SERVED ARE THE WORDS THAT GET FITTED: the budget's worth of words from the PICK on
     // (the page the reader is about to see), not the first words of the whole passage. A pick at verse 3 was
     // fitted on the opening of the chapter, so its words (longer or shorter ones) did not fill the box the
     // size had been solved for. The pick is part of the answer's key: another pick, another fit.
-    int pickChar = (lineSourceTextOnly_ && readingTextSourceStartChar_ >= 0)
+    // ONE RULE FOR EVERY TAB: the tab's own MAX WORDS PER SLIDE (Scripture's, The Table's, the Shows tab's
+    // `shows.wordsPerSlide` — each tab sets readingWordBudget when it picks). No tab is an exception.
+    const int pickChar = (lineSourceTextOnly_ && readingTextSourceStartChar_ >= 0)
         ? qBound(0, readingTextSourceStartChar_, static_cast<int>(flow.size())) : 0;
-    // ONE RULE FOR SLIDE AND SCROLL. Scripture and The Table page their passage by MAX WORDS PER SLIDE, so that
-    // budget is what both modes fit. Any other slide (a show's song, a lyric) IS its own page — Slide mode fits
-    // the slide's whole text to the box — so Scroll mode's size is the fit of that same page's words, line breaks
-    // and all. (It used to borrow the last reading tab's budget: a chorus longer than that budget scrolled at a
-    // size bigger than its slide, cut at the top and the bottom of its box.)
-    {
-        // The page the pick is on, where it starts in `flow`, and where it ends — on both routes a pick takes:
-        // a passage (setReadingTextSource: pages + their ends) or a slide set (the run: each slide's start).
-        QVariantMap pageSlide;
-        int pageStart = pickChar;
-        int pageEnd = static_cast<int>(flow.size());
-        if (lineSourceTextOnly_ && !readingTextSourcePages_.isEmpty()) {
-            int page = 0;
-            while (page < readingTextSourcePageEnds_.size() - 1 && pickChar >= readingTextSourcePageEnds_.at(page))
-                ++page;
-            pageSlide = readingTextSourcePages_.value(page).toMap();
-            if (page < readingTextSourcePageEnds_.size())
-                pageEnd = qBound(pickChar, readingTextSourcePageEnds_.at(page), static_cast<int>(flow.size()));
-        } else if (!lineSourceTextOnly_ && !lineSetRaw_.isEmpty()) {
-            const int page = qBound(0, readingPickBase_, static_cast<int>(lineSetRaw_.size()) - 1);
-            pageSlide = lineSetRaw_.value(page).toMap();
-            pageStart = qBound(0, readingRunPageStart_.value(page, 0), static_cast<int>(flow.size()));
-            // (the next slide's start ends this one: the smallest start of any later slide)
-            for (auto it = readingRunPageStart_.cbegin(); it != readingRunPageStart_.cend(); ++it)
-                if (it.key() > page && it.value() > pageStart && it.value() < pageEnd)
-                    pageEnd = it.value();
-        }
-        const QString type = pageSlide.value(QStringLiteral("contentType")).toString();
-        if (!pageSlide.isEmpty() && type != QLatin1String("scripture") && type != QLatin1String("table")) {
-            int words = 0;
-            bool inWord = false;
-            for (int i = pageStart; i < pageEnd; ++i) {
-                const bool space = flow.at(i).isSpace();
-                if (!space && !inWord)
-                    ++words;
-                inWord = !space;
-            }
-            if (words > 0) {
-                budget = words;
-                pickChar = pageStart;   // the fitted words are this page's, from its first one
-            }
-        }
-    }
 
     // The budget's worth of words from the pick (each with the break that FOLLOWS it, so the probe takes the
     // lines the real page takes), repeated when the passage is shorter than the budget.

@@ -1,6 +1,7 @@
 import QtQuick
 import VGRPresenterUI
 import "../shortcuts"
+import "SlideSplit.js" as SlideSplit
 
 Item {
     id: root
@@ -32,6 +33,21 @@ Item {
     }
     readonly property var show: loaded && loaded.ok ? loaded.show : null
     readonly property var slides: show ? show.slides : []
+    // THE SLIDES AS THIS PAGE PRESENTS AND PLAYS THEM. With Shows · Slide options "Split long verses" on, a slide
+    // over "Max words per slide" is split between its lines into numbered parts ("Chorus 1/2") — the max-words rule
+    // the Bible and The Table page by (SlideSplit.js). The show file is not changed. The grid, a take, the ‹ ›
+    // steps and the wall's stepper work on these; the list view (which edits text) works on the stored `slides`.
+    // A dynamic show is never split: it goes on air exactly as drawn.
+    readonly property bool splitLongSlides: SettingsService.values["shows.splitLongVerses"] === true && !root.isDynamic
+    readonly property int splitMaxWords: Number(SettingsService.values["shows.wordsPerSlide"] ?? 40)
+    readonly property var playSlides: SlideSplit.split(root.slides, root.splitMaxWords, root.splitLongSlides)
+    // (the presented slide the selection is on, as a stored slide index — what the list view highlights)
+    readonly property int selectedSourceSlide: root.selectedSlide >= 0 && root.selectedSlide < root.playSlides.length
+        ? Number(root.playSlides[root.selectedSlide]._sourceIndex) : -1
+    function firstPartOf(sourceIndex) { return SlideSplit.firstPartOf(root.playSlides, sourceIndex) }
+    // A new split (the limit or the switch changed): the old part numbers no longer point at the same words.
+    onSplitLongSlidesChanged: root.selectedSlide = -1
+    onSplitMaxWordsChanged: if (root.splitLongSlides) root.selectedSlide = -1
     property int styleRevision: 0
     property int templateCatalogRevision: 0
     Connections {
@@ -220,8 +236,14 @@ Item {
                 && root.sourceHasContent(block)).length
         }
     }
+    // A slide made by a reading tab (Scripture / The Table): laid out by its tab's template, not the Shows one.
+    function carriesTabTemplate(slide) {
+        const type = String(slide?.contentType ?? "")
+        return type === "scripture" || type === "table"
+    }
     function unmatchedItemCount(slide) {
-        if (!slide) return 0
+        // (a reading tab's slide is not laid out by the show's template: nothing of it can be "left out" of it)
+        if (!slide || root.carriesTabTemplate(slide)) return 0
         const resolved = ShowService.resolveSlide(root.renderShow, String(slide.id ?? ""), "")
         if (!resolved || resolved.visible === false) return 0
         return root.templateComposition(slide, resolved).omitted
@@ -329,13 +351,22 @@ Item {
         if (root.isDynamic)
             return Object.assign({}, slide, { showCategory: String(root.item?.category ?? ""),
                                               templateOverride: true })
+        // A SLIDE A READING TAB MADE CARRIES ITS TAB'S TEMPLATE. History's Make show fills a show with The Table's
+        // and Scripture's own slides (contentType "table" / "scripture"); each is laid out by the output style's
+        // template for THAT tab — exactly as the tab puts it on air — never by the Shows template. The slide goes
+        // as it is, so this page, the monitor tiles and the outputs all compose it the same way (by its type).
+        if (root.carriesTabTemplate(slide))
+            return Object.assign({}, slide, { showCategory: String(root.item?.category ?? "") })
         if (forStage)
             return Object.assign({}, slide, { showCategory: String(root.item?.category ?? "") })
         const designId = root.showTemplateId
         const design = designId === "" ? null : TemplateLibraryService.design(designId)
         if (!design || !design.id)
             return Object.assign({}, slide, { showCategory: String(root.item?.category ?? "") })
-        const cacheKey = String(slide.id ?? "") + "|" + designId + "|" + String(root.item?.ref ?? "")
+        // (a split slide's parts share its id: the part and its words are part of the key)
+        const cacheKey = String(slide.id ?? "") + "#" + String(slide._part ?? 0) + "/" + String(slide._parts ?? 1)
+                       + ":" + String(slide.blocks?.[SlideSplit.contentBlockIndex(slide)]?.text ?? "").length
+                       + "|" + designId + "|" + String(root.item?.ref ?? "")
                        + "|" + root.styleRevision + "|" + root.templateCatalogRevision
         if (root.renderSlideCache[cacheKey] !== undefined)
             return root.renderSlideCache[cacheKey]
@@ -368,13 +399,13 @@ Item {
     Shortcut {
         action: "previousSlide"
         enabled: root.visible && root.slideHotkeysEnabled && root.type === "show"
-                 && root.slides.length > 1 && !root.typingInField
+                 && root.playSlides.length > 1 && !root.typingInField
         onActivated: root.stepSlide(-1)
     }
     Shortcut {
         action: "nextSlide"
         enabled: root.visible && root.slideHotkeysEnabled && root.type === "show"
-                 && root.slides.length > 1 && !root.typingInField
+                 && root.playSlides.length > 1 && !root.typingInField
         onActivated: root.stepSlide(1)
     }
 
@@ -404,7 +435,9 @@ Item {
     // the colour of a slide's group (verse, chorus...): the bar under its picture
     function groupColor(slide) {
         const map = { break: "#f5255e", bridge: "#f52598", chorus: "#f525d2", intro: "#d525f5", outro: "#a525f5", pre_chorus: "#8825f5", tag: "#7525f5", verse: "#5825f5" }
-        const norm = (t) => String(t ?? "").toLowerCase().replace(/[\s-]+/g, "_").replace(/_?\d+$/, "")
+        // (a split slide's part number — "Chorus 1/2" — is not part of its group)
+        const norm = (t) => String(t ?? "").replace(/\s+\d+\/\d+$/, "").toLowerCase()
+                                .replace(/[\s-]+/g, "_").replace(/_?\d+$/, "")
         return map[norm(slide.tag)] ?? map[norm(slide.title)] ?? ""
     }
     property bool barOpen: false      // the floating bar's chevron: shows the zoom
@@ -516,7 +549,12 @@ Item {
         LiveOutputService.readingWordBudget = wordsPerScreen > 0 ? wordsPerScreen : 40
         const name = root.item ? root.item.name : ""
         const picked = slide ? root.renderSlide(slide, true)
-                             : ((index >= 0 && index < root.slides.length) ? root.slides[index] : null)
+                             : ((index >= 0 && index < root.playSlides.length) ? root.playSlides[index] : null)
+        // SHOWS ARE SLIDE-ONLY: a song's slides are stanzas laid out as written, never a scrolling passage. A show
+        // slide taken while another tab left Scroll on switches the outputs to Slide (MonitorWall keeps that tab's
+        // own saved choice — only the operator's press is saved).
+        if (LiveOutputService.scrollMode)
+            LiveOutputService.scrollMode = false
         if (picked)
             LiveOutputService.stageSlideSet(name, [picked], 0)
         showSetFill.restart()
@@ -525,6 +563,7 @@ Item {
             console.log("[PICKCOST] show slide " + index + " staged in " + pickMs + " ms"
                         + (LiveOutputService.scrollMode ? " (scroll)" : " (slide)"))
     }
+    // (Only ever ran in Scroll mode, which shows no longer use — kept as a guard against a set staged mid-switch.)
     function fillShowSet() {
         if (!root.item || !LiveOutputService.scrollMode)
             return
@@ -538,8 +577,8 @@ Item {
             root.stageFirstPending = true
             return
         }
-        if (root.slides.length > 0)
-            root.takeSlideLive(0, root.slides[0], null)
+        if (root.playSlides.length > 0)
+            root.takeSlideLive(0, root.playSlides[0], null)
     }
     Timer {
         id: showSetFill
@@ -550,7 +589,7 @@ Item {
 
     // ---- The wall's ‹ › while a SHOW slide is on the tile -------------------
     function stepSlide(direction) {
-        const slides = root.slides
+        const slides = root.playSlides   // (a split slide's parts are steps of their own)
         if (!root.item || slides.length === 0)
             return false
         const at = (root.selectedSlide >= 0 && root.selectedSlide < slides.length)
@@ -573,9 +612,9 @@ Item {
     }
 
     function refreshWallStepper() {
-        LiveOutputService.setWallStepper("show", root.ownsWallTile() && root.slides.length > 1)
+        LiveOutputService.setWallStepper("show", root.ownsWallTile() && root.playSlides.length > 1)
     }
-    onSlidesChanged: {
+    onPlaySlidesChanged: {
         root.refreshWallStepper()
     }
     onSelectedSlideChanged: root.refreshWallStepper()
@@ -729,7 +768,7 @@ Item {
             x: 5; y: 5
             width: parent.width - 10
             Repeater {
-                model: root.viewMode === "grid" ? root.slides : []
+                model: root.viewMode === "grid" ? root.playSlides : []
                 delegate: Item {
                     id: cell
                     required property var modelData
@@ -821,7 +860,8 @@ Item {
                     id: listRow
                     required property var modelData
                     required property int index
-                    readonly property bool selected: root.selectedSlide === index
+                    // (the list shows the STORED slides: lit when the selected part came from this one)
+                    readonly property bool selected: root.selectedSourceSlide === index
                     // Same active-style-template composition as the grid
                     // cell's own `styled` — see its comment.
                     readonly property var styled: {
@@ -914,8 +954,17 @@ Item {
                     HoverHandler { id: listHover; cursorShape: Qt.PointingHandCursor }
                     TapHandler {
                         acceptedButtons: Qt.LeftButton
-                        onTapped: root.slideTapped(listRow.index, listRow.modelData, listRow.styled)
-                        onDoubleTapped: root.takeSlideLive(listRow.index, listRow.modelData, listRow.styled)
+                        // (a stored slide: it plays from its first part)
+                        onTapped: {
+                            const at = root.firstPartOf(listRow.index)
+                            if (at >= 0)
+                                root.slideTapped(at, root.playSlides[at], null)
+                        }
+                        onDoubleTapped: {
+                            const at = root.firstPartOf(listRow.index)
+                            if (at >= 0)
+                                root.takeSlideLive(at, root.playSlides[at], null)
+                        }
                     }
                     TapHandler {
                         acceptedButtons: Qt.RightButton
@@ -1033,14 +1082,14 @@ Item {
                 objectName: "selfTestShowNextSlide"
                 visible: root.type === "show"
                 width: visible ? 34 : 0; height: parent.height
-                opacity: root.selectedSlide >= 0 && root.selectedSlide < root.slides.length - 1 ? 1 : 0.38
+                opacity: root.selectedSlide >= 0 && root.selectedSlide < root.playSlides.length - 1 ? 1 : 0.38
                 Rectangle {
                     anchors.centerIn: parent; width: 30; height: 30; radius: 15; color: "transparent"
                     HoverGlow { anchors.fill: parent; radius: parent.radius; hovered: nextSlideHover.hovered; glowColor: Theme.hoverBg }
                 }
                 IconGlyph { anchors.centerIn: parent; name: "next"; color: Theme.controlInk; width: 14; height: 14; fit: true }
-                HoverHandler { id: nextSlideHover; cursorShape: root.selectedSlide >= 0 && root.selectedSlide < root.slides.length - 1 ? Qt.PointingHandCursor : Qt.ArrowCursor }
-                TapHandler { enabled: root.selectedSlide >= 0 && root.selectedSlide < root.slides.length - 1; onTapped: root.stepSlide(1) }
+                HoverHandler { id: nextSlideHover; cursorShape: root.selectedSlide >= 0 && root.selectedSlide < root.playSlides.length - 1 ? Qt.PointingHandCursor : Qt.ArrowCursor }
+                TapHandler { enabled: root.selectedSlide >= 0 && root.selectedSlide < root.playSlides.length - 1; onTapped: root.stepSlide(1) }
             }
 
             // chevron: opens the bar (the zoom hides behind it, like FreeShow's)

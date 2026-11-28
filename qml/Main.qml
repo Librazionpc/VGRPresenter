@@ -7237,11 +7237,52 @@ ApplicationWindow {
         }
         return found
     }
+    // ---- MAKE SHOW PROBE (VGR_SELFTEST=1 VGR_MAKESHOW_TEST=scripture|table) --------------------------------
+    // Opens that tab's History and presses Make show (on the reader's own History, as the button does), then logs
+    // the Converted history shows — their names and their slides' titles.
+    property int msPhase: 0
+    Timer {
+        id: selfTestMakeShow
+        running: typeof SelfTestMakeShow !== "undefined" && SelfTestMakeShow !== ""
+        interval: 1500
+        repeat: true
+        property int tries: 0
+        onTriggered: {
+            const pane = SelfTest.findItem(SelfTestMakeShow === "table" ? "selfTestTablePane" : "selfTestScripturePane")
+            if (window.msPhase === 0) {
+                if ((!pane || !pane.canPush) && ++selfTestMakeShow.tries < 30)
+                    return
+                pane.section = "history"
+                window.msPhase = 1
+                return
+            }
+            if (window.msPhase === 1) {
+                console.log("[SELFTEST-MAKESHOW] canBuildShow=" + pane.canBuildShow + " day=" + pane.readsShowDayLabel())
+                pane.buildShowFromReads()
+                window.msPhase = 2
+                return
+            }
+            if (window.msPhase < 4) {   // (the write and the rename are document jobs: two beats)
+                ++window.msPhase
+                return
+            }
+            for (const s of ShowService.libraryShowsIn("Converted history")) {
+                const peek = ShowService.peekShow(String(s.path))
+                const slides = peek && peek.ok && peek.show ? (peek.show.slides ?? []) : []
+                console.log("[SELFTEST-MAKESHOW] show \"" + s.name + "\" slides=" + slides.length + " — "
+                            + slides.map((x) => String(x.ref ?? x.title ?? "")).join(" | "))
+            }
+            selfTestMakeShow.stop()
+            SelfTest.quit()
+        }
+    }
+
     // ---- SHOW TEXT FIT PROBE (VGR_SELFTEST=1 VGR_SHOWFIT_TEST=1 [VGR_SHOWFIT_NAME="3 THEY COME"]) ---------
     // Opens the show on the Show page as a click in the Shows list does, logs each slide's composed text boxes
     // (box size, font size, auto-size, the words) and photographs the page (build/showfit.png).
     property int sfPhase: 0
     property real sfHoldUntil: 0
+    property var sfSplitWas: []
     Timer {
         id: selfTestShowFit
         running: typeof SelfTestShowFit !== "undefined" && SelfTestShowFit !== ""
@@ -7341,19 +7382,43 @@ ApplicationWindow {
                 if (Date.now() < window.sfHoldUntil)
                     return
                 if (window.sfPhase === 41) {
+                    // SCROLL THE WAY THE SHOW PAGE DOES IT: a click on the slide (takeSlideLive stages the whole show
+                    // as one passage with the Shows tab's max-words budget), then GO LIVE.
                     LiveOutputService.scrollMode = true
-                    LiveOutputService.goLiveWithSlides(String(center.item.name), [center.renderSlide((center.slides ?? [])[1], true)])
-                    window.sfPhase = 5
+                    center.takeSlideLive(1, (center.slides ?? [])[1], null)
+                    window.sfPhase = 51
                     return
                 }
                 window.sfPhase = 7
+            }
+            if (window.sfPhase === 51) {
+                LiveOutputService.goLive()
+                window.sfPhase = 5
+                return
             }
             if (window.sfPhase === 5) {
                 window.sfPhase = 6   // (one beat for Scroll mode's column to settle)
                 return
             }
-            LiveOutputService.scrollMode = false   // (the Shows tab's saved choice goes back to Slide)
-            LiveOutputService.stop()
+            if (window.sfPhase === 7) {
+                // SPLIT LONG VERSES at 20 words: the Show page presents the long slides in numbered parts.
+                LiveOutputService.scrollMode = false
+                LiveOutputService.stop()
+                window.sfSplitWas = [SettingsService.value("shows.splitLongVerses"), SettingsService.value("shows.wordsPerSlide")]
+                SettingsService.setValue("shows.splitLongVerses", true)
+                SettingsService.setValue("shows.wordsPerSlide", 20)
+                window.sfPhase = 8
+                return
+            }
+            if (window.sfPhase === 8) {
+                console.log("[SELFTEST-SHOWFIT] split at 20 words: " + center.playSlides.length + " slides from "
+                            + center.slides.length + " — " + center.playSlides.map((s) => s.title).join(" | "))
+                SelfTest.grab("selfTestShowCenter", "showfit_split.png")
+                window.sfPhase = 9
+                return
+            }
+            SettingsService.setValue("shows.splitLongVerses", window.sfSplitWas[0] === true)
+            SettingsService.setValue("shows.wordsPerSlide", Number(window.sfSplitWas[1]) > 0 ? Number(window.sfSplitWas[1]) : 40)
             selfTestShowFit.stop()
             SelfTest.quit()
         }

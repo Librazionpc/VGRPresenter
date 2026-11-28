@@ -595,6 +595,8 @@ file(GLOB_RECURSE APP_QML_FILES
     CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/qml/*.qml")
 # History's time-window arithmetic (imported by ReferencePane; tested by tools/tests/history_window_test.mjs).
 list(APPEND APP_QML_FILES qml/components/HistoryWindow.js)
+# Splitting a show's long slides by max words (imported by ShowCenter; tested by tools/tests/slide_split_test.mjs).
+list(APPEND APP_QML_FILES qml/components/SlideSplit.js)
 
 file(GLOB_RECURSE APP_ASSET_FILES
     RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -1129,6 +1131,11 @@ if(BPS_ENABLE_SETTINGS_KEYS_CHECK)
         COMMAND "${BPS_NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/history_window_test.mjs"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     set_tests_properties(history_window PROPERTIES LABELS "history" TIMEOUT 60)
+    # A show's long slides split by max words (qml/components/SlideSplit.js) — `ctest -R slide_split`.
+    add_test(NAME slide_split
+        COMMAND "${BPS_NODE_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/slide_split_test.mjs"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_tests_properties(slide_split PROPERTIES LABELS "shows" TIMEOUT 60)
     # A binding's dependency read dropped by qmlcachegen (or a signal read as one) — `ctest -R aot_bare_reads`.
     # Reads the compiler's own .aotstats, so it runs after a build (see qml/settings/Deps.qml).
     add_test(NAME aot_bare_reads

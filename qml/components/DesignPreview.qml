@@ -481,9 +481,8 @@ Item {
                 readonly property int scrollBudget: (el.readingBlock && root.animateLineSteps)
                                                     ? Math.max(3, Number(LiveOutputService.readingWordBudget ?? 40)) : 0
                 // THE WORDS A SCROLL COLUMN IS SIZED ON — the SERVICE's one answer (LiveOutputService.readingFitProbe),
-                // the same words its own column size is solved for. This used to be a second copy of the rule built
-                // here from the reading tabs' max-words budget, and a show's slide (whose page IS the slide) was
-                // sized on that budget instead of its own words: bigger in Scroll than in Slide, cut top and bottom.
+                // the same words its own column size is solved for (and the outputs' engine draws at). This used to
+                // be a second copy of the rule, built here, free to drift from the service's.
                 readonly property string scrollProbe: {
                     if (el.scrollBudget <= 0)
                         return ""

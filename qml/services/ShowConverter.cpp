@@ -219,7 +219,7 @@ QVariantMap ShowConverter::fillFromMeta(const QVariantMap &meta)
         "book", "bookAbbr", "bible", "chapter", "copyright",
         // History's "Make show": which sermon / chapter a slide was made from, and from which of its
         // paragraphs — what lets a second Make show update the show in place (ReferencePane).
-        "historyKey", "historyParts",
+        "historyKey", "historyParts", "historyLabel", "historyForm",
     };
     QVariantMap out;
     for (const char *k : kKeys) {
@@ -424,6 +424,11 @@ QVariantMap ShowConverter::toVariant(const bp::Presentation &p)
             { QStringLiteral("ref"), meta.value(QStringLiteral("ref")).toString() },
             { QStringLiteral("showCategory"), meta.value(QStringLiteral("showCategory")).toString() },
             { QStringLiteral("templateOverride"), meta.value(QStringLiteral("templateOverride")).toBool() },
+            // WHAT THE SLIDE IS — "scripture" / "table" for a slide a reading tab made (History's Make show),
+            // empty for a show's own. It picks the output style's template (SlideComposer: a reading slide is laid
+            // out by its tab's template, a show slide by the Shows one). It was written to the file and dropped on
+            // the way back, so a converted History show was laid out as a song everywhere.
+            { QStringLiteral("contentType"), meta.value(QStringLiteral("contentType")).toString() },
             { QStringLiteral("background"), qstr(s.background) },
             { QStringLiteral("filters"), QVariantMap{
                 { QStringLiteral("hueRotate"), s.filters.hueRotateDeg },

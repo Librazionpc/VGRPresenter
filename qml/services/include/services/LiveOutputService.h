@@ -317,9 +317,9 @@ public:
     Q_INVOKABLE bool lineStep(int direction);
     // ---- WHAT THE FLOW IS (the surfaces that DRAW it read these) -----------
     Q_PROPERTY(QString readingFlowText READ readingFlowText NOTIFY readingScrollChanged)
-    // THE WORDS SCROLL MODE FITS (readingFitProbeText): the one rule for every surface — Scripture and The Table
-    // fit their MAX WORDS PER SLIDE from the pick; any other slide (a show's) fits its own page's words, as
-    // Slide mode does. (Re-read with readingWordBudget and readingStageSerial too: a binding depends on all three.)
+    // THE WORDS SCROLL MODE FITS (readingFitProbeText): the one rule for every surface — the picking tab's MAX
+    // WORDS PER SLIDE from the pick. (Re-read with readingWordBudget and readingStageSerial too: a binding
+    // depends on all three.)
     Q_PROPERTY(QString readingFitProbe READ readingFitProbe NOTIFY readingScrollChanged)
     Q_PROPERTY(int readingStageSerial READ readingStageSerial NOTIFY readingStageChanged)
     Q_PROPERTY(int readingWordBudget READ readingWordBudget WRITE setReadingWordBudget

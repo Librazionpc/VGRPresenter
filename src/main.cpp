@@ -1166,6 +1166,12 @@ int main(int argc, char *argv[])
         QStringLiteral("SelfTestThumbs"),
         QVariant(qEnvironmentVariableIsSet("VGR_THUMB_TEST")
                  && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // The Make show probe: presses Make show in that tab's History (VGR_MAKESHOW_TEST=scripture|table) and logs
+    // the Converted history shows.
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestMakeShow"),
+        qEnvironmentVariableIsSet("VGR_MAKESHOW_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")
+            ? qEnvironmentVariable("VGR_MAKESHOW_TEST") : QString());
     // The show text-fit probe: opens a show on the Show page (VGR_SHOWFIT_NAME, default "3 THEY COME"), logs
     // its slides' composed text boxes and photographs the page.
     engine.rootContext()->setContextProperty(

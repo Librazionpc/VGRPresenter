@@ -60,7 +60,15 @@ Item {
     // choice was written to, the live mode is already that answer; adopting is skipped (and logged, so a real
     // tab change and a stray one are told apart in engine.log).
     property string modeChosenKey: ""
+    // SHOWS ARE SLIDE-ONLY. A song's slides are its stanzas, laid out as written — they are never read as a
+    // scrolling passage. On the Shows tab the wall is always in Slide mode and its Scroll button is off.
+    readonly property bool scrollAllowed: root.modeTab !== "shows"
     function adoptMode() {
+        if (!root.scrollAllowed) {
+            if (LiveOutputService.scrollMode)
+                LiveOutputService.scrollMode = false
+            return
+        }
         const stored = String(SettingsService.values[root.modeKey] ?? "")
         const live = LiveOutputService.scrollMode ? "scroll" : "slide"
         if (root.modeChosenKey === root.modeKey && (stored === "scroll" || stored === "slide")) {
@@ -83,9 +91,15 @@ Item {
     }
     onModeKeyChanged: root.adoptMode()
     Component.onCompleted: root.adoptMode()
+    // ONLY THE OPERATOR'S OWN PRESS IS SAVED as the tab's choice. The mode also changes for other reasons — a tab
+    // adopting its stored choice, a show slide taken while another tab had Scroll on (shows are Slide-only) —
+    // and saving those wrote them over the tab's own choice (a show slide switched The Table to Slide for good).
+    property bool operatorToggling: false
     Connections {
         target: LiveOutputService
         function onScrollModeChanged() {
+            if (!root.operatorToggling)
+                return
             // (this key is the tab the choice was made in: a later adoption of the same tab answers it back)
             root.modeChosenKey = root.modeKey
             SettingsService.setValue(root.modeKey, LiveOutputService.scrollMode ? "scroll" : "slide")
@@ -723,19 +737,25 @@ Item {
                 ToolButton {
                     width: parent.btnW; height: root.actionButtonHeight
                     icon: "textLines"
-                    enabled2: toolbar.canStep
+                    enabled2: toolbar.canStep && root.scrollAllowed
                     lit: root.scrollMode
                     objectName: "selfTestWallScrollMode"
                     onPicked: {
+                        if (!root.scrollAllowed)
+                            return
                         const enabled = !root.scrollMode
+                        root.operatorToggling = true
                         LiveOutputService.scrollMode = enabled
+                        root.operatorToggling = false
                         EventBus.notify(enabled
                             ? qsTr("Scroll mode on — the arrows move through the reading text.")
                             : qsTr("Slide mode on — the arrows change slides."),
                             "info", qsTr("Monitor"), "ui.monitor.mode")
                     }
                     tipTitle: root.scrollMode ? qsTr("Scroll mode") : qsTr("Slide mode")
-                    tipDetail: root.scrollMode
+                    tipDetail: !root.scrollAllowed
+                               ? qsTr("Shows always play as slides — Scroll is for Scripture and The Table.")
+                               : root.scrollMode
                                ? qsTr("The arrows scroll the passage. Click to switch to slides.")
                                : qsTr("The arrows change slides. Click to switch to scrolling.")
                 }
