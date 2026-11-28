@@ -476,6 +476,94 @@ void TestBiblePersistence() {
 }
 
 // ---------------------------------------------------------------------------
+// The disposable CBOR cache beside the store: adopted when it matches the JSON,
+// never trusted when it does not, and never able to make the library unavailable.
+// ---------------------------------------------------------------------------
+void TestBibleStoreCache() {
+    auto& fs = bps::platform::PlatformAccessor::Get().Filesystem();
+    const std::string root = "/tmp/bps_bible_cache";
+    const std::string store = root + "/bibles.json";
+    const std::string cache = store + ".cbor";
+    const std::string manifest = store + ".cbor.manifest";
+    (void)fs.RemoveAll(root);
+
+    auto& eng = bb::BibleEngine::Instance();
+    const char* xml =
+        "<bible abbrev=\"PRZ\" name=\"Cached Bible\">"
+        "<book bnum=\"1\" bsname=\"GEN\" bname=\"Genesis\">"
+        "<chapter number=\"1\">"
+        "<verse number=\"1\">In the beginning God created the heaven and the earth.</verse>"
+        "<verse number=\"2\">And the earth was without form and void.</verse>"
+        "</chapter></book></bible>";
+    // A restart with the bible still installed, returning whether it came from the cache.
+    const auto restart = [&eng]() {
+        CHECK(eng.Stop().ok());
+        CHECK(eng.Shutdown().ok());
+        CHECK(eng.Initialize().ok());
+        CHECK(eng.Start().ok());
+        return eng.StoreLoadedFromCache();
+    };
+
+    // ---- install: the store is written, but it still CARRIES the (empty) user
+    // data — that layout has no cache, because the cache never holds user data ----
+    eng.SetStorePath(store);
+    CHECK(eng.Initialize().ok());
+    CHECK(eng.Start().ok());
+    CHECK(eng.Import(xml, "xml", bb::ImportOptions{std::string("PRZ"), std::string(), false, false}).ok());
+    CHECK(fs.Exists(store));
+    CHECK(!fs.Exists(cache));
+
+    // ---- second boot: parsed from JSON, the user data moves to its sidecar, and a
+    // cache is built in the background (joined by Shutdown) for the next boot ----
+    CHECK(!restart());
+    CHECK(fs.Exists(root + "/bibles.userdata.json"));   // the sidecar's name: <store without .json>.userdata.json
+    CHECK(restart());   // ---- third boot: adopted, no JSON parse ----
+    auto chapter = eng.GetChapter("PRZ", "GEN", 1);
+    CHECK(chapter.ok() && chapter.value().verses.size() == 2);
+    CHECK(chapter.ok() && chapter.value().verses[0].text == "In the beginning God created the heaven and the earth.");
+    CHECK(eng.StoreLoadedFromCache());
+
+    // ---- a damaged cache is discarded, the JSON read, and a good one rebuilt ----
+    CHECK(fs.Exists(cache) && fs.Exists(manifest));
+    {
+        auto bytes = fs.ReadBinary(cache);
+        CHECK(bytes.ok() && !bytes.value().empty());
+        auto damaged = bytes.value();
+        damaged[damaged.size() / 2] ^= 0x40;   // one flipped bit inside the payload
+        CHECK(fs.WriteBinaryAtomic(cache, damaged).ok());
+    }
+    CHECK(!restart());
+    CHECK(eng.BibleCount() == 1);
+    auto stillThere = eng.GetPassage("PRZ", bb::PassageRef{"GEN", std::string(), 1, 1, 2});
+    CHECK(stillThere.ok() && stillThere.value().size() == 2);
+    CHECK(restart());   // rebuilt from the JSON it was damaged against
+
+    // ---- a changed JSON (same store, one byte added) is never served by the old
+    // cache: the manifest names the document by size and modification time ----
+    {
+        auto text = fs.ReadText(store);
+        CHECK(text.ok());
+        CHECK(fs.WriteAtomic(store, text.value() + " ").ok());
+    }
+    CHECK(!restart());
+    CHECK(eng.BibleCount() == 1);
+    CHECK(restart());   // and the cache follows the new document
+
+    // ---- the JSON stays authoritative: deleting the cache costs nothing ----
+    (void)fs.Remove(cache);
+    (void)fs.Remove(manifest);
+    CHECK(!restart());
+    CHECK(eng.BibleCount() == 1);
+    auto afterAll = eng.Metadata("PRZ");
+    CHECK(afterAll.ok() && afterAll.value().name == "Cached Bible");
+
+    CHECK(eng.Stop().ok());
+    CHECK(eng.Shutdown().ok());
+    eng.SetStorePath("");
+    (void)fs.RemoveAll(root);
+}
+
+// ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 void TestBibleUserDataPersist() {
     auto& fs = bps::platform::PlatformAccessor::Get().Filesystem();

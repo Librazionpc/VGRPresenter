@@ -82,6 +82,18 @@ public:
     std::string Snapshot() const;
     Result<size_t> Restore(std::string_view json);
 
+    // ---- A SAVED COPY OF ONE DOCUMENT TYPE'S PART OF THE INDEX (see SearchEngine::ExportDocuments) ----------------
+    // Restore() above re-tokenizes every document; these do not. ExportType writes the documents of `type` together
+    // with everything the index derived from them (their token counts and their postings, per term); ImportType puts
+    // them back with no tokenizing at all — the whole cost of indexing a Bible at every launch was tokenizing it.
+    // The bytes name the build of THIS file's tokenizer (BuildId): bytes from another build are refused, so a change to
+    // how text is tokenized can never leave a saved index that disagrees with a freshly made one.
+    std::vector<uint8_t> ExportType(std::string_view type) const;
+    // Adds the saved documents. Refused (and nothing changed) when the bytes are damaged, from another tokenizer build,
+    // or name a document that is already indexed: the caller then indexes the documents the normal way.
+    Result<size_t> ImportType(std::string_view bytes);
+    static std::string_view BuildId();
+
     // Stats.
     size_t TotalPostings() const;
 

@@ -1434,7 +1434,7 @@ Result<void> TheTableLibrary::AddNote(std::string_view bookId, int chapter, int 
         lastNoteMs_ = note.modifiedMs;
         notes_[NoteKey(bookId, chapter, verse)] = std::move(note);
     }
-    return Save();
+    return SaveUserData();   // the small user-data file only: the library file and its cache are untouched
 }
 
 Result<void> TheTableLibrary::RemoveNote(std::string_view bookId, int chapter, int verse) {
@@ -1443,7 +1443,7 @@ Result<void> TheTableLibrary::RemoveNote(std::string_view bookId, int chapter, i
         if (notes_.erase(NoteKey(bookId, chapter, verse)) == 0)
             return Ok();   // nothing stored: already gone, nothing to write
     }
-    return Save();
+    return SaveUserData();
 }
 
 Result<std::vector<TableNote>> TheTableLibrary::Notes(std::string_view bookId, int chapter,
@@ -1478,7 +1478,7 @@ Result<void> TheTableLibrary::SetHighlight(std::string_view bookId, int chapter,
         std::unique_lock<std::shared_mutex> lock(mutex_);
         highlights_.erase(NoteKey(bookId, chapter, verse));
     }
-    return Save();
+    return SaveUserData();
 }
 
 Result<std::vector<std::string>> TheTableLibrary::Highlights() const {
@@ -1507,6 +1507,12 @@ std::shared_ptr<TheTableLibrary> TheTableLibrary::Open(const std::string& filePa
     auto lib = std::shared_ptr<TheTableLibrary>(new TheTableLibrary(filePath));
     (void)lib->Load();   // a missing file is an empty library, not an error
     lib->StoreCacheAfterLoad();   // (after Load's locks are gone: writing the cache is a file write)
+    // A library from before notes and highlights had their own file: write it now, once (outside every lock). From the
+    // next launch on, a cached open never reads the library file at all.
+    if (lib->userDataNeedsFile_.exchange(false)) {
+        if (auto written = lib->SaveUserData(); !written.ok())
+            Logger::Instance().Warning("The Table notes file was not written: " + written.error().message, kModule);
+    }
     return lib;
 }
 
@@ -1520,6 +1526,7 @@ Result<void> TheTableLibrary::Save() const {
     const auto saved = Persist(snapshot);
     if (!saved.ok())
         return saved;
+    (void)SaveUserData();   // the notes and highlights are not in the library file: keep their own file current
     // The cache is keyed on this file's size and modification time, and this write just moved both. A save that carried
     // only a note or a highlight left the paragraph text alone, so the cache is RE-KEYED to the new file and the next
     // launch still maps instead of parsing 110 MB again; an import changed the text itself, and then the cache is
@@ -1563,30 +1570,7 @@ Result<void> TheTableLibrary::Persist(const std::vector<TheTableBook>& books) co
         booksArr.push_back(J(std::move(b)));
     }
     root["books"] = J(std::move(booksArr));
-
-    // User notes and highlights ride the same document: a note survives an
-    // import, a re-save, everything short of deleting the file.
-    J::Array notesArr;
-    for (const auto& [key, note] : notes_) {
-        (void)key;
-        J::Object n;
-        n["id"] = J::String(note.id);
-        n["ref"] = J::String(note.ref);
-        n["bookId"] = J::String(note.bookId);
-        n["chapter"] = J::Number(note.chapter);
-        n["verse"] = J::Number(note.verse);
-        n["text"] = J::String(note.text);
-        n["createdMs"] = J::Number(static_cast<double>(note.createdMs));
-        n["modifiedMs"] = J::Number(static_cast<double>(note.modifiedMs));
-        notesArr.push_back(J(std::move(n)));
-    }
-    root["notes"] = J(std::move(notesArr));
-    J::Array hlArr;
-    for (const auto& [key, on] : highlights_) {
-        (void)on;
-        hlArr.push_back(J::String(key));
-    }
-    root["highlights"] = J(std::move(hlArr));
+    // (Notes and highlights are not here: they have their own file — see SaveUserData.)
 
     auto& platform = platform::PlatformAccessor::Get();
     return platform.Filesystem().WriteAtomic(filePath_, J(std::move(root)).ToString());
@@ -1891,6 +1875,109 @@ void ReadUserSections(std::string_view notesText, std::string_view highlightsTex
 }
 } // namespace
 
+// ---- notes and highlights: their own file (see the header) ---------------------------------------------------------
+std::string TheTableLibrary::UserDataPath() const {
+    static const std::string kJson = ".json";
+    std::string base = filePath_;
+    if (base.size() > kJson.size() && base.compare(base.size() - kJson.size(), kJson.size(), kJson) == 0)
+        base.erase(base.size() - kJson.size());
+    return base + ".userdata.json";
+}
+
+std::string TheTableLibrary::UserDataJsonLocked() const {
+    J::Array notesArr;
+    for (const auto& [key, note] : notes_) {
+        (void)key;
+        J::Object n;
+        n["id"] = J::String(note.id);
+        n["ref"] = J::String(note.ref);
+        n["bookId"] = J::String(note.bookId);
+        n["chapter"] = J::Number(note.chapter);
+        n["verse"] = J::Number(note.verse);
+        n["text"] = J::String(note.text);
+        n["createdMs"] = J::Number(static_cast<double>(note.createdMs));
+        n["modifiedMs"] = J::Number(static_cast<double>(note.modifiedMs));
+        notesArr.push_back(J(std::move(n)));
+    }
+    J::Array hlArr;
+    for (const auto& [key, on] : highlights_) {
+        (void)on;
+        hlArr.push_back(J::String(key));
+    }
+    J::Object root;
+    root["schema"] = J::Number(1);
+    root["notes"] = J(std::move(notesArr));
+    root["highlights"] = J(std::move(hlArr));
+    return J(std::move(root)).ToString();
+}
+
+Result<void> TheTableLibrary::SaveUserData() const {
+    if (filePath_.empty()) return Ok();
+    {
+        // The snapshot and its number are taken together, under the lock every change to notes_ / highlights_ holds:
+        // a higher number is always a newer state.
+        std::string text;
+        uint64_t seq = 0;
+        {
+            std::shared_lock<std::shared_mutex> lock(mutex_);
+            text = UserDataJsonLocked();
+            seq = ++userDataSeq_;
+        }
+        std::lock_guard<std::mutex> slot(userDataWriteMutex_);
+        if (seq > userDataSlot_.pendingSeq) {
+            userDataSlot_.pending = std::move(text);
+            userDataSlot_.pendingSeq = seq;
+        }
+        if (userDataSlot_.inFlight) return Ok();   // the write already running takes the newest when it finishes
+        userDataSlot_.inFlight = true;
+    }
+    auto& fs = platform::PlatformAccessor::Get().Filesystem();
+    for (;;) {
+        std::string take;
+        uint64_t takeSeq = 0;
+        {
+            std::lock_guard<std::mutex> slot(userDataWriteMutex_);
+            if (userDataSlot_.pendingSeq <= userDataSlot_.writtenSeq) {
+                userDataSlot_.inFlight = false;
+                return Ok();
+            }
+            take = std::move(userDataSlot_.pending);
+            takeSeq = userDataSlot_.pendingSeq;
+        }
+        // ATOMIC: the file holds the operator's notes, so an interrupted write must never damage it.
+        auto written = fs.WriteAtomic(UserDataPath(), take);
+        std::lock_guard<std::mutex> slot(userDataWriteMutex_);
+        if (!written.ok()) {
+            userDataSlot_.inFlight = false;   // the next change writes again
+            return written;
+        }
+        userDataSlot_.writtenSeq = takeSeq;
+    }
+}
+
+bool TheTableLibrary::ReadUserDataFile(std::map<std::string, TableNote>& notes,
+                                       std::map<std::string, bool>& highlights) const {
+    auto& fs = platform::PlatformAccessor::Get().Filesystem();
+    const std::string path = UserDataPath();
+    if (!fs.Exists(path)) return false;
+    auto body = fs.ReadText(path);
+    if (!body.ok()) return false;
+    std::string_view notesText, highlightsText;
+    const bool ok = EachMember(body.value(), [&](std::string_view key, std::string_view value) {
+        if (key == "notes") notesText = value;
+        else if (key == "highlights") highlightsText = value;
+        return true;
+    });
+    if (!ok) {
+        // Damaged: set it aside (never deleted) and read them from the library file, which a store from before the
+        // split still carries; the file is written again from what is loaded.
+        (void)recovery::SetAsideDamagedDocument(path, kModule, "the notes file is not a JSON object");
+        return false;
+    }
+    ReadUserSections(notesText, highlightsText, notes, highlights);
+    return true;
+}
+
 Result<void> TheTableLibrary::Load() {
     // PHASE TRACE (the 13 s library open): every phase of the open is
     // timed and logged as one TheTableLoadPhases line at the end.
@@ -2068,9 +2155,12 @@ Result<void> TheTableLibrary::Load() {
                 if (damage.empty()) damage = "a book or sermon in the library file is malformed";
             }
         }
-        // User data: notes and highlights (older files carry none — both stay empty then).
-        if (!damaged)
+        // User data: notes and highlights — from their own file; a library from before the split carries them in its
+        // own two sections instead (older files carry none — both stay empty then), and Open() writes the file.
+        if (!damaged && !ReadUserDataFile(loadedNotes, loadedHighlights)) {
             ReadUserSections(notesText, highlightsText, loadedNotes, loadedHighlights);
+            userDataNeedsFile_.store(true);
+        }
     }
     const auto parseEnd = std::chrono::steady_clock::now();
     if (damaged) {
@@ -2262,11 +2352,11 @@ bool TheTableLibrary::AdoptCache() {
     std::vector<std::pair<std::string, uint32_t>> words;
     std::unordered_map<std::string, WordBloom> blooms;
     std::vector<std::pair<uint64_t, uint32_t>> spans;
-    {
-        // NOTES AND HIGHLIGHTS COME FROM THE LIBRARY FILE, not from the payload: they change without the sermon text
-        // changing (and a note edit re-keys the cache), and reading them from the one place Save writes means the two
-        // can never disagree. Only those two sections are read — the books are not parsed. The ~105 MB is let go before
-        // the text is mapped.
+    // NOTES AND HIGHLIGHTS COME FROM THEIR OWN FILE, not from the payload (they change without the sermon text changing)
+    // and no longer from the library file: this used to read the whole ~110 MB library and walk it on every cached
+    // launch just to find those two sections — most of the cached open's time. Only a library from before the split
+    // (no user-data file yet) is read for them, once; Open() then writes the file.
+    if (!ReadUserDataFile(notes, highlights)) {
         auto body = fs.ReadText(filePath_);
         if (!body.ok())
             return discard();
@@ -2279,6 +2369,7 @@ bool TheTableLibrary::AdoptCache() {
         if (!rootOk)
             return discard();   // not a JSON object: the parse path below quarantines it
         ReadUserSections(notesText, highlightsText, notes, highlights);
+        userDataNeedsFile_.store(true);
     }
     tcache::Reader r(payload.value());
     const uint32_t bookCount = r.U32();

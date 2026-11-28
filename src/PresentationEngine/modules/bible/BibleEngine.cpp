@@ -1,7 +1,9 @@
 #include "modules/bible/BibleEngine.hpp"
 
+#include "core/cache/CborCache.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/recovery/DocumentRecovery.hpp"
+#include "modules/bible/BibleStoreCache.hpp"
 #include "modules/search/SearchEngine.hpp"
 #include "platform/PlatformAccessor.hpp"
 
@@ -67,24 +69,40 @@ BibleEngine& BibleEngine::Instance() {
 // Lifecycle
 // ---------------------------------------------------------------------------
 Result<void> BibleEngine::Initialize() {
-    std::vector<BibleVersion> reindex;
+    std::vector<BiblePtr> reindex;   // the Bibles to re-index for search — shared, not copied
     json::Value store;
     bool haveStore = false;
-    if (!storePath_.empty()) {
-        auto& fsys = platform::PlatformAccessor::Get().Filesystem();
-        if (fsys.Exists(storePath_)) {
-            auto body = fsys.ReadText(storePath_);
-            if (body.ok()) {
-                if (auto parsed = json::Parse(body.value()); parsed.ok()) {
-                    store = std::move(parsed.value());
-                    haveStore = true;
-                } else {
-                    (void)recovery::SetAsideDamagedDocument(
-                        storePath_, "BibleEngine", parsed.error().message);
-                }
+
+    // ---- the disposable CBOR cache, before the document is touched ---------------------------------------------
+    // A launch whose store is the one the cache was built from adopts it: no JSON read, no parse, no tree. A cache
+    // that cannot be fully checked is thrown away and the JSON below is read, which is the whole reason a cache may
+    // exist at all — it can never make the library unavailable.
+    const auto clock = [] { return std::chrono::steady_clock::now(); };
+    const auto elapsedMs = [](auto from, auto to) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
+    };
+    storecache::Contents cached;
+    bool cacheTrusted = false;
+    bool manifestMatched = false;
+    std::string cacheMiss;
+    size_t cacheBytes = 0;
+    auto phaseStart = clock();
+    cache::CacheManifest manifest;   // (kept: a trusted cache's manifest names the store file on disk — see storeOnDisk_)
+    if (storeCache_) {
+        if (storeCache_->Matches(&manifest, &cacheMiss)) {
+            manifestMatched = true;
+            if (auto payload = storeCache_->ReadPayload(manifest); !payload.ok()) {
+                cacheMiss = payload.error().message;
+            } else if (!storecache::Decode(payload.value(), cached)) {
+                cacheMiss = "the cache does not decode";
+            } else {
+                cacheTrusted = true;
+                cacheBytes = payload.value().size();
             }
         }
     }
+    const auto cacheMs = elapsedMs(phaseStart, clock());
+
     json::Value userStore;
     bool haveUserStore = false;
     if (!userDataPath_.empty()) {
@@ -102,6 +120,41 @@ Result<void> BibleEngine::Initialize() {
             }
         }
     }
+    // The cache holds the corpus ONLY. A store whose JSON still carries the user data (the schema-1/2 layout, from
+    // before the sidecar existed) is cacheable only while a sidecar holds that data: otherwise the corpus's copy would
+    // be the only one, and adopting the cache would drop it.
+    if (cacheTrusted && cached.carriedUserData && !haveUserStore) {
+        cacheMiss = "the store carries the user data and no sidecar exists yet";
+        cacheTrusted = false;
+        cached = storecache::Contents{};
+    }
+    if (manifestMatched && !cacheTrusted && storeCache_) storeCache_->Discard();
+
+    std::string storeText;   // kept for the source hash the cache manifest records (see ScheduleStoreCacheWrite)
+    long long jsonMs = 0;
+    if (!cacheTrusted && !storePath_.empty()) {
+        auto& fsys = platform::PlatformAccessor::Get().Filesystem();
+        if (fsys.Exists(storePath_)) {
+            phaseStart = clock();
+            auto body = fsys.ReadText(storePath_);
+            if (body.ok()) {
+                storeText = std::move(body.value());
+                if (auto parsed = json::Parse(storeText); parsed.ok()) {
+                    store = std::move(parsed.value());
+                    haveStore = true;
+                } else {
+                    (void)recovery::SetAsideDamagedDocument(
+                        storePath_, "BibleEngine", parsed.error().message);
+                }
+            }
+            jsonMs = elapsedMs(phaseStart, clock());
+        }
+    }
+
+    size_t restored = 0;
+    std::uint64_t seqAtLoad = 0;
+    bool carriedUserData = false;
+    int storeSchema = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (initialized_.load()) return Ok();
@@ -114,43 +167,105 @@ Result<void> BibleEngine::Initialize() {
             providers_.push_back(CreatePlainTextBibleProvider());
         }
         WireEvents();
-        size_t restored = 0;
-        if (haveStore) {
+        if (cacheTrusted) {
+            for (auto& [id, bible] : cached.bibles) bibles_[id] = std::make_shared<const BibleVersion>(std::move(bible));
+            // User data always comes from its own file; the cache never holds it (see BibleStoreCache.hpp).
+            if (haveUserStore) {
+                ReadUserDataLocked(userStore);
+                userDataFileWritten_.store(true);
+                userDataFromCorpus_.store(false);
+            } else {
+                userDataFromCorpus_.store(false);
+            }
+            restored = bibles_.size();
+            carriedUserData = cached.carriedUserData;
+            storeSchema = cached.schema;
+        } else if (haveStore) {
+            carriedUserData = store.Find("notes") != nullptr || store.Find("highlights") != nullptr
+                              || store.Find("collections") != nullptr;
+            const json::Value* schema = store.Find("schema");
+            storeSchema = schema ? static_cast<int>(schema->asInt()) : 0;
             if (auto loaded = LoadStoreLocked(store, haveUserStore ? &userStore : nullptr); loaded.ok())
                 restored = loaded.value();
             else
                 Logger::Instance().Warning("BibleEngine: bible store restore failed: " +
                                                loaded.error().message, "BibleEngine");
         }
+        seqAtLoad = corpusSeq_;   // the corpus state the cache below must describe
         if (restored > 0) {
             for (const auto& [id, b] : bibles_) reindex.push_back(b);
             Logger::Instance().Info(std::format("BibleEngine: restored {} bible(s) from store",
                                                 bibles_.size()), "BibleEngine");
         }
     }
+    storeFromCache_.store(cacheTrusted);
+    if (cacheTrusted) {
+        Logger::Instance().Info(
+            std::format("BibleEngine: store adopted from the CBOR cache in {} ms (cache {} bytes, {} bible(s))",
+                        cacheMs, cacheBytes, restored), "BibleEngine");
+    } else if (haveStore) {
+        Logger::Instance().Info(
+            std::format("BibleEngine: store parsed from JSON in {} ms ({} bytes, {} bible(s)); cache not used: {}",
+                        jsonMs, storeText.size(), restored, cacheMiss.empty() ? "none" : cacheMiss),
+            "BibleEngine");
+    }
+    // ---- the user data moves to its own file (a store from before the sidecar existed) --------------------------
+    // FIRST, so the cache decision below sees whether a sidecar now holds that data. (It used to run after, which
+    // refused the cache on the very launch that wrote the sidecar: the cache only came one launch later.)
     if (userDataFromCorpus_.load() && !haveUserStore && !userDataPath_.empty()) {
         Snapshot sidecar;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             sidecar = BuildUserDataJsonLocked();
         }
-        PersistUserDataSidecar(std::move(sidecar));
+        PersistUserDataSidecar(std::move(sidecar));   // synchronous here: it drains on this thread
     }
+    // ---- leave the next launch a cache -------------------------------------------------------------------------
+    // Only when the JSON was the source this time, and only for a store that can be cached: a corpus that carries the
+    // user data is cached only once that data has a home of its own (the sidecar read at startup, or written just
+    // above) — the cache never holds user data, so adopting it must never be the thing that drops it. The work happens
+    // on a worker (see ScheduleStoreCacheWrite): the launch never waits for it, and a save that lands first wins.
+    // ---- the store file on disk, as read (what the saved search index is stamped with) --------------------------
+    // From the trusted cache's manifest (no hashing), or from the JSON text just read (hashed once, here).
+    StoreOnDisk disk;
+    disk.corpusSeq = seqAtLoad;
+    if (cacheTrusted) {
+        disk.stamp = manifest.source;
+        disk.known = true;
+    } else if (haveStore && !storeText.empty()) {
+        if (auto stamp = cache::CborCache::Stamp(storePath_, storeText); stamp.ok()) {
+            disk.stamp = stamp.value();
+            disk.known = true;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(storeCacheMutex_);
+        storeOnDisk_ = disk;
+    }
+    const bool sidecarHoldsUserData = haveUserStore || userDataFileWritten_.load();
+    if (!cacheTrusted && haveStore && storeCache_ && disk.known && (!carriedUserData || sidecarHoldsUserData))
+        ScheduleStoreCacheWrite(disk.stamp, carriedUserData, storeSchema, seqAtLoad);
     if (!reindex.empty()) {
         if (reindexThread_.joinable()) reindexThread_.join();   // a prior restore's re-index
-        reindexThread_ = std::thread([bibles = std::move(reindex)] {
-            for (const BibleVersion& b : bibles) {
-                auto indexed = BibleEngine::Instance().IndexBible(b);
+        reindexThread_ = std::thread([this, bibles = std::move(reindex)] {
+            // NO RE-INDEX WHEN NOTHING CHANGED: the saved index of these Bibles is loaded as it is (no tokenizing).
+            if (LoadSavedSearchIndex(bibles)) return;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (const BiblePtr& b : bibles) {
+                auto indexed = IndexBible(*b);
                 if (indexed.ok())
                     (void)EventBus::Instance().Publish(
-                        events::BibleIndexed{b.metadata.id, indexed.value()});
+                        events::BibleIndexed{b->metadata.id, indexed.value()});
                 else
                     Logger::Instance().Warning("BibleEngine: re-index failed for " +
-                                                   b.metadata.id + ": " + indexed.error().message,
+                                                   b->metadata.id + ": " + indexed.error().message,
                                                "BibleEngine");
             }
-            Logger::Instance().Info("BibleEngine: restored bibles re-indexed for search",
+            Logger::Instance().Info(std::format("BibleEngine: restored bibles re-indexed for search in {} ms",
+                                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                    std::chrono::steady_clock::now() - t0).count()),
                                     "BibleEngine");
+            SaveSearchIndex();   // the next launch loads this instead of tokenizing again
         });
     }
     return Ok();
@@ -171,6 +286,10 @@ Result<void> BibleEngine::Shutdown() {
     // The restore re-index must FINISH before systems go down under it (joined,
     // never orphaned — see the member comment).
     if (reindexThread_.joinable()) reindexThread_.join();
+    // The cache builder reads bibles_ and the store path: it goes first, and nothing is left running when this
+    // returns (a write it was in the middle of has already published or failed on its own).
+    JoinStoreCacheWriter();
+    JoinSearchIndexSave();
     UnwireEvents();
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -214,8 +333,7 @@ Result<void> BibleEngine::Reset() {
         notes_.clear();
         highlights_.clear();
         collections_.clear();
-        for (auto& [id, bible] : bibles_) bible.verses.clear();
-        bibles_.clear();
+        bibles_.clear();   // (a Bible still in use elsewhere — a running re-index — goes when that is done with it)
         // An emptied library persists as an empty store (no path = tests, no-op).
         // BUILT here, WRITTEN below with the lock released (see the header).
         if (!storePath_.empty()) storeJson = BuildStoreJsonLocked();
@@ -341,60 +459,70 @@ Result<std::string> BibleEngine::Import(std::string_view source, std::string_vie
             bible.metadata.id,
             std::format("import completed with {} warnings", warnings.value())});
 
-    BibleVersion oldBible;
-    bool hadOld = false;
+    // Installed as a shared, never-changing object: made here, before the lock, so nothing under the lock copies a Bible
+    // (the old code copied the replaced Bible and then the new one into the map, both with every reader waiting).
+    const BiblePtr installed = std::make_shared<const BibleVersion>(std::move(bible));
+    const BibleVersion& bibleRef = *installed;
+    BiblePtr oldBible;
     Snapshot storeJson;
     Snapshot userJson;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        auto it = bibles_.find(bible.metadata.id);
+        auto it = bibles_.find(bibleRef.metadata.id);
         if (it != bibles_.end()) {
             if (!options.replace)
                 return Error::Make(Err::Bible_AlreadyExists, "BibleEngine",
-                                   "bible already installed: " + bible.metadata.id);
-            hadOld = true;
+                                   "bible already installed: " + bibleRef.metadata.id);
             oldBible = it->second;
         }
-        if (hadOld) {
-            const std::string prefix = bible.metadata.id + "|";
+        if (oldBible) {
+            const std::string prefix = bibleRef.metadata.id + "|";
             for (auto it = notes_.lower_bound(prefix); it != notes_.end() && it->first.starts_with(prefix);)
                 it = notes_.erase(it);
-            highlights_.erase(bible.metadata.id);
+            highlights_.erase(bibleRef.metadata.id);
         }
-        bibles_[bible.metadata.id] = bible;
+        bibles_[bibleRef.metadata.id] = installed;
         if (!storePath_.empty()) storeJson = BuildStoreJsonLocked();
-        if (hadOld && userDataFileWritten_.load()) userJson = BuildUserDataJsonLocked();
+        if (oldBible && userDataFileWritten_.load()) userJson = BuildUserDataJsonLocked();
     }
     // The write slots (see WriteSlot in the header) put these on disk in the
     // order they were BUILT, and log their own failures.
     PersistUserDataSidecar(std::move(userJson));
     PersistStoreFile(std::move(storeJson));
 
-    if (hadOld) {
+    if (oldBible) {
         auto& search = search::SearchEngine::Instance();
-        for (const auto& v : oldBible.verses)
-            (void)search.RemoveDocument(DocId(bible.metadata.id, v));
+        for (const auto& v : oldBible->verses)
+            (void)search.RemoveDocument(DocId(bibleRef.metadata.id, v));
     }
+    // (`bible` was moved into `installed` above: everything below reads the installed object)
+    bool indexComplete = false;
     if (options.index) {
-        auto indexed = IndexBible(bible, options.onProgress ? &options.onProgress : nullptr,
+        auto indexed = IndexBible(bibleRef, options.onProgress ? &options.onProgress : nullptr,
                                   options.cancelled ? &options.cancelled : nullptr);
+        indexComplete = indexed.ok();
         if (indexed.ok())
             (void)EventBus::Instance().Publish(
-                events::BibleIndexed{bible.metadata.id, indexed.value()});
+                events::BibleIndexed{bibleRef.metadata.id, indexed.value()});
         else if (indexed.error().code != Err::Content_Cancelled)
             Logger::Instance().Warning("BibleEngine: indexing failed for " +
-                                           bible.metadata.id + ": " +
+                                           bibleRef.metadata.id + ": " +
                                            indexed.error().message, "BibleEngine");
     }
+    // AN UPSERT RE-SAVES THE SEARCH INDEX (in the background): the next launch loads it instead of tokenizing. An index
+    // that is not complete for the new store (indexing skipped, cancelled or failed) is not saved — the old one names
+    // the old store file, so it is refused at the next launch and the Bibles are indexed then.
+    if (indexComplete) ScheduleSearchIndexSave();
+    else if (searchCache_) searchCache_->Discard();
 
     importCount_.fetch_add(1);
     (void)EventBus::Instance().Publish(
-        events::BibleImported{bible.metadata.id, bible.metadata.name, bible.verses.size()});
+        events::BibleImported{bibleRef.metadata.id, bibleRef.metadata.name, bibleRef.verses.size()});
     (void)EventBus::Instance().Publish(
-        events::BibleValidationCompleted{bible.metadata.id, warnings.value()});
-    Logger::Instance().Info("Bible imported: " + bible.metadata.id + " (" +
-                                std::format("{} verses)", bible.verses.size()), "BibleEngine");
-    return bible.metadata.id;
+        events::BibleValidationCompleted{bibleRef.metadata.id, warnings.value()});
+    Logger::Instance().Info("Bible imported: " + bibleRef.metadata.id + " (" +
+                                std::format("{} verses)", bibleRef.verses.size()), "BibleEngine");
+    return bibleRef.metadata.id;
 }
 
 Result<size_t> BibleEngine::Validate(const BibleVersion& bible) const {
@@ -462,7 +590,7 @@ Result<size_t> BibleEngine::IndexBible(const BibleVersion& bible,
 }
 
 Result<void> BibleEngine::RemoveBible(std::string_view bibleId) {
-    BibleVersion removed;
+    BiblePtr removed;
     Snapshot storeJson;
     Snapshot userJson;
     {
@@ -471,7 +599,7 @@ Result<void> BibleEngine::RemoveBible(std::string_view bibleId) {
         if (it == bibles_.end())
             return Error::Make(Err::Bible_NotFound, "BibleEngine",
                                "bible not found: " + std::string(bibleId));
-        removed = std::move(it->second);
+        removed = it->second;
         bibles_.erase(it);
         {
             const std::string prefix = std::string(bibleId) + "|";
@@ -487,7 +615,8 @@ Result<void> BibleEngine::RemoveBible(std::string_view bibleId) {
     PersistStoreFile(std::move(storeJson));
     // Drop this translation's documents from the global search index.
     auto& search = search::SearchEngine::Instance();
-    for (const auto& v : removed.verses) (void)search.RemoveDocument(DocId(bibleId, v));
+    for (const auto& v : removed->verses) (void)search.RemoveDocument(DocId(bibleId, v));
+    ScheduleSearchIndexSave();   // the index without this Bible, for the next launch (see Import)
     (void)EventBus::Instance().Publish(events::BibleRemoved{std::string(bibleId)});
     return Ok();
 }
@@ -495,6 +624,12 @@ Result<void> BibleEngine::RemoveBible(std::string_view bibleId) {
 // ---------------------------------------------------------------------------
 // Installed-bible persistence (docs/specs/24 §Import — restart survival)
 // ---------------------------------------------------------------------------
+BibleEngine::~BibleEngine() {
+    // Never leave a builder running into a destroyed engine (Shutdown joins as well; this is the belt to its braces).
+    JoinStoreCacheWriter();
+    JoinSearchIndexSave();
+}
+
 void BibleEngine::SetStorePath(std::string_view path) {
     std::string store(path);
     std::string sidecar;
@@ -513,9 +648,24 @@ void BibleEngine::SetStorePath(std::string_view path) {
         if (!liveChange) {
             userDataFileWritten_.store(false);
             userDataFromCorpus_.store(false);
+            // The disposable cache lives beside the document it describes, so it is created with the path.
+            if (storePath_.empty()) {
+                storeCache_.reset();
+                searchCache_.reset();
+            } else {
+                storeCache_ = std::make_unique<cache::CborCache>(storePath_, storecache::kFormat);
+                // The saved search index lives beside the store too, and is stamped with it (see SaveSearchIndex).
+                searchCache_ = std::make_unique<cache::CborCache>(storePath_, /*format=*/1, ".search.cbor");
+            }
         }
     }
     if (liveChange) {
+        // This boot keeps using the store it loaded (and its cache would name the old file): no cache from here on.
+        JoinStoreCacheWriter();
+        JoinSearchIndexSave();
+        storeCache_.reset();
+        searchCache_.reset();
+        storeFromCache_.store(false);
         Logger::Instance().Warning(
             "BibleEngine: SetStorePath called after Initialize — the new location takes "
             "effect on the next boot; the user-data layout is left as loaded",
@@ -523,7 +673,7 @@ void BibleEngine::SetStorePath(std::string_view path) {
     }
 }
 
-json::Value BibleEngine::BibleToJsonLocked(const BibleVersion& bible) const {
+json::Value BibleEngine::BibleToJson(const BibleVersion& bible) {
     using J = json::Value;
     J::Object meta;
     meta["id"] = J::String(bible.metadata.id);
@@ -580,77 +730,17 @@ json::Value BibleEngine::BibleToJsonLocked(const BibleVersion& bible) const {
     return J(std::move(root));
 }
 
-BibleVersion BibleEngine::BibleFromJsonLocked(const json::Value& node) const {
-    using J = json::Value;
-    BibleVersion bible;
-    const J* meta = node.Find("metadata");
-    if (meta && meta->asObject()) {
-        bible.metadata.id = std::string(meta->Find("id") ? meta->Find("id")->asString() : "");
-        bible.metadata.name = std::string(meta->Find("name") ? meta->Find("name")->asString() : "");
-        bible.metadata.language = std::string(meta->Find("language") ? meta->Find("language")->asString() : "");
-        bible.metadata.copyright = std::string(meta->Find("copyright") ? meta->Find("copyright")->asString() : "");
-        bible.metadata.license = std::string(meta->Find("license") ? meta->Find("license")->asString() : "");
-        bible.metadata.source = std::string(meta->Find("source") ? meta->Find("source")->asString() : "");
-        bible.metadata.version = std::string(meta->Find("version") ? meta->Find("version")->asString() : "");
-        bible.metadata.abbreviation = std::string(meta->Find("abbreviation") ? meta->Find("abbreviation")->asString() : "");
-        bible.metadata.readOnly = meta->Find("readOnly") ? meta->Find("readOnly")->asBool() : false;
-    }
-    if (const J* books = node.Find("books"); books && books->asArray()) {
-        for (const J& bv : *books->asArray()) {
-            BibleBook b;
-            b.id = std::string(bv.Find("id") ? bv.Find("id")->asString() : "");
-            b.name = std::string(bv.Find("name") ? bv.Find("name")->asString() : "");
-            b.testament = std::string(bv.Find("testament") ? bv.Find("testament")->asString() : "");
-            b.order = bv.Find("order") ? static_cast<int>(bv.Find("order")->asInt()) : 0;
-            if (const J* aliases = bv.Find("aliases"); aliases && aliases->asArray())
-                for (const J& a : *aliases->asArray()) b.aliases.emplace_back(a.asString());
-            bible.books.push_back(std::move(b));
-        }
-    }
-    if (const J* chapters = node.Find("chapters"); chapters && chapters->asArray()) {
-        for (const J& cv : *chapters->asArray()) {
-            BibleChapter ch;
-            ch.bookId = std::string(cv.Find("bookId") ? cv.Find("bookId")->asString() : "");
-            ch.number = cv.Find("number") ? static_cast<int>(cv.Find("number")->asInt()) : 0;
-            ch.title = std::string(cv.Find("title") ? cv.Find("title")->asString() : "");
-            if (const J* vs = cv.Find("verses"); vs && vs->asArray()) {
-                for (const J& vv : *vs->asArray()) {
-                    BibleVerse v;
-                    v.bookId = std::string(vv.Find("bookId") ? vv.Find("bookId")->asString() : "");
-                    v.chapter = vv.Find("chapter") ? static_cast<int>(vv.Find("chapter")->asInt()) : 0;
-                    v.verse = vv.Find("verse") ? static_cast<int>(vv.Find("verse")->asInt()) : 0;
-                    v.text = std::string(vv.Find("text") ? vv.Find("text")->asString() : "");
-                    v.heading = std::string(vv.Find("heading") ? vv.Find("heading")->asString() : "");
-                    v.redLetter = vv.Find("redLetter") ? vv.Find("redLetter")->asBool() : false;
-                    ch.verses.push_back(std::move(v));
-                }
-            }
-            bible.chapters[std::format("{}.{}", ch.bookId, ch.number)] = std::move(ch);
-        }
-    }
-    FlattenVersesLocked(bible);
-    return bible;
-}
-
-void BibleEngine::FlattenVersesLocked(BibleVersion& bible) const {
-    bible.verses.clear();
-    for (const BibleBook& b : bible.books) {
-        for (const auto& [key, ch] : bible.chapters) {
-            if (ch.bookId != b.id) continue;
-            for (const BibleVerse& v : ch.verses) bible.verses.push_back(v);
-        }
-    }
-}
 
 Result<size_t> BibleEngine::LoadStoreLocked(const json::Value& root, const json::Value* userRoot) {
     bibles_.clear();
     size_t count = 0;
     if (const json::Value* arr = root.Find("bibles"); arr && arr->asArray()) {
         for (const json::Value& bv : *arr->asArray()) {
-            BibleVersion bible = BibleFromJsonLocked(bv);
+            BibleVersion bible = storecache::ReadBibleJson(bv);
             if (bible.metadata.id.empty() || bible.books.empty() || bible.chapters.empty())
                 continue;   // skip a damaged entry, keep the rest
-            bibles_[bible.metadata.id] = std::move(bible);
+            const std::string id = bible.metadata.id;
+            bibles_[id] = std::make_shared<const BibleVersion>(std::move(bible));
             ++count;
         }
     }
@@ -670,34 +760,121 @@ Result<size_t> BibleEngine::LoadStoreLocked(const json::Value& root, const json:
 BibleEngine::Snapshot BibleEngine::BuildStoreJsonLocked() {
     Snapshot out;
     if (storePath_.empty()) return out;
-    using J = json::Value;
-    J::Array arr;
-    for (const auto& [id, bible] : bibles_)
-        arr.push_back(BibleToJsonLocked(bible));
-    J::Object root;
-    const bool corpusCarriesUserData = !userDataFileWritten_.load();
-    root["schema"] = J::Number(corpusCarriesUserData ? 2 : 3);
-    root["bibles"] = J(std::move(arr));
-    if (corpusCarriesUserData)
-        WriteUserDataLocked(root);   // still ONE file: never orphan user data
-    out.json = J(std::move(root)).ToString();
     out.seq = ++snapshotSeq_;
+    out.corpusSeq = ++corpusSeq_;
+    const bool corpusCarriesUserData = !userDataFileWritten_.load();
+    out.cacheable = !corpusCarriesUserData;
+    if (corpusCarriesUserData) {
+        // THE ONE-TIME LAYOUT (schema 2: the user data still lives in the corpus file, before its sidecar exists): built
+        // as text here, under the lock, exactly as it always was — it must carry notes_ and highlights_ consistently with
+        // the corpus, and it is written once in the life of a store.
+        using J = json::Value;
+        J::Array arr;
+        for (const auto& [id, bible] : bibles_) arr.push_back(BibleToJson(*bible));
+        J::Object root;
+        root["schema"] = J::Number(2);
+        root["bibles"] = J(std::move(arr));
+        WriteUserDataLocked(root);   // still ONE file: never orphan user data
+        out.json = J(std::move(root)).ToString();
+        return out;
+    }
+    // THE STORE, AS POINTERS: everything else — the JSON text, its hash and the CBOR cache — is made by the write path
+    // with no lock held (WriteStoreFile), from pieces each Bible keeps for itself (SerializedFor). Under the lock this is
+    // a copy of a few pointers, where it used to be the whole document built, hashed and encoded with readers waiting.
+    out.assemble = true;
+    out.corpus.reserve(bibles_.size());
+    for (const auto& [id, bible] : bibles_) out.corpus.push_back(bible);
     return out;
 }
 
-Result<void> BibleEngine::WriteStoreFile(const std::string& json) {
-    if (storePath_.empty() || json.empty()) return Ok();
-    auto& platform = platform::PlatformAccessor::Get();
+BibleEngine::BiblePtr BibleEngine::FindBible(std::string_view bibleId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = bibles_.find(bibleId);
+    return it == bibles_.end() ? BiblePtr{} : it->second;
+}
+
+std::shared_ptr<const BibleEngine::SerializedBible> BibleEngine::SerializedFor(const BiblePtr& bible, bool needJson) {
+    // MADE ONCE PER BIBLE OBJECT. An installed Bible never changes (an import replaces it with a new object), so its
+    // part of the store is the same on every save: a second save reuses it, and only a newly imported Bible is ever
+    // serialized. The entry remembers the object it describes (a replaced Bible gets new pieces).
+    {
+        std::lock_guard<std::mutex> lock(serializedMutex_);
+        const auto it = serialized_.find(bible->metadata.id);
+        if (it != serialized_.end() && it->second.of.lock() == bible && (!needJson || !it->second.pieces->json.empty()))
+            return it->second.pieces;
+    }
+    auto pieces = std::make_shared<SerializedBible>();
+    if (needJson) pieces->json = BibleToJson(*bible).ToString();
+    pieces->cbor = storecache::EncodeBible(*bible);
+    std::shared_ptr<const SerializedBible> done = std::move(pieces);
+    std::lock_guard<std::mutex> lock(serializedMutex_);
+    serialized_[bible->metadata.id] = SerializedEntry{bible, done};
+    return done;
+}
+
+Result<void> BibleEngine::WriteStoreFile(const Snapshot& snap) {
+    if (storePath_.empty() || snap.empty()) return Ok();
     const auto t0 = std::chrono::steady_clock::now();
+    // ---- the document and its cache, put together from the per-Bible pieces (no lock held) ----
+    std::string json;
+    std::vector<std::uint8_t> cbor;
+    if (snap.assemble) {
+        std::vector<std::shared_ptr<const SerializedBible>> pieces;
+        pieces.reserve(snap.corpus.size());
+        size_t jsonBytes = 32;
+        for (const BiblePtr& bible : snap.corpus) {
+            pieces.push_back(SerializedFor(bible, /*needJson=*/true));
+            jsonBytes += pieces.back()->json.size() + 1;
+        }
+        // Exactly the text the whole-document build wrote: json::Value objects keep their keys sorted ("bibles" before
+        // "schema") and print compact, so this is the same bytes, made without re-serializing an unchanged Bible.
+        json.reserve(jsonBytes);
+        json += "{\"bibles\":[";
+        for (size_t i = 0; i < pieces.size(); ++i) {
+            if (i) json += ',';
+            json += pieces[i]->json;
+        }
+        json += "],\"schema\":";
+        json += json::Value::Number(3).ToString();
+        json += '}';
+        std::vector<const std::vector<std::uint8_t>*> items;
+        items.reserve(pieces.size());
+        for (const auto& p : pieces) items.push_back(&p->cbor);
+        cbor = storecache::Assemble(items, /*carriedUserData=*/false, /*schema=*/3);
+    } else {
+        json = snap.json;
+    }
+    const auto built = std::chrono::steady_clock::now();
+    auto& platform = platform::PlatformAccessor::Get();
     auto written = platform.Filesystem().WriteAtomic(storePath_, json);
     if (written.ok())
         Logger::Instance().Info(
-            "BibleEngine: store written (corpus) in " +
-                std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                   std::chrono::steady_clock::now() - t0)
-                                   .count()) +
-                " ms (" + std::to_string(json.size()) + " bytes)",
+            std::format("BibleEngine: store written (corpus) in {} ms ({} bytes; put together off the lock in {} ms)",
+                        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - built)
+                            .count(),
+                        json.size(),
+                        std::chrono::duration_cast<std::chrono::milliseconds>(built - t0).count()),
             "BibleEngine");
+    // THE CACHE FOLLOWS THE DOCUMENT IT DESCRIBES, in the same save: stamped with THIS file (its size and mtime, read
+    // now) and THIS text (hashed here — the exact bytes just written), and encoded from the same Bibles the text was.
+    // An interrupted save leaves the old cache naming the old file, whose stat no longer matches, so the next launch
+    // parses the JSON and rebuilds. A cache that cannot be written is not a failed save.
+    if (!written.ok()) return written;
+    const auto stamp = cache::CborCache::StampHashed(storePath_, cache::HashBytes(json));
+    if (stamp.ok()) {
+        std::lock_guard<std::mutex> lock(storeCacheMutex_);
+        // Writes are drained in the order they were BUILT (PumpSlot), so the newest corpus state is the one on disk.
+        if (snap.corpusSeq >= storeOnDisk_.corpusSeq) storeOnDisk_ = StoreOnDisk{stamp.value(), snap.corpusSeq, true};
+    }
+    if (storeCache_) {
+        if (!snap.cacheable) {
+            storeCache_->Discard();   // this store's layout is not cacheable (it carries the user data)
+        } else if (stamp.ok()) {
+            if (auto published = storeCache_->Publish(cbor, stamp.value()); !published.ok())
+                Logger::Instance().Warning("BibleEngine: CBOR cache not written: " + published.error().message,
+                                           "BibleEngine");
+        }
+    }
     return written;
 }
 
@@ -751,6 +928,158 @@ void BibleEngine::PersistStoreFile(Snapshot snap) {
     PumpSlot(storeWrite_, std::move(snap), false);
 }
 
+void BibleEngine::ScheduleStoreCacheWrite(const cache::SourceStamp& source, bool carriedUserData, int schema,
+                                          std::uint64_t corpusSeq) {
+    if (!storeCache_) return;
+    std::lock_guard<std::mutex> lock(storeCacheMutex_);
+    // LATEST WINS: a request still waiting is replaced (it names an older document); one is never dropped behind a busy
+    // worker — the running worker takes the newest when it finishes (RunStoreCacheWriter).
+    storeCachePending_ = StoreCacheRequest{source, carriedUserData, schema, corpusSeq};
+    if (storeCacheBusy_) return;
+    // A worker that has finished leaves its std::thread joinable until here (it cleared storeCacheBusy_ under this same
+    // mutex and only returns after that, so this join waits at most for its last instruction). NOT JoinStoreCacheWriter:
+    // that takes storeCacheMutex_, which this already holds.
+    if (storeCacheThread_.joinable()) storeCacheThread_.join();
+    storeCacheBusy_ = true;
+    storeCacheThread_ = std::thread([this] { RunStoreCacheWriter(); });
+}
+
+void BibleEngine::JoinStoreCacheWriter() {
+    std::thread worker;
+    {
+        std::lock_guard<std::mutex> lock(storeCacheMutex_);
+        worker = std::move(storeCacheThread_);
+    }
+    if (worker.joinable()) worker.join();
+}
+
+void BibleEngine::RunStoreCacheWriter() {
+    for (;;) {
+        StoreCacheRequest request;
+        {
+            std::lock_guard<std::mutex> lock(storeCacheMutex_);
+            if (!storeCachePending_) {
+                storeCacheBusy_ = false;
+                return;
+            }
+            request = *storeCachePending_;
+            storeCachePending_.reset();
+        }
+        std::vector<BiblePtr> corpus;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            // THE RULE: the cache describes the stamped document or nothing. The corpus moved since that document was
+            // read or built, so bibles_ is no longer what it says — skip; the save that moved it brings its own request.
+            if (corpusSeq_ != request.corpusSeq) continue;
+            corpus.reserve(bibles_.size());
+            for (const auto& [id, bible] : bibles_) corpus.push_back(bible);   // pointers only: encoded below, unlocked
+        }
+        // Encoded straight from the shared Bibles, with no lock held. Not through SerializedFor: this is the one cache a
+        // launch that had to parse the JSON leaves the next one, and keeping its pieces in memory for a save that may
+        // never come would only cost memory.
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<std::vector<std::uint8_t>> items;
+        items.reserve(corpus.size());
+        for (const BiblePtr& bible : corpus) items.push_back(storecache::EncodeBible(*bible));
+        std::vector<const std::vector<std::uint8_t>*> parts;
+        parts.reserve(items.size());
+        for (const auto& item : items) parts.push_back(&item);
+        const std::vector<std::uint8_t> payload = storecache::Assemble(parts, request.carriedUserData, request.schema);
+        const long long encodeMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        // Published with the stamp of the file it was encoded for. Should a newer save land between the encode and
+        // this write, the manifest names the older file — the startup check (size + mtime) refuses it and the JSON is
+        // read; the newer save's own request then replaces it.
+        if (auto published = storeCache_->Publish(payload, request.source); !published.ok())
+            Logger::Instance().Warning("BibleEngine: CBOR cache not written: " + published.error().message,
+                                       "BibleEngine");
+        else
+            Logger::Instance().Info(std::format("BibleEngine: CBOR cache written ({} bytes, encoded in {} ms) in the "
+                                                "background", payload.size(), encodeMs),
+                                    "BibleEngine");
+    }
+}
+
+// ---- the saved search index (see the header) -----------------------------------------------------------------------
+bool BibleEngine::LoadSavedSearchIndex(const std::vector<BiblePtr>& bibles) {
+    if (!searchCache_) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    cache::CacheManifest manifest;
+    std::string whyNot;
+    // The store file on disk is the one this index was saved against (size + mtime: two stats), and its bytes are whole.
+    if (!searchCache_->Matches(&manifest, &whyNot)) {
+        Logger::Instance().Info("BibleEngine: saved search index not used (" + whyNot + "): indexing the Bibles",
+                                "BibleEngine");
+        return false;
+    }
+    auto payload = searchCache_->ReadPayload(manifest);
+    if (!payload.ok()) {
+        searchCache_->Discard();
+        return false;
+    }
+    const std::vector<std::uint8_t>& bytes = payload.value();
+    auto loaded = search::SearchEngine::Instance().ImportDocuments(
+        std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    if (!loaded.ok()) {
+        // Another tokenizer build (an app update) or damage: index the normal way; a new one is saved after.
+        Logger::Instance().Info("BibleEngine: " + loaded.error().message + ": indexing the Bibles", "BibleEngine");
+        searchCache_->Discard();
+        return false;
+    }
+    for (const BiblePtr& b : bibles)
+        (void)EventBus::Instance().Publish(events::BibleIndexed{b->metadata.id, b->verses.size()});
+    Logger::Instance().Info(
+        std::format("BibleEngine: search index loaded from the saved copy in {} ms ({} verse documents, {} bytes) — "
+                    "no re-index",
+                    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count(),
+                    loaded.value(), bytes.size()),
+        "BibleEngine");
+    return true;
+}
+
+void BibleEngine::SaveSearchIndex() {
+    if (!searchCache_) return;
+    StoreOnDisk disk;
+    {
+        std::lock_guard<std::mutex> lock(storeCacheMutex_);
+        disk = storeOnDisk_;
+    }
+    if (!disk.known) return;
+    const auto corpusIs = [this](std::uint64_t seq) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return corpusSeq_ == seq;
+    };
+    // THE RULE: the saved index describes the Bibles in the store file it is stamped with, or it is not saved. Checked
+    // before and after the export: a corpus change in between means the index is mid-update for a newer store.
+    if (!corpusIs(disk.corpusSeq)) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::vector<std::uint8_t> bytes = search::SearchEngine::Instance().ExportDocuments("bible");
+    if (!corpusIs(disk.corpusSeq)) return;
+    if (auto published = searchCache_->Publish(bytes, disk.stamp); !published.ok())
+        Logger::Instance().Warning("BibleEngine: search index not saved: " + published.error().message, "BibleEngine");
+    else
+        Logger::Instance().Info(
+            std::format("BibleEngine: search index saved for the next launch ({} bytes, {} ms)", bytes.size(),
+                        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
+                            .count()),
+            "BibleEngine");
+}
+
+void BibleEngine::ScheduleSearchIndexSave() {
+    std::lock_guard<std::mutex> lock(searchSaveMutex_);
+    if (searchSaveThread_.joinable()) searchSaveThread_.join();   // the previous save (a fraction of a second) first
+    searchSaveThread_ = std::thread([this] { SaveSearchIndex(); });
+}
+
+void BibleEngine::JoinSearchIndexSave() {
+    std::thread worker;
+    {
+        std::lock_guard<std::mutex> lock(searchSaveMutex_);
+        worker = std::move(searchSaveThread_);
+    }
+    if (worker.joinable()) worker.join();
+}
+
 void BibleEngine::PumpSlot(WriteSlot& slot, Snapshot snap, bool sidecar)
 {
     {
@@ -774,7 +1103,7 @@ void BibleEngine::PumpSlot(WriteSlot& slot, Snapshot snap, bool sidecar)
             slot.pending = Snapshot{};
         }
         const Result<void> written = sidecar ? WriteUserDataFile(take.json)
-                                             : WriteStoreFile(take.json);
+                                             : WriteStoreFile(take);
         if (!written.ok()) {
             Logger::Instance().Warning(
                 sidecar ? ("BibleEngine: user-data store save failed: " + written.error().message)
@@ -924,12 +1253,11 @@ size_t BibleEngine::BibleCount() const {
 // Lookup
 // ---------------------------------------------------------------------------
 Result<BibleVersion> BibleEngine::GetBible(std::string_view bibleId) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = bibles_.find(std::string(bibleId));
-    if (it == bibles_.end())
+    const BiblePtr bible = FindBible(bibleId);   // the pointer under the lock; the copy below is made after it
+    if (!bible)
         return Error::Make(Err::Bible_NotFound, "BibleEngine",
                            "bible not found: " + std::string(bibleId));
-    return it->second;
+    return *bible;
 }
 
 Result<BibleBook> BibleEngine::GetBook(std::string_view bibleId, std::string_view bookId) const {
@@ -940,7 +1268,7 @@ Result<BibleBook> BibleEngine::GetBook(std::string_view bibleId, std::string_vie
     if (it == bibles_.end())
         return Error::Make(Err::Bible_NotFound, "BibleEngine",
                            "bible not found: " + std::string(bibleId));
-    for (const auto& b : it->second.books)
+    for (const auto& b : it->second->books)
         if (b.id == bookId) return b;
     return Error::Make(Err::Bible_NotFound, "BibleEngine",
                        "book not found: " + std::string(bookId));
@@ -948,14 +1276,20 @@ Result<BibleBook> BibleEngine::GetBook(std::string_view bibleId, std::string_vie
 
 Result<std::vector<BibleVerse>> BibleEngine::GetPassage(std::string_view bibleId,
                                                         const PassageRef& ref) const {
-    auto bible = GetBible(bibleId);
-    if (!bible.ok()) return bible.error();
+    // THE SHARED BIBLE, NOT A COPY OF IT: this used to copy the whole translation (every chapter and verse, under the
+    // lock) to hand back a few verses — on every reference search and scripture lookup. The pointer is taken under the
+    // lock and the verses are read after it; the Bible behind it never changes.
+    const BiblePtr found = FindBible(bibleId);
+    if (!found)
+        return Error::Make(Err::Bible_NotFound, "BibleEngine",
+                           "bible not found: " + std::string(bibleId));
+    const BibleVersion& bible = *found;
     if (!ref.Valid())
         return Error::Make(Err::Bible_InvalidReference, "BibleEngine", "invalid reference");
 
     std::vector<BibleVerse> out;
     if (ref.IsWholeBook()) {
-        for (const auto& [key, ch] : bible.value().chapters) {
+        for (const auto& [key, ch] : bible.chapters) {
             if (key.starts_with(ref.bookId + "."))
                 out.insert(out.end(), ch.verses.begin(), ch.verses.end());
         }
@@ -964,8 +1298,8 @@ Result<std::vector<BibleVerse>> BibleEngine::GetPassage(std::string_view bibleId
                                "book not found: " + ref.bookId);
         return out;
     }
-    auto chIt = bible.value().chapters.find(std::format("{}.{}", ref.bookId, ref.chapter));
-    if (chIt == bible.value().chapters.end())
+    auto chIt = bible.chapters.find(std::format("{}.{}", ref.bookId, ref.chapter));
+    if (chIt == bible.chapters.end())
         return Error::Make(Err::Bible_NotFound, "BibleEngine",
                            "chapter not found: " + ref.ToString());
     if (ref.IsWholeChapter()) return chIt->second.verses;
@@ -995,7 +1329,7 @@ Result<TranslationMetadata> BibleEngine::Metadata(std::string_view bibleId) cons
     auto it = bibles_.find(std::string(bibleId));
     if (it == bibles_.end())
         return Error::Make(Err::Bible_NotFound, "BibleEngine", "bible not found: " + std::string(bibleId));
-    return it->second.metadata;
+    return it->second->metadata;
 }
 
 Result<std::vector<BookOutline>> BibleEngine::Outline(std::string_view bibleId) const {
@@ -1005,10 +1339,10 @@ Result<std::vector<BookOutline>> BibleEngine::Outline(std::string_view bibleId) 
         return Error::Make(Err::Bible_NotFound, "BibleEngine", "bible not found: " + std::string(bibleId));
     // The chapters are keyed "GEN.10" (sorted as text), so group them per book and order them as numbers.
     std::map<std::string, std::vector<std::pair<int, int>>, std::less<>> perBook;
-    for (const auto& [key, chapter] : it->second.chapters)
+    for (const auto& [key, chapter] : it->second->chapters)
         perBook[chapter.bookId].emplace_back(chapter.number, static_cast<int>(chapter.verses.size()));
     std::vector<BookOutline> out;
-    for (const BibleBook& book : it->second.books) {
+    for (const BibleBook& book : it->second->books) {
         auto found = perBook.find(book.id);
         if (found == perBook.end() || found->second.empty()) continue;   // a book the Bible does not contain
         std::sort(found->second.begin(), found->second.end());
@@ -1028,8 +1362,8 @@ Result<BibleChapter> BibleEngine::GetChapter(std::string_view bibleId, std::stri
     auto it = bibles_.find(std::string(bibleId));
     if (it == bibles_.end())
         return Error::Make(Err::Bible_NotFound, "BibleEngine", "bible not found: " + std::string(bibleId));
-    auto ch = it->second.chapters.find(std::format("{}.{}", bookId, chapter));
-    if (ch == it->second.chapters.end())
+    auto ch = it->second->chapters.find(std::format("{}.{}", bookId, chapter));
+    if (ch == it->second->chapters.end())
         return Error::Make(Err::Bible_NotFound, "BibleEngine", std::format("chapter not found: {} {}", bookId, chapter));
     return ch->second;
 }
@@ -1039,7 +1373,7 @@ Result<size_t> BibleEngine::VerseCount(std::string_view bibleId) const {
     auto it = bibles_.find(std::string(bibleId));
     if (it == bibles_.end())
         return Error::Make(Err::Bible_NotFound, "BibleEngine", "bible not found: " + std::string(bibleId));
-    return it->second.verses.size();
+    return it->second->verses.size();
 }
 
 // ---------------------------------------------------------------------------
@@ -1050,9 +1384,9 @@ std::vector<BibleBook> BibleEngine::BooksFor(std::string_view bibleId) const {
     if (!bibleId.empty()) {
         const auto it = bibles_.find(std::string(bibleId));
         if (it != bibles_.end())
-            return it->second.books;   // (the books only: not a copy of every verse first)
+            return it->second->books;   // (the books only: not a copy of every verse first)
     }
-    if (!bibles_.empty()) return bibles_.begin()->second.books;
+    if (!bibles_.empty()) return bibles_.begin()->second->books;
     return {};
 }
 
@@ -1235,9 +1569,10 @@ Result<std::vector<ParallelVerse>> BibleEngine::Compare(
 // ---------------------------------------------------------------------------
 Result<std::string> BibleEngine::Format(std::string_view bibleId, const PassageRef& ref,
                                         const FormatOptions& options) const {
-    auto bible = GetBible(bibleId);
-    if (!bible.ok()) return bible.error();
-    return BibleFormatter::Format(bible.value(), ref, options);
+    const BiblePtr bible = FindBible(bibleId);   // read in place: no copy of the translation to format a passage
+    if (!bible)
+        return Error::Make(Err::Bible_NotFound, "BibleEngine", "bible not found: " + std::string(bibleId));
+    return BibleFormatter::Format(*bible, ref, options);
 }
 
 // ---------------------------------------------------------------------------
@@ -1384,13 +1719,13 @@ std::vector<std::string> BibleEngine::CollectionNames() const {
 // ---------------------------------------------------------------------------
 Result<std::vector<CrossReference>> BibleEngine::CrossReferences(std::string_view bibleId,
                                                                  const PassageRef& ref) const {
-    auto bible = GetBible(bibleId);
-    if (!bible.ok()) return bible.error();
+    const BiblePtr bible = FindBible(bibleId);   // read in place: no copy of the translation
+    if (!bible) return Error::Make(Err::Bible_NotFound, "BibleEngine", "bible not found: " + std::string(bibleId));
     if (ref.IsWholeBook() || ref.IsWholeChapter()) {
         std::vector<CrossReference> out;
         if (ref.IsWholeChapter()) {
-            auto chIt = bible.value().chapters.find(std::format("{}.{}", ref.bookId, ref.chapter));
-            if (chIt == bible.value().chapters.end()) return out;
+            auto chIt = bible->chapters.find(std::format("{}.{}", ref.bookId, ref.chapter));
+            if (chIt == bible->chapters.end()) return out;
             for (const auto& v : chIt->second.verses)
                 out.insert(out.end(), v.crossRefs.begin(), v.crossRefs.end());
         }

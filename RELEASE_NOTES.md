@@ -105,6 +105,9 @@
 - **A new install always has your shows, Bibles and The Table.** The installer offered "Install for all users", and on a
   computer that asks for an administrator account that put the shows, Bibles and sermon library into the
   administrator's folders — so the app opened with an empty library. The installer now always installs for you.
+- **"Change group…" on the Edit screen names the slide.** Picking a group now also gives the slide its numbered title —
+  "Verse", or "Verse 2" for the second verse in the show — with your own group names too, and the slide list shows it at
+  once. Before, only the group changed, the list kept the old title, and a later edit could put the old group back.
 - **Text set to fit its box now fits on the outputs too.** On NDI and the output screens a long slide could run out of
   the top and bottom of its box while the monitors showed it fitting; the outputs now size it exactly as the
   monitors do.

@@ -1102,11 +1102,18 @@ void TestTheTableCache() {
         CHECK(lib->Books().size() == 2);
     }
 
-    // 2. A NOTE RE-KEYS THE CACHE: the paragraph text did not change, so the next launch still maps.
+    // 2. A NOTE DOES NOT TOUCH THE LIBRARY FILE: it goes to the small notes file beside it, so the library (and the cache
+    //    keyed on it) are exactly as they were, and the next launch still maps.
+    const std::string notesFile = dir + "/table.userdata.json";
     {
         auto lib = lib::TheTableLibrary::Open(file);
         CHECK(lib->LoadedFromCache());
+        const auto sizeBefore = std::filesystem::file_size(file);
+        const auto timeBefore = std::filesystem::last_write_time(file);
         CHECK(lib->AddNote("Y1953", 1, 1, "a note to keep").ok());
+        CHECK(lib->SetHighlight("Y1953", 1, 2, true).ok());
+        CHECK(std::filesystem::file_size(file) == sizeBefore && std::filesystem::last_write_time(file) == timeBefore);
+        CHECK(exists(notesFile));
     }
     {
         auto lib = lib::TheTableLibrary::Open(file);
@@ -1115,6 +1122,34 @@ void TestTheTableCache() {
         CHECK(notes.ok() && notes.value().size() == 1);
         if (notes.ok() && !notes.value().empty())
             CHECK(notes.value().front().text == "a note to keep");
+        CHECK(lib->IsHighlighted("Y1953", 1, 2).ok() && lib->IsHighlighted("Y1953", 1, 2).value());
+    }
+    // 2b. A LIBRARY FROM BEFORE THE SPLIT: notes only inside the library file, no notes file. The open reads them from the
+    //     library (once), writes the notes file, and the next open — still from the cache — has them from that file.
+    {
+        std::filesystem::remove(notesFile);
+        {
+            std::ifstream in(file, std::ios::binary);
+            std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const size_t close = body.rfind('}');
+            CHECK(close != std::string::npos);
+            body.insert(close, ",\"notes\":[{\"id\":\"n1\",\"ref\":\"r\",\"bookId\":\"Y1953\",\"chapter\":1,\"verse\":1,"
+                               "\"text\":\"from the old layout\",\"createdMs\":1,\"modifiedMs\":1}],\"highlights\":[\"Y1953:1:1\"]");
+            WriteFileBytes(file, body);
+        }
+        {
+            auto lib = lib::TheTableLibrary::Open(file);   // the library changed: parsed, and the notes file written
+            auto notes = lib->Notes();
+            CHECK(notes.ok() && notes.value().size() == 1 && notes.value().front().text == "from the old layout");
+            CHECK(exists(notesFile));
+        }
+        {
+            auto lib = lib::TheTableLibrary::Open(file);
+            CHECK(lib->LoadedFromCache());
+            auto notes = lib->Notes();
+            CHECK(notes.ok() && notes.value().size() == 1 && notes.value().front().text == "from the old layout");
+            CHECK(lib->IsHighlighted("Y1953", 1, 1).ok() && lib->IsHighlighted("Y1953", 1, 1).value());
+        }
     }
 
     // 3. A TORN PAYLOAD IS DISCARDED, not trusted (half the bytes, the key still naming the whole).

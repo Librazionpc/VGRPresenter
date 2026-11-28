@@ -120,6 +120,8 @@ message(STATUS "PresentationEngine target: ${CMAKE_SYSTEM_NAME} "
 set(BPS_CORE_SOURCES
     ${BPS_ROOT}/core/logging/Logger.cpp
     ${BPS_ROOT}/core/recovery/DocumentRecovery.cpp
+    ${BPS_ROOT}/core/cache/Cbor.cpp
+    ${BPS_ROOT}/core/cache/CborCache.cpp
     ${BPS_ROOT}/core/config/ConfigurationManager.cpp
     ${BPS_ROOT}/core/services/ServiceManager.cpp
     ${BPS_ROOT}/core/events/EventBus.cpp
@@ -271,6 +273,7 @@ set(BPS_CORE_SOURCES
     ${BPS_ROOT}/modules/xml/Xml.cpp
     # Bible Engine (Phase 12, docs/specs/24)
     ${BPS_ROOT}/modules/bible/BibleEngine.cpp
+    ${BPS_ROOT}/modules/bible/BibleStoreCache.cpp
     ${BPS_ROOT}/modules/bible/BibleProviders.cpp
     ${BPS_ROOT}/modules/bible/ReferenceResolver.cpp
     ${BPS_ROOT}/modules/bible/BibleFormatter.cpp

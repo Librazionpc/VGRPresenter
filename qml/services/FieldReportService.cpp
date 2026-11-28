@@ -662,16 +662,16 @@ void FieldReportService::exportReport(const QString &note)
         s << "\n## What the operator said\n\n" << (facts.note.isEmpty() ? QStringLiteral("(nothing)") : facts.note) << "\n";
 
         // WHAT WENT WRONG, counted all session (the shipped app's quiet log does not keep most of these lines).
-        const Totals &t = facts.totals;
+        const Totals &tot = facts.totals;
         s << "\n## Problems this session\n\n";
         s << "| what | count |\n|---|---|\n";
-        s << "| interface hitches (late by 0.25 s or more) | " << t.stalls << " |\n";
-        s << "| interface freezes (late by 1 s or more) | " << t.freezes << " |\n";
-        s << "| interface hangs (watchdog: stopped for seconds) | " << t.hangs << " |\n";
-        s << "| reading walk held or refused (a press that did not move the text) | " << t.scroll << " |\n";
-        s << "| outputs behind (NDI too slow, short of its rate, live feed stopped) | " << t.output << " |\n";
-        s << "| errors in the log | " << t.errors << " |\n";
-        s << "| warnings in the log | " << t.warnings << " |\n";
+        s << "| interface hitches (late by 0.25 s or more) | " << tot.stalls << " |\n";
+        s << "| interface freezes (late by 1 s or more) | " << tot.freezes << " |\n";
+        s << "| interface hangs (watchdog: stopped for seconds) | " << tot.hangs << " |\n";
+        s << "| reading walk held or refused (a press that did not move the text) | " << tot.scroll << " |\n";
+        s << "| outputs behind (NDI too slow, short of its rate, live feed stopped) | " << tot.output << " |\n";
+        s << "| errors in the log | " << tot.errors << " |\n";
+        s << "| warnings in the log | " << tot.warnings << " |\n";
         if (!problems.isEmpty()) {
             const QStringList lines = QString::fromUtf8(problems).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
             s << "\nThe newest problem lines (all of them are in problems.log):\n\n";

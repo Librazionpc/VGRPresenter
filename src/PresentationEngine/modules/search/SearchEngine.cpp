@@ -1011,6 +1011,22 @@ Result<std::string> SearchEngine::ExportIndex() const {
     return storage_.Snapshot();
 }
 
+std::vector<uint8_t> SearchEngine::ExportDocuments(std::string_view type) const {
+    return storage_.ExportType(type);
+}
+
+Result<size_t> SearchEngine::ImportDocuments(std::string_view bytes) {
+    auto r = storage_.ImportType(bytes);
+    if (!r.ok()) return r;
+    indexedDocs_.fetch_add(r.value());
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (cacheSuspend_ == 0) cache_.clear();
+    }
+    (void)EventBus::Instance().Publish(events::SearchIndexUpdated{storage_.DocumentCount(), storage_.TermCount()});
+    return r;
+}
+
 Result<size_t> SearchEngine::ImportIndex(std::string_view json) {
     auto r = storage_.Restore(json);
     if (r.ok())

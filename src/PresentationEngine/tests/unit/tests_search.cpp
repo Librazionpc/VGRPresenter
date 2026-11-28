@@ -66,6 +66,79 @@ void TestIndexStoragePostings() {
     CHECK(again.Shutdown().ok());
 }
 
+// THE SAVED INDEX (ExportType / ImportType — what the Bible loads at startup instead of re-indexing): a type's part of
+// the index, saved and loaded back with no tokenizing, must answer EXACTLY as the freshly indexed one does; another
+// type's postings stay out; damaged bytes and a document already indexed are refused with nothing changed.
+void TestIndexStorageSavedType() {
+    namespace sx = bps::search;
+    const auto verse = [](std::string id, std::string text, std::string bible) {
+        sx::SearchDocument d;
+        d.id = std::move(id);
+        d.type = "bible";
+        d.title = "John 3:16";
+        d.content = std::move(text);
+        d.author = bible;
+        d.language = "en";
+        d.source = std::move(bible);
+        d.metadata["k"] = "v";
+        d.tags = {"t1"};
+        return d;
+    };
+    sx::IndexStorage fresh;
+    CHECK(fresh.Initialize().ok());
+    sx::SearchDocument song;
+    song.id = "song:1";
+    song.type = "song";
+    song.content = "grace grace amazing";
+    CHECK(fresh.Upsert(song) > 0);                                   // another type, sharing a word
+    CHECK(fresh.Upsert(verse("bible:KJV:JHN:3:16", "For God so loved the world, that he gave", "KJV")) > 0);
+    CHECK(fresh.Upsert(verse("bible:KJV:JHN:3:17", "For God sent not his Son into the world", "KJV")) > 0);
+    CHECK(fresh.Upsert(verse("bible:KJV:EPH:2:8", "For by grace are ye saved through faith; grace", "KJV")) > 0);
+
+    const std::vector<uint8_t> saved = fresh.ExportType("bible");
+    CHECK(!saved.empty());
+    const std::string_view bytes(reinterpret_cast<const char*>(saved.data()), saved.size());
+
+    sx::IndexStorage loaded;
+    CHECK(loaded.Initialize().ok());
+    CHECK(loaded.Upsert(song) > 0);                                  // the song is indexed the normal way first
+    auto imported = loaded.ImportType(bytes);
+    CHECK(imported.ok() && imported.value() == 3);
+    CHECK(loaded.DocumentCount() == fresh.DocumentCount());
+    CHECK(loaded.TotalPostings() == fresh.TotalPostings());
+    for (const char* term : {"god", "world", "grace", "faith", "loved", "saved", "amazing", "for", "john"}) {
+        CHECK(loaded.DfOf(term) == fresh.DfOf(term));
+        auto a = fresh.LookupTf(term);
+        auto b = loaded.LookupTf(term);
+        const auto byId = [](const sx::IndexStorage::TermTf& x, const sx::IndexStorage::TermTf& y) { return x.docId < y.docId; };
+        std::sort(a.begin(), a.end(), byId);
+        std::sort(b.begin(), b.end(), byId);
+        CHECK(a.size() == b.size());
+        for (size_t i = 0; i < a.size() && i < b.size(); ++i) CHECK(a[i].docId == b[i].docId && a[i].tf == b[i].tf);
+    }
+    const auto doc = loaded.GetDocument("bible:KJV:EPH:2:8");
+    CHECK(doc.ok() && doc.value().content == "For by grace are ye saved through faith; grace" && doc.value().type == "bible"
+          && doc.value().source == "KJV" && doc.value().metadata.count("k") == 1 && doc.value().tags.size() == 1);
+    CHECK(loaded.Corpus().totalTokens == fresh.Corpus().totalTokens);   // BM25's length normalisation
+
+    // Another type's postings are not in the saved copy: a loaded index with no song has no "amazing" at all.
+    sx::IndexStorage onlyBible;
+    CHECK(onlyBible.Initialize().ok());
+    CHECK(onlyBible.ImportType(bytes).ok());
+    CHECK(onlyBible.DocumentCount() == 3 && onlyBible.DfOf("amazing") == 0 && onlyBible.DfOf("grace") == 1);
+
+    // Refused, nothing changed: the same documents again; damaged bytes; nothing at all.
+    CHECK(!loaded.ImportType(bytes).ok());
+    CHECK(loaded.DocumentCount() == 4);
+    std::string damaged(bytes);
+    damaged.resize(damaged.size() / 2);
+    sx::IndexStorage empty;
+    CHECK(empty.Initialize().ok());
+    CHECK(!empty.ImportType(damaged).ok() && empty.DocumentCount() == 0);
+    CHECK(!empty.ImportType("").ok() && empty.DocumentCount() == 0);
+    CHECK(fresh.Shutdown().ok() && loaded.Shutdown().ok() && onlyBible.Shutdown().ok() && empty.Shutdown().ok());
+}
+
 void TestSearchIndexing() {
     auto& eng = s::SearchEngine::Instance();
     CHECK(eng.Initialize().ok());

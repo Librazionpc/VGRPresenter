@@ -1,5 +1,6 @@
 #include "modules/search/IndexStorage.hpp"
 
+#include "core/cache/Cbor.hpp"
 #include "core/config/Json.hpp"
 
 #include <algorithm>
@@ -438,5 +439,200 @@ Result<size_t> IndexStorage::Restore(std::string_view json) {
         terms += UpsertLocked(doc);
     }
     return terms;
+}
+
+// ---------------------------------------------------------------------------
+// The saved copy of one document type (ExportType / ImportType)
+// ---------------------------------------------------------------------------
+namespace {
+constexpr uint64_t kSavedFormat = 1;
+constexpr size_t kMaxText = 64u << 20;   // a damaged length must not ask for more than any real field holds
+} // namespace
+
+std::string_view IndexStorage::BuildId() {
+    // THIS FILE holds the tokenizer (Tokenize / AllFields above): its build time changes whenever it — or anything it
+    // includes — is rebuilt, so a saved index is used only by the build of the tokenizer that made it. A shipped release
+    // therefore re-indexes once after an update, and never again until the Bibles change.
+    static const std::string id = std::string("tok1 ") + __DATE__ + " " + __TIME__;
+    return id;
+}
+
+std::vector<uint8_t> IndexStorage::ExportType(std::string_view type) const {
+    std::shared_lock lock(mutex_);
+    std::vector<const DocRecord*> docs;
+    std::unordered_map<uint32_t, uint32_t> localOf;   // a document's slot -> its place in `docs`
+    for (const auto& [id, rec] : documents_) {
+        if (rec.doc.type != type) continue;
+        localOf.emplace(rec.ordinal, static_cast<uint32_t>(docs.size()));
+        docs.push_back(&rec);
+    }
+    // Each term's postings for these documents only, by their place in `docs` (another source's postings stay out).
+    std::vector<std::pair<const std::string*, std::vector<std::pair<uint32_t, uint32_t>>>> terms;
+    for (const auto& [term, list] : index_) {
+        std::vector<std::pair<uint32_t, uint32_t>> mine;
+        for (const PostingEntry& e : list)
+            if (const auto it = localOf.find(e.ordinal); it != localOf.end()) mine.emplace_back(it->second, e.frequency);
+        if (!mine.empty()) terms.emplace_back(&term, std::move(mine));
+    }
+    cache::CborWriter w;
+    w.Map(5);
+    w.Text("v");
+    w.UInt(kSavedFormat);
+    w.Text("build");
+    w.Text(BuildId());
+    w.Text("type");
+    w.Text(type);
+    w.Text("docs");
+    w.Array(docs.size());
+    for (const DocRecord* rec : docs) {
+        const SearchDocument& d = rec->doc;
+        w.Array(15);
+        w.Text(d.id);
+        w.Text(d.title);
+        w.Text(d.content);
+        w.Text(d.author);
+        w.Text(d.language);
+        w.Text(d.source);
+        w.Text(d.version);
+        w.Int(d.createdMs);
+        w.Int(d.modifiedMs);
+        w.Int(d.rankBoost);
+        w.Array(d.tags.size());
+        for (const auto& t : d.tags) w.Text(t);
+        w.Array(d.keywords.size());
+        for (const auto& k : d.keywords) w.Text(k);
+        w.Array(d.relatedIds.size());
+        for (const auto& r : d.relatedIds) w.Text(r);
+        w.Array(d.metadata.size() * 2);
+        for (const auto& [k, v] : d.metadata) { w.Text(k); w.Text(v); }
+        w.UInt(rec->tokenCount);
+    }
+    w.Text("terms");
+    w.Array(terms.size());
+    for (const auto& [term, mine] : terms) {
+        w.Array(2);
+        w.Text(*term);
+        w.Array(mine.size() * 2);   // flat: place, frequency, place, frequency…
+        for (const auto& [local, freq] : mine) { w.UInt(local); w.UInt(freq); }
+    }
+    return w.Take();
+}
+
+Result<size_t> IndexStorage::ImportType(std::string_view bytes) {
+    const auto refuse = [](std::string why) {
+        return Error::Make(Err::Search_CorruptIndex, "IndexStorage", "saved index not used: " + std::move(why));
+    };
+    // ---- read everything first: nothing reaches the index unless all of it decodes ----
+    cache::CborReader r(bytes);
+    if (!r.EnterMap(5)) return refuse("not a saved index");
+    std::string type;
+    std::vector<DocRecord> docs;
+    std::vector<std::pair<std::string, std::vector<std::pair<uint32_t, uint32_t>>>> terms;
+    int seen = 0;
+    while (r.Next()) {
+        const std::string key = r.Text(16);
+        if (!r.Next()) return refuse("truncated");
+        if (key == "v") {
+            if (r.UInt() != kSavedFormat) return refuse("another format");
+        } else if (key == "build") {
+            if (r.Text(256) != BuildId()) return refuse("made by another build of the tokenizer");
+        } else if (key == "type") {
+            type = r.Text(256);
+        } else if (key == "docs") {
+            uint64_t n = 0;
+            if (!r.EnterArray(&n) || n > 50'000'000) return refuse("damaged documents");
+            docs.reserve(static_cast<size_t>(n));
+            const auto strings = [&r](std::vector<std::string>& out) {
+                uint64_t k = 0;
+                if (!r.Next() || !r.EnterArray(&k) || k > 1'000'000) return false;
+                for (uint64_t i = 0; i < k; ++i) { if (!r.Next()) return false; out.push_back(r.Text(kMaxText)); }
+                return !r.Next();   // the array's end
+            };
+            for (uint64_t i = 0; i < n; ++i) {
+                uint64_t fields = 0;
+                if (!r.Next() || !r.EnterArray(&fields) || fields != 15) return refuse("damaged document");
+                DocRecord rec;
+                SearchDocument& d = rec.doc;
+                d.type = type;
+                r.Next(); d.id = r.Text(kMaxText);
+                r.Next(); d.title = r.Text(kMaxText);
+                r.Next(); d.content = r.Text(kMaxText);
+                r.Next(); d.author = r.Text(kMaxText);
+                r.Next(); d.language = r.Text(kMaxText);
+                r.Next(); d.source = r.Text(kMaxText);
+                r.Next(); d.version = r.Text(kMaxText);
+                r.Next(); d.createdMs = r.Int();
+                r.Next(); d.modifiedMs = r.Int();
+                r.Next(); d.rankBoost = r.Int();
+                if (!strings(d.tags) || !strings(d.keywords) || !strings(d.relatedIds)) return refuse("damaged document");
+                std::vector<std::string> meta;
+                if (!strings(meta) || meta.size() % 2 != 0) return refuse("damaged document");
+                for (size_t m = 0; m < meta.size(); m += 2) d.metadata[meta[m]] = meta[m + 1];
+                r.Next(); rec.tokenCount = static_cast<size_t>(r.UInt());
+                if (r.Next() || !r.ok() || d.id.empty()) return refuse("damaged document");   // the document's end
+                docs.push_back(std::move(rec));
+            }
+            if (r.Next()) return refuse("damaged documents");
+        } else if (key == "terms") {
+            uint64_t n = 0;
+            if (!r.EnterArray(&n) || n > 50'000'000) return refuse("damaged terms");
+            terms.reserve(static_cast<size_t>(n));
+            for (uint64_t i = 0; i < n; ++i) {
+                uint64_t two = 0, flat = 0;
+                if (!r.Next() || !r.EnterArray(&two) || two != 2) return refuse("damaged term");
+                r.Next();
+                std::string term = r.Text(4096);
+                if (!r.Next() || !r.EnterArray(&flat) || flat % 2 != 0) return refuse("damaged term");
+                std::vector<std::pair<uint32_t, uint32_t>> mine;
+                mine.reserve(static_cast<size_t>(flat / 2));
+                for (uint64_t j = 0; j < flat; j += 2) {
+                    r.Next(); const uint64_t local = r.UInt();
+                    r.Next(); const uint64_t freq = r.UInt();
+                    if (local >= docs.size() || freq > 0xFFFFFFFFu) return refuse("a posting names no document");
+                    mine.emplace_back(static_cast<uint32_t>(local), static_cast<uint32_t>(freq));
+                }
+                if (r.Next() || r.Next() || !r.ok()) return refuse("damaged term");   // the list's end, the pair's end
+                terms.emplace_back(std::move(term), std::move(mine));
+            }
+            if (r.Next()) return refuse("damaged terms");
+        } else {
+            return refuse("unknown field");
+        }
+        ++seen;
+    }
+    if (!r.ok() || !r.AtEnd() || seen != 5 || type.empty()) return refuse("damaged");
+
+    // ---- then into the index, as UpsertLocked would have put them (minus the tokenizing) ----
+    std::unique_lock lock(mutex_);
+    for (const DocRecord& rec : docs)
+        if (documents_.count(rec.doc.id)) return refuse("a saved document is already indexed");
+    std::vector<uint32_t> ordinalOf(docs.size());
+    for (size_t i = 0; i < docs.size(); ++i) {
+        DocRecord rec = std::move(docs[i]);
+        rec.lowerTitle = Lower(rec.doc.title);
+        rec.lowerContent = Lower(rec.doc.content);
+        totalTokens_ += rec.tokenCount;
+        uint32_t ord;
+        if (!freeSlots_.empty()) { ord = freeSlots_.back(); freeSlots_.pop_back(); }
+        else { ord = static_cast<uint32_t>(slots_.size()); slots_.push_back(nullptr); }
+        rec.ordinal = ord;
+        ordinalOf[i] = ord;
+        auto entry = documents_.try_emplace(rec.doc.id).first;
+        entry->second = std::move(rec);
+        slots_[ord] = &entry->first;
+    }
+    size_t postings = 0;
+    for (auto& [term, mine] : terms) {
+        auto& list = index_[term];
+        const bool appendOnly = list.empty();
+        for (const auto& [local, freq] : mine) list.push_back(PostingEntry{ordinalOf[local], freq});
+        postings += mine.size();
+        // A list is sorted by slot: appended in increasing slots it already is; a reused (lower) slot needs the sort.
+        if (!appendOnly || !std::is_sorted(list.begin(), list.end(),
+                                           [](const PostingEntry& a, const PostingEntry& b) { return a.ordinal < b.ordinal; }))
+            std::sort(list.begin(), list.end(),
+                      [](const PostingEntry& a, const PostingEntry& b) { return a.ordinal < b.ordinal; });
+    }
+    return docs.size();
 }
 } // namespace bps::search

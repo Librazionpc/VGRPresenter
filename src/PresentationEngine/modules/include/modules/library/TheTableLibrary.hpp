@@ -236,8 +236,32 @@ private:
     // With `replaceUnreadable`, a stored sermon of the same title that does not read as text (see ReadableText) is replaced.
     Result<std::string> AddCleanText(std::string_view fileName, const std::string& text, bool replaceUnreadable = false);
     // Writes a snapshot of the books to the library file. It takes no lock: it works on the copy it is given, so browsing is never
-    // held up behind a file write.
+    // held up behind a file write. The library file holds the SERMONS only: notes and highlights have their own file.
     Result<void> Persist(const std::vector<TheTableBook>& books) const;
+
+    // ---- NOTES AND HIGHLIGHTS: THEIR OWN SMALL FILE (<library without .json>.userdata.json) ------------------------
+    // They used to ride the 110 MB library file, so a note or a highlight rewrote all of it (seconds) and re-keyed the
+    // cache, and every cached launch still READ the whole library and walked it just to find those two sections. Now:
+    // a note or a highlight writes only this file, the library file (and its cache) is untouched, and a cached launch
+    // reads this file instead of the library. A library from before the split still carries them: it is read once more,
+    // and Open() writes this file right after (the next launch is the fast one).
+    std::string UserDataPath() const;
+    // Writes notes_ and highlights_ to UserDataPath(): the newest snapshot always wins (one drainer writes; no lock is
+    // held across the file write — see the WriteSlot pattern in BibleEngine).
+    Result<void> SaveUserData() const;
+    std::string UserDataJsonLocked() const;   // MUST hold mutex_ (shared is enough)
+    // The two sections out of the user-data file, when it exists and reads; false = no such file (or damaged: set aside).
+    bool ReadUserDataFile(std::map<std::string, TableNote>& notes, std::map<std::string, bool>& highlights) const;
+    std::atomic<bool> userDataNeedsFile_{false};   // this load read them from the library file: Open() writes the file
+    struct UserDataSlot {
+        std::string pending;
+        uint64_t pendingSeq = 0;
+        uint64_t writtenSeq = 0;
+        bool inFlight = false;
+    };
+    mutable std::mutex userDataWriteMutex_;   // guards userDataSlot_ only (never held across the write)
+    mutable UserDataSlot userDataSlot_;
+    mutable std::atomic<uint64_t> userDataSeq_{0};
     std::string NextFilePath() const;
 
     // A READER-WRITER LOCK: a search scans the whole library (~100 MB) for seconds, and every other reader (the book index,
