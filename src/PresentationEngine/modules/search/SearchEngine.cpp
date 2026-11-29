@@ -1011,6 +1011,10 @@ Result<std::string> SearchEngine::ExportIndex() const {
     return storage_.Snapshot();
 }
 
+std::string SearchEngine::LastImportTiming() const {
+    return storage_.LastImportTiming();
+}
+
 std::vector<uint8_t> SearchEngine::ExportDocuments(std::string_view type) const {
     return storage_.ExportType(type);
 }

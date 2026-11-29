@@ -45,6 +45,15 @@
   hundreds of megabytes over an hour of reading. Sizes not used for a few seconds are now let go, and memory holds level.
 - **Going live uses less memory.** Previews nobody can see (the windows of NDI outputs, hidden monitor tiles) no longer
   hold full-size pictures — about 120 MB less with five outputs.
+- **A faster start.** The app no longer redoes work at every launch for things that have not changed. Scripture's search
+  is ready from a saved copy instead of being rebuilt verse by verse each time, and The Table opens about four times
+  faster: its notes and highlights now have a small file of their own, so the app no longer reads the whole sermon
+  library just to find them. Both are rebuilt only after you import or remove a Bible, after an update, or if a file is
+  damaged.
+- **Notes and highlights in The Table save instantly.** Each one used to rewrite the whole sermon library (over 100 MB);
+  now only the small notes file is written. Your existing notes move into it by themselves on the first start.
+- **Scripture lookups are lighter.** Showing a passage, searching for a reference or formatting verses no longer copies
+  the whole Bible each time.
 - **Going on air from Scripture and The Table is quicker.** The slide appears first; the record of what you read
   is kept a moment later, so it never slows the press.
 - **The Table opens much faster after its first visit.** It now remembers a ready-to-use copy of the sermon library,

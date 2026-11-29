@@ -1018,6 +1018,7 @@ bool BibleEngine::LoadSavedSearchIndex(const std::vector<BiblePtr>& bibles) {
         return false;
     }
     const std::vector<std::uint8_t>& bytes = payload.value();
+    const auto tRead = std::chrono::steady_clock::now();
     auto loaded = search::SearchEngine::Instance().ImportDocuments(
         std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
     if (!loaded.ok()) {
@@ -1026,13 +1027,16 @@ bool BibleEngine::LoadSavedSearchIndex(const std::vector<BiblePtr>& bibles) {
         searchCache_->Discard();
         return false;
     }
+    const auto tImport = std::chrono::steady_clock::now();
     for (const BiblePtr& b : bibles)
         (void)EventBus::Instance().Publish(events::BibleIndexed{b->metadata.id, b->verses.size()});
+    const auto tDone = std::chrono::steady_clock::now();
+    const auto ms = [](auto a, auto b) { return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
     Logger::Instance().Info(
-        std::format("BibleEngine: search index loaded from the saved copy in {} ms ({} verse documents, {} bytes) — "
-                    "no re-index",
-                    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count(),
-                    loaded.value(), bytes.size()),
+        std::format("BibleEngine: search index loaded from the saved copy in {} ms (read + check {} ms, load {} ms [{}], "
+                    "events {} ms; {} verse documents, {} bytes) — no re-index",
+                    ms(t0, tDone), ms(t0, tRead), ms(tRead, tImport),
+                    search::SearchEngine::Instance().LastImportTiming(), ms(tImport, tDone), loaded.value(), bytes.size()),
         "BibleEngine");
     return true;
 }

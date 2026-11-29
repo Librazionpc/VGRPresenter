@@ -4,6 +4,8 @@
 #include "core/config/Json.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <format>
 #include <cctype>
 #include <memory>
 #include <numeric>
@@ -522,6 +524,7 @@ Result<size_t> IndexStorage::ImportType(std::string_view bytes) {
     const auto refuse = [](std::string why) {
         return Error::Make(Err::Search_CorruptIndex, "IndexStorage", "saved index not used: " + std::move(why));
     };
+    const auto tStart = std::chrono::steady_clock::now();
     // ---- read everything first: nothing reaches the index unless all of it decodes ----
     cache::CborReader r(bytes);
     if (!r.EnterMap(5)) return refuse("not a saved index");
@@ -603,10 +606,13 @@ Result<size_t> IndexStorage::ImportType(std::string_view bytes) {
     if (!r.ok() || !r.AtEnd() || seen != 5 || type.empty()) return refuse("damaged");
 
     // ---- then into the index, as UpsertLocked would have put them (minus the tokenizing) ----
+    const auto tDecoded = std::chrono::steady_clock::now();
     std::unique_lock lock(mutex_);
+    const auto tLocked = std::chrono::steady_clock::now();
     for (const DocRecord& rec : docs)
         if (documents_.count(rec.doc.id)) return refuse("a saved document is already indexed");
     std::vector<uint32_t> ordinalOf(docs.size());
+    documents_.reserve(documents_.size() + docs.size());   // (no rehash per thousand documents)
     for (size_t i = 0; i < docs.size(); ++i) {
         DocRecord rec = std::move(docs[i]);
         rec.lowerTitle = Lower(rec.doc.title);
@@ -622,17 +628,28 @@ Result<size_t> IndexStorage::ImportType(std::string_view bytes) {
         slots_[ord] = &entry->first;
     }
     size_t postings = 0;
+    const auto bySlot = [](const PostingEntry& a, const PostingEntry& b) { return a.ordinal < b.ordinal; };
     for (auto& [term, mine] : terms) {
         auto& list = index_[term];
-        const bool appendOnly = list.empty();
+        const size_t before = list.size();
+        list.reserve(before + mine.size());
         for (const auto& [local, freq] : mine) list.push_back(PostingEntry{ordinalOf[local], freq});
         postings += mine.size();
-        // A list is sorted by slot: appended in increasing slots it already is; a reused (lower) slot needs the sort.
-        if (!appendOnly || !std::is_sorted(list.begin(), list.end(),
-                                           [](const PostingEntry& a, const PostingEntry& b) { return a.ordinal < b.ordinal; }))
-            std::sort(list.begin(), list.end(),
-                      [](const PostingEntry& a, const PostingEntry& b) { return a.ordinal < b.ordinal; });
+        // A list is sorted by slot. New slots come after every existing one, so appending keeps it sorted — the common
+        // case, and it costs nothing here. Only a reused (lower) slot breaks the order: then the appended part is sorted
+        // and merged in, in one linear pass. (Re-sorting every list a word already had — the shows share most of the
+        // Bible's words — made a startup load six times slower than the same load into an empty index.)
+        const auto mid = list.begin() + static_cast<std::ptrdiff_t>(before);
+        if (!std::is_sorted(mid, list.end(), bySlot)) std::sort(mid, list.end(), bySlot);
+        if (before > 0 && before < list.size() && bySlot(*mid, *(mid - 1)))
+            std::inplace_merge(list.begin(), mid, list.end(), bySlot);
     }
+    const auto msBetween = [](auto a, auto b) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
+    };
+    lastImportTiming_ = std::format("decode {} ms, waited for the index {} ms, inserted {} ms ({} postings)",
+                                    msBetween(tStart, tDecoded), msBetween(tDecoded, tLocked),
+                                    msBetween(tLocked, std::chrono::steady_clock::now()), postings);
     return docs.size();
 }
 } // namespace bps::search

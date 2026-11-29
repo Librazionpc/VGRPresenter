@@ -103,6 +103,7 @@ public:
     // tokenizing (see IndexStorage::ExportType). The Bible keeps one beside its store, used until the Bibles change.
     std::vector<uint8_t> ExportDocuments(std::string_view type) const;
     Result<size_t> ImportDocuments(std::string_view bytes);   // one cache wipe and one SearchIndexUpdated, not one per document
+    std::string LastImportTiming() const;                 // where the last ImportDocuments spent its time (for the log)
     Result<void> ValidateIndex();                        // health check
 
     // --- Events --------------------------------------------------------------------

@@ -93,6 +93,8 @@ public:
     // or name a document that is already indexed: the caller then indexes the documents the normal way.
     Result<size_t> ImportType(std::string_view bytes);
     static std::string_view BuildId();
+    // Where the last ImportType's time went ("decode … ms, waited for the index … ms, inserted … ms"), for the log line.
+    std::string LastImportTiming() const { return lastImportTiming_; }
 
     // Stats.
     size_t TotalPostings() const;
@@ -137,5 +139,6 @@ private:
     // source -> its sorted (word, document count) list; see SetVocabulary.
     std::map<std::string, std::vector<std::pair<std::string, uint32_t>>, std::less<>> vocabulary_;
     bool initialized_ = false;
+    std::string lastImportTiming_;   // (written by ImportType under mutex_; read after it returns, by the same caller)
 };
 } // namespace bps::search
