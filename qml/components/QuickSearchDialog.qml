@@ -5,7 +5,7 @@ ModalCard {
     id: root
 
     title: qsTr("Search")
-    subtitle: qsTr("Shows, slides, templates, overlays, settings, songs and Bible verses.")
+    subtitle: qsTr("Shows, Scripture, The Table, media, settings and more.")
     cardWidth: 640
     showFooter: false
 
@@ -24,7 +24,7 @@ ModalCard {
     }
 
     readonly property var kindInfo: ({
-        "bible":    { group: qsTr("Bible"),      badge: qsTr("BIBLE"),    color: "#e0b04a" },
+        "bible":    { group: qsTr("Scripture"),  badge: qsTr("BIBLE"),    color: "#e0b04a" },
         "show":     { group: qsTr("Shows"),      badge: qsTr("SHOW"),     color: Theme.accent },
         "slide":    { group: qsTr("Slides"),     badge: qsTr("SLIDE"),    color: "#4aa3e0" },
         "template": { group: qsTr("Templates"),  badge: qsTr("TEMPLATE"), color: "#4ac9a4" },
@@ -32,11 +32,74 @@ ModalCard {
         "category": { group: qsTr("Categories"), badge: qsTr("CATEGORY"), color: Theme.textSecondary },
         "setting":  { group: qsTr("Settings"),   badge: qsTr("SETTING"),  color: Theme.textSecondary },
         "song":     { group: qsTr("Songs"),      badge: qsTr("SONG"),     color: "#e06c8a" },
-        "table":    { group: qsTr("Sermons"),    badge: qsTr("SERMON"),   color: "#4ae0b0" },
+        "table":    { group: qsTr("The Table"),  badge: qsTr("SERMON"),   color: "#4ae0b0" },
         "media":    { group: qsTr("Media"),      badge: qsTr("MEDIA"),    color: "#e08a4a" }
     })
 
-    function openSearch() {
+    // ---- SECTIONS -----------------------------------------------------------
+    // One long combined list let one kind push the others out of sight. "All" shows the best few of EVERY kind that
+    // answered; a section shows that kind alone. `results` stays the whole ranked answer; `listed` is what is on screen.
+    property string segment: "all"
+    readonly property int allPerKind: 2
+    readonly property var segments: [
+        { key: "all",     label: qsTr("All"),       kinds: [] },
+        { key: "show",    label: qsTr("Shows"),     kinds: ["show"] },
+        { key: "bible",   label: qsTr("Scripture"), kinds: ["bible"] },
+        { key: "table",   label: qsTr("The Table"), kinds: ["table"] },
+        { key: "media",   label: qsTr("Media"),     kinds: ["media"] },
+        { key: "setting", label: qsTr("Settings"),  kinds: ["setting"] },
+        // (these two take a chip only when they have something)
+        { key: "song",    label: qsTr("Songs"),     kinds: ["song"], rare: true },
+        { key: "here",    label: qsTr("This show"), kinds: ["slide", "template", "overlay", "category"], rare: true }
+    ]
+    readonly property var kindCounts: {
+        const out = ({})
+        for (const r of root.results)
+            out[r.kind] = (out[r.kind] || 0) + 1
+        return out
+    }
+    function segmentCount(seg) {
+        if (seg.key === "all")
+            return root.results.length
+        return seg.kinds.reduce((n, k) => n + (root.kindCounts[k] || 0), 0)
+    }
+    function segmentShown(seg) { return seg.rare !== true || seg.key === root.segment || root.segmentCount(seg) > 0 }
+    function segmentOfKind(kind) {
+        const seg = root.segments.find((s) => s.kinds.indexOf(kind) >= 0)
+        return seg ? seg.key : "all"
+    }
+    readonly property var listed: {
+        if (root.segment !== "all") {
+            const seg = root.segments.find((s) => s.key === root.segment)
+            return root.results.filter((r) => seg.kinds.indexOf(r.kind) >= 0)
+        }
+        // Grouped by kind, the kind with the best answer first, each cut to its best few.
+        const order = [], groups = ({})
+        for (const r of root.results) {
+            if (groups[r.kind] === undefined) {
+                groups[r.kind] = []
+                order.push(r.kind)
+            }
+            if (groups[r.kind].length < root.allPerKind)
+                groups[r.kind].push(r)
+        }
+        return order.reduce((acc, k) => acc.concat(groups[k]), [])
+    }
+    onListedChanged: if (root.current >= root.listed.length) root.current = 0
+    function pickSegment(key) {
+        root.segment = key
+        root.current = 0
+        flick.contentY = 0
+        queryInput.forceActiveFocus()
+    }
+    function stepSegment(delta) {
+        const open = root.segments.filter((s) => root.segmentShown(s))
+        const at = open.findIndex((s) => s.key === root.segment)
+        root.pickSegment(open[(Math.max(0, at) + delta + open.length) % open.length].key)
+    }
+
+    // `initial`: words already typed somewhere else (a tab's search box), searched at once and ready to be typed on.
+    function openSearch(initial) {
         root.query = ""
         queryInput.text = ""
         root.searchPending = false
@@ -44,12 +107,17 @@ ModalCard {
         root.resolveToken++
         root.results = []
         root.current = 0
+        root.segment = "all"
         root.highlightSource = ""
         hint.text = ""
         root.loadPicks()               // what was picked before, ready to float
         ShowService.refreshLibrary()   // pick up files added since the last look
         root.open()
         queryInput.forceActiveFocus()
+        if (typeof initial === "string" && initial !== "") {
+            queryInput.text = initial
+            queryInput.cursorPosition = initial.length
+        }
     }
 
     // ---- pick memory (user call: "cache what was actually picked, picked first") ----
@@ -151,6 +219,10 @@ ModalCard {
             return i < 0 ? MISSING : i   // unpicked = after every pick
         }
         return results.slice().sort((a, b) => {
+            // A show listed only because its FOLDER carries the words comes after everything that matched itself.
+            const fa = a.folderOnly === true, fb = b.folderOnly === true
+            if (fa !== fb) return fa ? 1 : -1
+            if (fa) return 0                          // (the library's order: names carrying a word first)
             const ra = root.matchRating(a), rb = root.matchRating(b)
             if (ra !== rb) return rb - ra
             // Equal rating: the tighter phrase leads (the exact sentence before
@@ -225,7 +297,7 @@ ModalCard {
             root.searchPending = true
             root.results = []
             root.current = 0
-            SearchService.searchAsync(root.query, 8, root.searchToken, root.exact)
+            SearchService.searchAsync(root.query, 24, root.searchToken, root.exact)   // (a section lists them all)
             root.resolveToken++
             SearchService.resolveWordsAsync(root.query, root.resolveToken)
             hint.text = ""
@@ -254,7 +326,7 @@ ModalCard {
     // Enter: the highlighted result (the query is run first if the debounce hasn't fired).
     function activate() {
         if (debounce.running) { debounce.stop(); root.refresh() }
-        if (root.results.length > 0) root.choose(root.results[Math.min(root.current, root.results.length - 1)])
+        if (root.listed.length > 0) root.choose(root.listed[Math.min(root.current, root.listed.length - 1)])
     }
 
     // ---- yellow highlight of the typed words in a result's text -------------------
@@ -273,8 +345,8 @@ ModalCard {
         return esc(source).replace(re, '<b><font color="' + gold + '">$1</font></b>')
     }
     function move(delta) {
-        if (root.results.length === 0) return
-        root.current = (root.current + delta + root.results.length) % root.results.length
+        if (root.listed.length === 0) return
+        root.current = (root.current + delta + root.listed.length) % root.listed.length
         root.revealCurrent()
     }
 
@@ -374,8 +446,14 @@ ModalCard {
             Keys.onReturnPressed: root.activate()
             Keys.onEnterPressed: root.activate()
             Keys.onEscapePressed: root.close()
+            Keys.onBacktabPressed: root.stepSegment(-1)
+            // Tab takes a spelling the hint offers; with nothing to put right it moves to the next section.
             Keys.onTabPressed: {
-                if (hint.text === "") return
+                if (hint.text === "" || (root.resolvedWords.length > 0
+                                         && !root.resolvedWords.some((w) => w.changed === true))) {
+                    root.stepSegment(1)
+                    return
+                }
                 // The words the hint was built from, when they have landed.
                 if (root.resolvedWords.length > 0) {
                     root.fixQueryWith(root.resolvedWords)
@@ -461,6 +539,45 @@ ModalCard {
         elide: Text.ElideRight
     }
 
+    // ---- the sections -----------------------------------------------------------
+    Flow {
+        width: parent.width
+        spacing: 6
+        Repeater {
+            model: root.segments
+            delegate: Rectangle {
+                id: chip
+                required property var modelData
+                readonly property bool on: root.segment === modelData.key
+                readonly property int count: root.segmentCount(modelData)
+                readonly property bool counted: modelData.key !== "all" && root.query.trim() !== ""
+                objectName: "selfTestSearchSegment_" + modelData.key
+                visible: root.segmentShown(modelData)
+                width: chipLabel.implicitWidth + 22
+                height: 26
+                radius: 13
+                color: chip.on ? Qt.alpha(Theme.accent, 0.16) : (chipHover.hovered ? Theme.hoverBg : "transparent")
+                border.width: 1
+                border.color: chip.on ? Theme.accent : Theme.border
+                opacity: chip.counted && chip.count === 0 && !chip.on ? 0.45 : 1
+                Text {
+                    id: chipLabel
+                    anchors.centerIn: parent
+                    text: chip.counted && chip.count > 0 ? chip.modelData.label + "  " + chip.count : chip.modelData.label
+                    color: chip.on ? Theme.textPrimary : Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textSm
+                    font.bold: chip.on
+                }
+                PositionHoverArea {
+                    id: chipHover
+                    anchors.fill: parent
+                    onClicked: root.pickSegment(chip.modelData.key)
+                }
+            }
+        }
+    }
+
     // ---- results, grouped by kind (they scroll once they outgrow the window) ----
     Column {
         width: parent.width
@@ -469,8 +586,8 @@ ModalCard {
         Item {
             id: listArea
             width: parent.width
-            visible: root.results.length > 0
-            height: visible ? Math.min(resultsCol.height, 340) : 0
+            visible: root.listed.length > 0
+            height: visible ? Math.min(resultsCol.height, 400) : 0
 
             Flickable {
                 id: flick
@@ -487,7 +604,7 @@ ModalCard {
 
         Repeater {
             id: resultsRepeater
-            model: root.results
+            model: root.listed
 
             delegate: Column {
                 id: entry
@@ -497,7 +614,10 @@ ModalCard {
                 required property var modelData
                 required property int index
                 readonly property var info: root.kindInfo[modelData.kind] || root.kindInfo["show"]
-                readonly property bool firstOfKind: index === 0 || root.results[index - 1].kind !== modelData.kind
+                readonly property bool firstOfKind: index === 0 || root.listed[index - 1].kind !== modelData.kind
+                readonly property bool lastOfKind: index === root.listed.length - 1
+                                                   || root.listed[index + 1].kind !== modelData.kind
+                readonly property int ofThisKind: root.kindCounts[modelData.kind] || 0
                 readonly property bool selected: root.current === index
                 readonly property bool sermonCodeResult: modelData.kind === "table"
                     && Number(modelData.verse) === 0
@@ -568,7 +688,9 @@ ModalCard {
                     Rectangle {
                         id: ratingPill
                         readonly property int percent: root.matchDisplay(entry.modelData)
-                        readonly property color tone: percent >= 90 ? "#4ae0b0"
+                        readonly property bool folderOnly: entry.modelData.folderOnly === true
+                        readonly property color tone: folderOnly ? Theme.textSecondary
+                                                     : percent >= 90 ? "#4ae0b0"
                                                      : (percent >= 60 ? "#e0b04a" : Theme.textSecondary)
                         visible: root.canHighlight && root.queryCoverage(entry.modelData) > 0
                         anchors.right: parent.right
@@ -582,7 +704,7 @@ ModalCard {
                         Text {
                             id: ratingText
                             anchors.centerIn: parent
-                            text: qsTr("MATCH %1%").arg(ratingPill.percent)
+                            text: ratingPill.folderOnly ? qsTr("IN FOLDER") : qsTr("MATCH %1%").arg(ratingPill.percent)
                             color: ratingPill.tone
                             font.family: Theme.fontFamily
                             font.pixelSize: 10
@@ -646,6 +768,28 @@ ModalCard {
                         onClicked: root.choose(entry.modelData)
                     }
                 }
+
+                // "All" holds each kind to its best few: the rest are one click (or Tab) away.
+                Item {
+                    visible: root.segment === "all" && entry.lastOfKind && entry.ofThisKind > root.allPerKind
+                    width: parent.width
+                    height: visible ? 26 : 0
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 88
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("Show all %1 in %2  ›").arg(entry.ofThisKind).arg(entry.info.group)
+                        color: moreHover.hovered ? Theme.textPrimary : Theme.accent
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.textSm
+                    }
+                    PositionHoverArea {
+                        id: moreHover
+                        objectName: "selfTestSearchMore_" + entry.modelData.kind
+                        anchors.fill: parent
+                        onClicked: root.pickSegment(root.segmentOfKind(entry.modelData.kind))
+                    }
+                }
             }
         }
                 }   // resultsCol
@@ -659,6 +803,19 @@ ModalCard {
         }   // listArea
 
         // Empty / hint states
+        Text {
+            visible: root.results.length > 0 && root.listed.length === 0
+            width: parent.width
+            topPadding: 10
+            bottomPadding: 6
+            horizontalAlignment: Text.AlignHCenter
+            text: qsTr("Nothing in this section for “%1” — the other sections have results.").arg(root.query.trim())
+            color: Theme.textMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.textSm
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+        }
         Text {
             visible: root.results.length === 0
             width: parent.width

@@ -41,6 +41,8 @@ Item {
 
     // Header text — rename when reusing the picker for something other than
     // the slide background (e.g. an item's border color).
+    // The face of its labels (the Edit screen asks for its own, Theme.editFont).
+    property string uiFamily: Theme.fontFamily
     property string title: qsTr("Background Color")
 
     readonly property string transparentValue: "transparent"
@@ -284,7 +286,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.title
                 color: Theme.textPrimary
-                font.family: Theme.fontFamily
+                font.family: root.uiFamily
                 font.pixelSize: 21
                 font.weight: Font.DemiBold
             }
@@ -344,7 +346,7 @@ Item {
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: tabItem.modelData.label
                                     color: tabItem.active ? Theme.textPrimary : Theme.textMuted
-                                    font.family: Theme.fontFamily
+                                    font.family: root.uiFamily
                                     font.pixelSize: 13
                                     font.weight: tabItem.active ? Font.DemiBold : Font.Medium
                                 }
@@ -464,7 +466,7 @@ Item {
                     anchors.centerIn: parent
                     text: qsTr("Choose custom")
                     color: Theme.textPrimary
-                    font.family: Theme.fontFamily
+                    font.family: root.uiFamily
                     font.pixelSize: 14
                     font.weight: Font.Medium
                 }
@@ -484,6 +486,7 @@ Item {
 
             LabeledSlider {
                 objectName: "selfTestPaletteOpacity"
+                uiFamily: root.uiFamily
                 width: parent.width
                 label: qsTr("Opacity")
                 minValue: 0
@@ -564,7 +567,7 @@ Item {
                             width: parent.width - 30
                             text: root.customHex
                             color: Theme.textPrimary
-                            font.family: Theme.fontFamily
+                            font.family: root.uiFamily
                             font.pixelSize: 14
                             selectByMouse: true
                             onTextChanged: {
@@ -620,7 +623,7 @@ Item {
                             width: 140
                             text: root.customGradFrom
                             color: Theme.textPrimary
-                            font.family: Theme.fontFamily
+                            font.family: root.uiFamily
                             font.pixelSize: 14
                             selectByMouse: true
                             onTextChanged: {
@@ -648,7 +651,7 @@ Item {
                             width: 140
                             text: root.customGradTo
                             color: Theme.textPrimary
-                            font.family: Theme.fontFamily
+                            font.family: root.uiFamily
                             font.pixelSize: 14
                             selectByMouse: true
                             onTextChanged: {
@@ -696,7 +699,7 @@ Item {
                     anchors.centerIn: parent
                     text: qsTr("Cancel")
                     color: Theme.textPrimary
-                    font.family: Theme.fontFamily
+                    font.family: root.uiFamily
                     font.pixelSize: 14
                     font.weight: Font.Medium
                 }
@@ -721,7 +724,7 @@ Item {
                     anchors.centerIn: parent
                     text: qsTr("Apply")
                     color: "#ffffff"
-                    font.family: Theme.fontFamily
+                    font.family: root.uiFamily
                     font.pixelSize: 14
                     font.weight: Font.Medium
                 }

@@ -121,7 +121,7 @@ QtObject {
     property int _scope: 0
     onCountChanged: {
         if (root.count > 0 && root._scope === 0 && root.name !== "")
-            root._scope = Hotkeys.open({ name: root.name, cancel: function () { root.clear() } })
+            root._scope = Hotkeys.open({ name: root.name, passive: true, cancel: function () { root.clear() } })
         else if (root.count === 0 && root._scope !== 0) {
             Hotkeys.close(root._scope)
             root._scope = 0

@@ -157,21 +157,21 @@ Column {
 
         Item {
             width: parent.width
-            height: 34
+            height: 40
 
             Column {
                 anchors.left: parent.left
                 anchors.right: fileButtons.left
                 anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 2
+                spacing: 3
 
                 Text {
                     width: parent.width
                     text: root.displayName !== "" ? root.displayName
                         : (root.isWindow ? qsTr("No bus") : qsTr("No file"))
                     color: Theme.textPrimary
-                    font.family: Theme.fontFamily
+                    font.family: Theme.editFont
                     font.pixelSize: 14
                     elide: Text.ElideMiddle
                 }
@@ -179,7 +179,7 @@ Column {
                     width: parent.width
                     text: root.kindLabel
                     color: Theme.textMuted
-                    font.family: Theme.fontFamily
+                    font.family: Theme.editFont
                     font.pixelSize: 11
                 }
             }
@@ -193,8 +193,8 @@ Column {
                 // ✕ — take the file off the item (a window has no file to take
                 // off: its box stays and it simply has no bus yet).
                 Rectangle {
-                    width: 24
-                    height: 24
+                    width: 32
+                    height: 32
                     radius: 6
                     visible: !root.isWindow && root.filePath !== ""
                     color: clearArea.containsMouse ? Theme.hoverBg : "transparent"
@@ -202,9 +202,9 @@ Column {
                     IconGlyph {
                         anchors.centerIn: parent
                         name: "close"
-                        color: clearArea.containsMouse ? Theme.textPrimary : Theme.textMuted
-                        width: 10
-                        height: 10
+                        color: Theme.dangerLight
+                        width: 11
+                        height: 11
                     }
                     MouseArea {
                         id: clearArea
@@ -216,17 +216,17 @@ Column {
                 }
 
                 Rectangle {
-                    width: 24
-                    height: 24
+                    width: 32
+                    height: 32
                     radius: 6
                     color: changeArea.containsMouse ? Theme.hoverBg : "transparent"
 
                     IconGlyph {
                         anchors.centerIn: parent
                         name: root.kindIcon
-                        color: changeArea.containsMouse ? Theme.textPrimary : Theme.textMuted
-                        width: 12
-                        height: 12
+                        color: Theme.infoLight
+                        width: 15
+                        height: 15
                     }
                     MouseArea {
                         id: changeArea
@@ -288,11 +288,11 @@ Column {
                 id: flipRow
                 required property var modelData
                 width: parent.width
-                height: 40
-                radius: 9
-                color: Theme.card
+                height: 44
+                radius: 8
+                color: flipHit.containsMouse ? Theme.hoverBg : Theme.card
                 border.width: 1
-                border.color: Theme.borderSubtle
+                border.color: Theme.border
 
                 Rectangle {
                     id: flipBox
@@ -324,12 +324,14 @@ Column {
                     anchors.verticalCenter: parent.verticalCenter
                     text: flipRow.modelData.label
                     color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 13
+                    font.family: Theme.editFont
+                    font.pixelSize: 14
+                    font.weight: Font.Medium
                     elide: Text.ElideRight
                 }
 
                 MouseArea {
+                    id: flipHit
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
@@ -347,7 +349,7 @@ Column {
         width: parent.width
         title: qsTr("Cropping")
         icon: "image"
-        iconColor: root.mediaHue
+        iconColor: "#f5c26b"
         visible: root.isPicture
         expanded: false
         hasChanges: root.hasCropChanges
@@ -396,7 +398,7 @@ Column {
             visible: GraphicsInfo.api === GraphicsInfo.Software
             text: qsTr("This machine has no GPU preview path — the canvas shows these unfiltered. The output is still filtered.")
             color: Theme.textMuted
-            font.family: Theme.fontFamily
+            font.family: Theme.editFont
             font.pixelSize: 11
             wrapMode: Text.WordWrap
         }

@@ -50,6 +50,7 @@ namespace ts = bps::search::textmatch;
 
 namespace {
 using Scored = std::pair<int, QVariantMap>;   // lower score = better match
+constexpr int kFolderOnlyScore = 1000;        // a show listed only for its folder's name: behind every name match
 
 QVariantMap makeResult(const QString &kind, const QString &title, const QString &subtitle,
                        const QString &id, const QString &path = QString(),
@@ -616,20 +617,30 @@ QVariantList SearchService::readSearch(const QString &rawText, int perKind, bool
             const QVariantMap s = v.toMap();
             const QString category = s.value(QStringLiteral("category")).toString();
             const int slides = s.value(QStringLiteral("slideCount")).toInt();
-            const int score = matchScore(text, { s.value(QStringLiteral("name")).toString(), category },
-                                         exactWords);
+            const QString name = s.value(QStringLiteral("name")).toString();
+            int score = matchScore(text, { name }, exactWords);
+            // The words are the FOLDER's, not this show's: a song book called "Only Believe SongBook" matched
+            // "only believe" with every song in it, and "ONLY BELIEVE" itself was lost among them. Those rows come
+            // after every real name match, and say why they are listed.
+            const bool folderOnly = score < 0 && matchScore(text, { category }, exactWords) >= 0;
+            if (folderOnly)
+                score = kFolderOnlyScore;
+            else if (score < 0)
+                score = matchScore(text, { name, category }, exactWords);
             // Locked, the library's own fuzzy hit is not enough — the name (or
             // category) must carry the typed words whole, or the show drops out.
             if (exactWords && score < 0)
                 continue;
-            found.emplace_back(score,
-                               makeResult(QStringLiteral("show"), s.value(QStringLiteral("name")).toString(),
-                                          (category.isEmpty() ? QString() : category + QStringLiteral(" · "))
-                                              + QObject::tr("%n slide(s)", "", slides),
-                                          s.value(QStringLiteral("id")).toString(),
-                                          s.value(QStringLiteral("path")).toString()));
+            QVariantMap row = makeResult(QStringLiteral("show"), name,
+                                         (category.isEmpty() ? QString() : category + QStringLiteral(" · "))
+                                             + QObject::tr("%n slide(s)", "", slides),
+                                         s.value(QStringLiteral("id")).toString(),
+                                         s.value(QStringLiteral("path")).toString());
+            if (folderOnly)
+                row.insert(QStringLiteral("folderOnly"), true);
+            found.emplace_back(score, row);
         }
-        // matchScore is -1 when only the engine's fuzzier matching hit: keep those, last.
+        // matchScore is -1 when only the engine's fuzzier matching hit: keep those, last of the name matches.
         for (auto &f : found) if (f.first < 0) f.first = 3;
         take(out, found, limit);
     }

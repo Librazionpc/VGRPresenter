@@ -31,7 +31,7 @@ Rectangle {
     // 14px card gutter so a row's label lines up with a card header's label.
     readonly property int gutter: 14
     readonly property int rowSpacing: 14
-    readonly property int headerHeight: 38
+    readonly property int headerHeight: 46
 
     readonly property int bodyContentHeight: contentColumn.implicitHeight + root.gutter * 2
     readonly property bool bodyShown: root.alwaysOpen || root.expanded
@@ -39,10 +39,11 @@ Rectangle {
     implicitWidth: 260
     implicitHeight: headerArea.height + bodyArea.height
 
-    radius: 9
+    // The card is the right-click menu's panel: one surface, one hairline, a rounded hover pill on its header.
+    radius: 10
     color: Theme.card
     border.width: 1
-    border.color: Theme.borderSubtle
+    border.color: Theme.border
     clip: true
 
     onHasChangesChanged: {
@@ -58,26 +59,22 @@ Rectangle {
         width: parent.width - 2
         height: root.alwaysOpen ? 0 : root.headerHeight
         visible: !root.alwaysOpen
-        color: headerHit.containsMouse && !root.alwaysOpen
-            ? Theme.chip
-            : (Theme.dark ? Theme.panelBg : Theme.inset)
-        radius: 8
-        Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
+        color: "transparent"
 
-        // Square off the header's bottom corners: it is the top of one card, so
-        // only the top two corners should read as rounded.
         Rectangle {
-            anchors.bottom: parent.bottom
-            width: parent.width
-            height: parent.radius
-            color: headerArea.color
+            anchors.fill: parent
+            anchors.margins: 4
+            radius: 6
+            color: headerHit.containsMouse ? Theme.hoverBg : "transparent"
+            Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
         }
-        // FreeShow's `border-bottom: 1px solid var(--primary-lighter)`.
+        // The menu's divider, only while there is a body under it.
         Rectangle {
+            visible: root.bodyShown
             anchors.bottom: parent.bottom
             width: parent.width
             height: 1
-            color: Theme.borderSubtle
+            color: Theme.border
         }
 
         MouseArea {
@@ -91,7 +88,7 @@ Rectangle {
         Row {
             x: root.gutter
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 9
+            spacing: 14
 
             IconGlyph {
                 anchors.verticalCenter: parent.verticalCenter
@@ -99,19 +96,16 @@ Rectangle {
                 name: root.icon
                 color: root.iconColor
                 fit: true
-                width: 14
-                height: 14
+                width: 17
+                height: 17
             }
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.title
-                // 0.8rem / opacity 0.8 in FreeShow's stylesheet — the title is a
-                // label, not a heading, so it never competes with a row's value.
                 color: Theme.textPrimary
-                opacity: 0.85
-                font.family: Theme.fontFamily
-                font.pixelSize: 13
+                font.family: Theme.editFont
+                font.pixelSize: 15
                 font.weight: Font.Medium
             }
         }
@@ -125,11 +119,12 @@ Rectangle {
             Rectangle {
                 visible: root.hasChanges
                 width: resetLabel.implicitWidth + 16
-                height: 20
-                radius: 10
+                height: 22
+                radius: 6
+                anchors.verticalCenter: parent.verticalCenter
                 color: resetHit.containsMouse ? Theme.hoverBg : Theme.inset
                 border.width: 1
-                border.color: Theme.borderSubtle
+                border.color: Theme.border
                 Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
                 Text {
@@ -137,8 +132,8 @@ Rectangle {
                     anchors.centerIn: parent
                     text: root.resetText
                     color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 10
+                    font.family: Theme.editFont
+                    font.pixelSize: 11
                     font.weight: Font.Medium
                 }
 
@@ -155,11 +150,12 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 // One glyph, rotated — the change of direction is visible while
                 // it turns (FreeShow swaps between two SVGs instead).
-                name: "chevronDown"
-                color: Theme.textMuted
-                width: 11
-                height: 11
-                rotation: root.expanded ? 180 : 0
+                name: "chevronRight"      // the menu's own chevron: points right when closed, down when open
+                color: Theme.textPrimary
+                opacity: 0.5
+                width: 9
+                height: 9
+                rotation: root.expanded ? 90 : 0
                 Behavior on rotation { NumberAnimation { duration: 130; easing.type: Easing.OutQuad } }
 
                 MouseArea {

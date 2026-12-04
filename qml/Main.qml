@@ -259,6 +259,8 @@ ApplicationWindow {
         }
         // The app-wide search (the splash's "Quick search" button).
         onSearchRequested: quickSearch.openSearch()
+        onQuickSearchWithRequested: (query) => quickSearch.openSearch(query)
+        typeAnywhere: window.currentView === "show" && !Hotkeys.surfaceOpen && !settingsScrim.visible
         onImportRequested: importDialog.open = true
         onDesignEditRequested: (kind, id) => {
             if (editScreen.openDesign(kind, id))
@@ -1079,6 +1081,21 @@ ApplicationWindow {
     // "~titlefix": real keystrokes into the tab search box: a misspelt sermon-title word is corrected in the box, typing on
     // goes on the word, and Backspace is not re-corrected. Logs `titlefix <step> box='…' matches=n first='…'`.
     readonly property bool twTitleFix: window.twQueryFull.endsWith("~titlefix")
+    // "~cross" (Table query): real keystrokes into the tab search — a Bible reference typed in The Table and a sermon typed
+    // in Scripture open the other tab; names both know are offered below the list. Logs `cross <step> …`.
+    readonly property bool twCross: window.twQueryFull.endsWith("~cross")
+    // "~quick" (Table query): words typed in a tab's search box, letter by letter, that the tab does not answer go to the
+    // app-wide search — after a pause, or on Enter with nothing picked. Logs `quick <step> …`.
+    readonly property bool twQuick: window.twQueryFull.endsWith("~quick")
+    // "~blur" (Table query): clicks handed to the window — a click outside the tab search box must take the keyboard from
+    // it, and the pane's own Enter / the type-anywhere keys work from there. Logs `blur <step> …`.
+    readonly property bool twBlur: window.twQueryFull.endsWith("~blur")
+    // "~dyndbl" (Table query): a double click on the first dynamic show must put it on the Show page and in the project,
+    // NOT open the editor (what the test added to the project is taken out again). Logs `dyndbl …`.
+    readonly property bool twDynDouble: window.twQueryFull.endsWith("~dyndbl")
+    // "~editui" (Table query): photographs every face of the Edit screen (build/editui_*.png): a template and a new show,
+    // each right-panel tab, the + menus, the right-click menu, the pickers. The show it makes is deleted again.
+    readonly property bool twEditUi: window.twQueryFull.endsWith("~editui")
     // "~dynamic" (use bible:): the centre preview open over a Scripture pick, then Functions, a REAL click on the first
     // dynamic show, and back to Scripture — the verse list must stay where it was. Logs `dynamic <step> …`.
     readonly property bool twDynamic: window.twQueryFull.endsWith("~dynamic")
@@ -1117,6 +1134,11 @@ ApplicationWindow {
                                         : window.twChecks ? window.twQueryFull.slice(0, -8)
                                         : window.twTitleFix ? window.twQueryFull.slice(0, -9)
                                         : window.twDynamic ? window.twQueryFull.slice(0, -8)
+                                        : window.twCross ? window.twQueryFull.slice(0, -6)
+                                        : window.twQuick ? window.twQueryFull.slice(0, -6)
+                                        : window.twBlur ? window.twQueryFull.slice(0, -5)
+                                        : window.twDynDouble ? window.twQueryFull.slice(0, -7)
+                                        : window.twEditUi ? window.twQueryFull.slice(0, -7)
         : window.twFit ? window.twQueryFull.slice(0, -4) : window.twQueryFull
     readonly property bool twGoLive: window.twQueryRaw.indexOf("live:") === 0
     // "live:swap:<table query>" = after the Table pick is on air, change to a Bible pick, show it, and
@@ -3033,6 +3055,28 @@ ApplicationWindow {
         const rows = quickSearch.results.filter((r) => r.kind === "table")
         console.log("[SELFTEST-SEARCHPROBE] " + tag + " exact=" + (quickSearch.exact === true) + " tableRows=" + rows.length
                     + " all=" + quickSearch.results.length)
+        for (let i = 0; i < quickSearch.results.length && i < 40; ++i) {   // every kind, in the order listed
+            const a = quickSearch.results[i]
+            if (a.kind === "show")
+                console.log("[SELFTEST-SEARCHPROBE]   row " + (i + 1) + " show '" + a.title + "' · " + a.subtitle + " pill="
+                            + (a.folderOnly === true ? "IN FOLDER" : quickSearch.matchDisplay(a) + "%"))
+        }
+        console.log("[SELFTEST-SEARCHPROBE]   kinds " + quickSearch.results.map((r) => r.kind).join(","))
+        const listedKinds = () => quickSearch.listed.map((r) => r.kind).join(",")
+        console.log("[SELFTEST-SEARCHPROBE]   section all listed=" + quickSearch.listed.length + " " + listedKinds())
+        quickSearch.stepSegment(1)
+        console.log("[SELFTEST-SEARCHPROBE]   section " + quickSearch.segment + " listed=" + quickSearch.listed.length)
+        quickSearch.pickSegment("table")
+        console.log("[SELFTEST-SEARCHPROBE]   section table listed=" + quickSearch.listed.length + " onlyTable="
+                    + quickSearch.listed.every((r) => r.kind === "table"))
+        SelfTest.grabWindow("", "searchprobe_" + tag + "_table.png")
+        quickSearch.pickSegment("setting")
+        console.log("[SELFTEST-SEARCHPROBE]   section setting listed=" + quickSearch.listed.length)
+        quickSearch.pickSegment("all")
+        const shelf = ShowService.searchLibrary(quickSearch.query !== "" ? quickSearch.query : quickSearch.highlightSource)
+        console.log("[SELFTEST-SEARCHPROBE]   shows-tab " + shelf.length + ": "   // the Shows tab's own list, top first
+                    + shelf.slice(0, 6).map((s) => "'" + s.name + "' (" + s.category + ")").join(" | "))
+        SelfTest.grabWindow("", "searchprobe_" + tag + ".png")
         for (let i = 0; i < rows.length && i < 8; ++i) {
             const r = rows[i]
             const text = (typeof TheTableService !== "undefined" && r.bookId !== undefined && Number(r.verse) > 0)
@@ -3519,7 +3563,7 @@ ApplicationWindow {
         }
     }
     function rankPickRow(wantBible) {
-        const results = quickSearch.results
+        const results = quickSearch.listed   // (rows are named by their place on screen)
         for (let i = 0; i < results.length; ++i) {
             const r = results[i]
             const located = (r.kind === "bible" || r.kind === "table")
@@ -3541,10 +3585,10 @@ ApplicationWindow {
         }
         if (pick < 0)
             pick = window.rankPickRow(false)   // no Bible in this setup: any located row
-        window.rankHover = ({ index: pick, kind: pick >= 0 ? String(quickSearch.results[pick].kind) : "-",
+        window.rankHover = ({ index: pick, kind: pick >= 0 ? String(quickSearch.listed[pick].kind) : "-",
                               chars: -1 })
         if (pick < 0) {
-            const rs = quickSearch.results
+            const rs = quickSearch.listed
             let shape = ""
             for (let i = 0; i < rs.length && i < 4; ++i)
                 shape += " [" + i + ":" + rs[i].kind + " book='" + String(rs[i].bookId ?? "")
@@ -3567,7 +3611,7 @@ ApplicationWindow {
         const landed = quickSearch.current === window.rankHover.index
         // The row's own seed, so the log says whether the preview came from the
         // published read or from the passage the search already handed the row.
-        const seeded = String(quickSearch.results[window.rankHover.index].fullText ?? "").length
+        const seeded = String(quickSearch.listed[window.rankHover.index].fullText ?? "").length
         console.log("[SELFTEST-RANK] hover " + tag + " row=" + window.rankHover.index
                     + " kind=" + window.rankHover.kind + " landed=" + landed
                     + " chars=" + text.length + " seeded=" + seeded
@@ -6498,7 +6542,26 @@ ApplicationWindow {
                         twTitleFixRun.restart()
                         return
                     }
-                    if (window.twDynamic) {
+                    if (window.twCross) {
+                        twCrossRun.restart()
+                        return
+                    }
+                    if (window.twQuick) {
+                        twQuickRun.restart()
+                        return
+                    }
+                    if (window.twBlur) {
+                        twBlurRun.restart()
+                        return
+                    }
+                    if (window.twDynDouble) {
+                        twDynDoubleRun.restart()
+                        return
+                    }
+                    if (window.twEditUi) {
+                        twEditUiRun.restart()
+                        return
+                    }                    if (window.twDynamic) {
                         twDynamicRun.restart()
                         return
                     }
@@ -6662,6 +6725,324 @@ ApplicationWindow {
                         SelfTest.quit()
                     }
                     stage += 1
+                }
+            }
+
+            Timer {   // (one key every 70 ms, as a hand types — "~quick")
+                id: twSlowType
+                interval: 70
+                repeat: true
+                property string pending: ""
+                onTriggered: {
+                    if (twSlowType.pending === "") { twSlowType.stop(); return }
+                    SelfTest.type(twSlowType.pending.charAt(0))
+                    twSlowType.pending = twSlowType.pending.slice(1)
+                }
+            }
+
+            Timer {
+                id: twEditUiRun
+                interval: 1500
+                repeat: true
+                property int stage: 0
+                property var shot: []
+                function items() { return editScreen.session.slideStore.current.items }
+                function itemOf(kind) { return items().find((i) => i.kind === kind) }
+                function pick(kind) { const i = itemOf(kind); if (i) editScreen.handleCanvasSelect(i.key, 0) }
+                function grab(tag) { console.log("[SELFTEST-TABLEWALK] editui " + tag + " tab=" + editScreen.rightPanelTab); SelfTest.grabWindow("", "editui_" + tag + ".png") }
+                readonly property var steps: [
+                    () => { SelfTest.grabWindow("", "editui_pic.png") },
+                    () => {
+                        const all = TemplateLibraryService.designs()
+                        const t = all.find((d) => d.name === "Lower Third White") || all[0]
+                        if (t && editScreen.openDesign("template", t.id)) window.currentView = "edit"
+                    },
+                    () => grab("01_template"),
+                    () => pick("text"),
+                    () => grab("02_template_items"),
+                    () => { editScreen.rightPanelTab = "text" },
+                    () => grab("03_text"),
+                    () => { editScreen.rightPanelTab = "slide" },
+                    () => grab("04_slide"),
+                    () => { editScreen.closeDesign(); editScreen.newShow("EditUiProbe", ""); window.currentView = "edit" },
+                    () => { editScreen.addTextItem(); editScreen.addMediaItem("image", { path: "editui_pic.png", name: "picture.png" }) },
+                    () => { editScreen.rightPanelTab = "items" },
+                    () => grab("05_show_items"),
+                    () => { editScreen.rightPanelTab = "media" },
+                    () => grab("06_media"),
+                    () => { editScreen.rightPanelTab = "slide" },
+                    () => grab("07_slide_show"),
+                    () => { pick("text"); editScreen.rightPanelTab = "items"; editScreen.addMenuOpen = true },
+                    () => grab("08_addmenu"),
+                    () => { editScreen.mediaMenuOpen = true },
+                    () => grab("09_addmenu_media"),
+                    () => { editScreen.addMenuOpen = false; editScreen.metadataPaletteOpen = true },
+                    () => grab("10_metadata"),
+                    () => { editScreen.metadataPaletteOpen = false; const i = itemOf("text"); const at = Qt.point(i.x + 5, i.y + 5); editScreen.openCanvasMenu(at.x, at.y, at) },
+                    () => grab("11_rightclick"),
+                    () => { SelfTest.tap(window.width * 0.4, window.height * 0.15) },
+                    // the + menu worked as a person works it: the chip, Media, Back, then Text adds an item
+                    // (taps delivered to the window itself: a real OS click can miss while the person is using the PC)
+                    () => { editScreen.addMenuOpen = false; const c = SelfTest.itemCenter("selfTestAddChip"); SelfTest.tap(c.x, c.y) },
+                    () => { console.log("[SELFTEST-TABLEWALK] editui addmenu open=" + editScreen.addMenuOpen); const c = SelfTest.itemCenter("selfTestAddKindChip_media"); SelfTest.tap(c.x, c.y) },
+                    () => { console.log("[SELFTEST-TABLEWALK] editui addmenu media step=" + editScreen.mediaMenuOpen + " open=" + editScreen.addMenuOpen); const c = SelfTest.itemCenter("selfTestAddKindChip_mediaBack"); SelfTest.tap(c.x, c.y) },
+                    () => { twEditUiRun.count = items().length; console.log("[SELFTEST-TABLEWALK] editui addmenu back media=" + editScreen.mediaMenuOpen + " open=" + editScreen.addMenuOpen); const c = SelfTest.itemCenter("selfTestAddKindChip_text"); SelfTest.tap(c.x, c.y) },
+                    () => { console.log("[SELFTEST-TABLEWALK] editui addmenu text added=" + (items().length - twEditUiRun.count) + " open=" + editScreen.addMenuOpen); const c = SelfTest.itemCenter("selfTestAddChip"); SelfTest.tap(c.x, c.y) },
+                    () => { SelfTest.tap(window.width * 0.4, window.height * 0.2) },
+                    () => { console.log("[SELFTEST-TABLEWALK] editui addmenu outside-press open=" + editScreen.addMenuOpen); editScreen.rightPanelTab = "text"; pick("text") },
+                    () => grab("13_text_show"),
+                    // the same screen at the smallest size the window can be dragged to, then put back
+                    () => { twEditUiRun.fullW = window.width; twEditUiRun.fullH = window.height; window.width = window.minimumWidth; window.height = window.minimumHeight },
+                    () => grab("14_min_text"),
+                    () => { editScreen.rightPanelTab = "slide" },
+                    () => grab("15_min_slide"),
+                    () => { editScreen.rightPanelTab = "items"; const c = SelfTest.itemCenter("selfTestAddChip"); SelfTest.tap(c.x, c.y) },
+                    () => grab("16_min_addmenu"),
+                    () => { editScreen.addMenuOpen = false; window.width = twEditUiRun.fullW; window.height = twEditUiRun.fullH },
+                    () => { editScreen.openBackgroundPicker("background") },
+                    () => grab("12_colorpicker"),
+                    () => {
+                        const path = ShowService.showPath
+                        console.log("[SELFTEST-TABLEWALK] editui probe show path='" + path + "'")
+                        if (path !== "" && path.indexOf("EditUiProbe") >= 0)
+                            ShowService.deleteShow(path)
+                    }
+                ]
+                property int count: 0
+                property int fullW: 0
+                property int fullH: 0
+                onTriggered: {
+                    if (stage >= steps.length) { twEditUiRun.stop(); SelfTest.quit(); return }
+                    try { steps[stage]() } catch (e) { console.log("[SELFTEST-TABLEWALK] editui step " + stage + " " + e) }
+                    stage += 1
+                }
+            }
+
+            Timer {
+                id: twDynDoubleRun
+                interval: 2200
+                repeat: true
+                property int stage: 0
+                property string openBefore: ""
+                property var nodesBefore: []
+                function report(tag) {
+                    const items = ProjectService.activeProject && ProjectService.activeProject.items ? ProjectService.activeProject.items : []
+                    const centre = SelfTest.findItem("selfTestShowCenter")
+                    console.log("[SELFTEST-TABLEWALK] dyndbl " + tag + " view=" + window.currentView
+                                + " project='" + ProjectService.activeProjectId + "' items=" + items.length
+                                + " last='" + (items.length > 0 ? items[items.length - 1].name : "") + "'"
+                                + " centreSlides=" + (centre && centre.visible && centre.playSlides ? centre.playSlides.length : -1))
+                    SelfTest.grabWindow("", "dyndbl_" + tag + ".png")
+                }
+                onTriggered: {
+                    if (stage === 0) {
+                        const c = SelfTest.itemCenter("selfTestTab_functions"); SelfTest.tap(c.x, c.y)
+                    } else if (stage === 1) {
+                        SelfTest.findItem("selfTestFunctionsPane").section = "scenes"
+                    } else if (stage === 2) {
+                        const list = SelfTest.findItem("selfTestDynamicShowsList")
+                        twDynDoubleRun.openBefore = ProjectService.activeProjectId
+                        twDynDoubleRun.nodesBefore = ProjectService.tree.map((n) => n.id)
+                        report("before")
+                        const c = SelfTest.itemCenter("selfTestDynamicShowsList")
+                        SelfTest.doubleTap(c.x, c.y - list.height / 2 + 16)
+                    } else if (stage === 4) {
+                        report("after-double-click")
+                        // (put the project back as it was: only what this run added)
+                        const items = ProjectService.activeProject.items || []
+                        if (items.length > 0 && window.currentView === "show")
+                            ProjectService.removeItem(items.length - 1)
+                    } else if (stage === 5) {
+                        report("restored")
+                        if (twDynDoubleRun.openBefore === "")
+                            ProjectService.closeProject()
+                        // (a profile with no project gets one made for the drop: that one goes too)
+                        for (const n of ProjectService.tree)
+                            if (twDynDoubleRun.nodesBefore.indexOf(n.id) < 0)
+                                ProjectService.deleteNode(n.id)
+                        twDynDoubleRun.stop()
+                        SelfTest.quit()
+                    }
+                    stage += 1
+                }
+            }
+
+            Timer {
+                id: twBlurRun
+                interval: 2200
+                repeat: true
+                property int stage: 0
+                // [ report tag, what to do next ]: "tap:<objectName>", "centre" (the big preview), "keys:…"
+                readonly property var steps: [
+                    ["", "tap:selfTestTab_scripture"], ["", "tap:selfTestSearchBox"], ["box-clicked", "centre"],
+                    ["clicked-preview", "keys:\n"], ["enter-after-preview", "tap:selfTestSearchBox"],
+                    ["", "tap:selfTestVerseRow_3"], ["clicked-verse", "keys:\n"], ["enter-after-verse", "keys:5"],
+                    ["typed-after-verse", "tap:selfTestSearchBox"], ["clicked-in-box", "tap:selfTestTab_table"],
+                    ["clicked-table-tab", "keys:faith"], ["typed-on-table", "centre"], ["clicked-preview-again", "end"]
+                ]
+                function report(tag) {
+                    const bar = SelfTest.findItem("selfTestLibraryTabBar")
+                    const box = SelfTest.findItem("selfTestSearchBox")
+                    const pane = bar.suggesters[bar.currentPane]
+                    console.log("[SELFTEST-TABLEWALK] blur " + tag + " tab=" + bar.currentPane + " editing=" + box.editing
+                                + " held=" + box.holdsKeyboard + " box='" + box.text + "'"
+                                + " selected=" + (pane ? JSON.stringify(pane.selected) : "-")
+                                + " staged='" + LiveOutputService.readingSetName + "' serial=" + LiveOutputService.readingStageSerial)
+                    SelfTest.grabWindow("", "blur_" + tag + ".png")
+                }
+                onTriggered: {
+                    if (stage >= steps.length) { LiveOutputService.stop(); twBlurRun.stop(); SelfTest.quit(); return }
+                    const step = steps[stage]
+                    stage += 1
+                    if (step[0] !== "")
+                        twBlurRun.report(step[0])
+                    const todo = step[1]
+                    if (todo.startsWith("tap:")) { const c = SelfTest.itemCenter(todo.slice(4)); SelfTest.tap(c.x, c.y) }
+                    else if (todo === "centre") SelfTest.tap(window.width * 0.45, window.height * 0.3)
+                    else if (todo.startsWith("keys:")) { SelfTest.activate(); SelfTest.keys(todo.slice(5)) }
+                }
+            }
+
+            Timer {   // (…the same through Windows key messages)
+                id: twKeys
+                interval: 90
+                repeat: true
+                property string pending: ""
+                onTriggered: {
+                    if (twKeys.pending === "") { twKeys.stop(); return }
+                    SelfTest.keys(twKeys.pending.charAt(0))
+                    twKeys.pending = twKeys.pending.slice(1)
+                }
+            }
+
+            Timer {
+                id: twQuickRun
+                interval: 4200
+                repeat: true
+                property int stage: 0
+                // [ report tag, what to do next ]
+                readonly property var steps: [
+                    ["", "focus"], ["", "slow:propitiation"], ["table-one-word-pause", "slow: today"],
+                    ["typed-on-in-quick", "close"], ["", "tab:table"], ["", "focus"], ["", "clear"],
+                    ["", "slow:blessed are the poor"], ["table-phrase-pause", "close"], ["", "focus"], ["", "clear"],
+                    ["", "now:mark\\n"], ["table-mark-enter", "close"], ["", "focus"], ["", "clear"],
+                    ["", "slow:beast"], ["table-title-matches-pause", "now:\\u2193\\n"], ["table-picked-enter", "focus"],
+                    ["", "clear"], ["", "slow:mark 4"], ["table-reference-pause", "clear"],
+                    ["", "tab:scripture"], ["", "focus"], ["", "clear"], ["", "slow:he that believeth not"],
+                    ["scripture-phrase-pause", "close"], ["", "focus"], ["", "clear"], ["", "slow:i am the door"],
+                    ["scripture-i-am", "close"], ["", "focus"], ["", "clear"], ["", "slow:gen 3"],
+                    ["scripture-gen-3", "focus"], ["", "clear"], ["", "slow:1 john 3"], ["scripture-1-john-3", "clear"],
+                    ["", "slow:mar"], ["scripture-mar", "slow:ana tha"], ["scripture-maranatha", "close"],
+                    ["", "focus"], ["", "clear"], ["", "slow:revel"], ["scripture-revel", "tab:table"],
+                    // NOTHING CLICKED: the box has no keyboard; real key messages go to the window
+                    ["", "blur"], ["unclicked-before", "keys:mark 4 35"], ["unclicked-table-reference", "now:\\n"],
+                    ["unclicked-opened", "blur"], ["", "keys:47-1100"], ["unclicked-scripture-digits", "tab:table"],
+                    ["", "blur"], ["", "keys:zacchaeus sycamore"], ["unclicked-table-words", "close"],
+                    ["", "tab:shows"], ["", "blur"], ["", "keys:grace"], ["unclicked-shows", "close"],
+                    ["", "dialog"], ["", "blur"], ["", "keys:abc"], ["unclicked-under-dialog", "end"]
+                ]
+                function report(tag) {
+                    const bar = SelfTest.findItem("selfTestLibraryTabBar")
+                    const box = SelfTest.findItem("selfTestSearchBox")
+                    const pane = bar.suggesters[bar.currentPane]
+                    console.log("[SELFTEST-TABLEWALK] quick " + tag + " tab=" + bar.currentPane + " box='" + box.text + "'"
+                                + " line=" + (bar.crossHit ? bar.crossHit.badge + " " + bar.crossHit.label : "none")
+                                + " quickOpen=" + quickSearch.shown + " query='" + (quickSearch.shown ? quickSearch.query : "") + "'"
+                                + " results=" + (quickSearch.shown ? quickSearch.results.length : "-")
+                                + " at=" + (pane && pane.book ? pane.book.name + " " + pane.chapterNumber : "-")
+                                + " selected=" + (pane ? JSON.stringify(pane.selected) : "-")
+                                + " staged='" + LiveOutputService.readingSetName + "' serial=" + LiveOutputService.readingStageSerial
+                                + " editing=" + box.editing
+                                + " matches=" + (pane && pane.citationMatches ? pane.citationMatches.length : "-")
+                                + " searching=" + (pane && pane.searching !== undefined ? pane.searching : "-"))
+                    if (quickSearch.shown || tag.startsWith("unclicked"))
+                        SelfTest.grabWindow("", "quick_" + tag + ".png")
+                }
+                onTriggered: {
+                    if (stage >= steps.length) { LiveOutputService.stop(); twQuickRun.stop(); SelfTest.quit(); return }
+                    const step = steps[stage]
+                    stage += 1
+                    if (step[0] !== "")
+                        twQuickRun.report(step[0])
+                    const todo = step[1]
+                    if (todo === "focus") { SelfTest.activate(); SelfTest.focusItem("selfTestSearchInput") }
+                    else if (todo === "clear") { SelfTest.findItem("selfTestSearchBox").resetText("x"); SelfTest.type("\b") }
+                    else if (todo === "close") quickSearch.close()
+                    else if (todo.startsWith("slow:")) { twSlowType.pending = todo.slice(5); twSlowType.restart() }
+                    else if (todo.startsWith("now:")) SelfTest.type(todo.slice(4).replace("\\n", "\n").replace("\\u2193", "↓"))
+                    else if (todo === "blur") { SelfTest.activate(); window.contentItem.forceActiveFocus() }
+                    else if (todo.startsWith("keys:")) { twKeys.pending = todo.slice(5); twKeys.restart() }
+                    else if (todo === "dialog") window.openSettings("general")
+                    else if (todo.startsWith("tab:")) { SelfTest.activate(); SelfTest.clickItem("selfTestTab_" + todo.slice(4)) }
+                }
+            }
+
+            Timer {
+                id: twCrossRun
+                interval: 1300
+                repeat: true
+                property int stage: 0
+                // [ report tag, what to do next ]: "type:…", "tab:…", "clear", "focus", "shot:…"
+                readonly property var steps: [
+                    ["", "focus"], ["seed", "type:mark"], ["table-mark", "shot:cross_1_mark.png"],
+                    ["", "type:↓↓↓↓↓"], ["table-mark-walked-down", "type:↑"],
+                    ["table-mark-walked-up", "type: 4 35"], ["table-mark-4-35", "shot:cross_2_mark435.png"],
+                    ["", "type:
+"], ["", "wait"], ["after-enter-1", "shot:cross_3_opened.png"],
+                    ["", "type:
+"], ["", "wait"], ["after-enter-2", "type:47-1100x"],
+                    ["scripture-code", "shot:cross_4_code.png"], ["", "type:
+"], ["", "wait"],
+                    ["code-after-enter-1", "type:revelation"], ["table-revelation", "shot:cross_5_revelation.png"],
+                    ["", "clear"], ["", "type:1 john 3 16"], ["table-1-john-3-16", "clear"],
+                    ["", "type:habakkuk"], ["table-habakkuk", "clear"], ["", "type:titus"], ["table-titus", "clear"],
+                    ["", "type:beast"], ["table-beast", "clear"], ["", "type:reva"], ["table-reva", "clear"],
+                    ["", "type:mark 40"], ["table-mark-40", "type:
+"], ["table-mark-40-enter", "clear"],
+                    ["", "tab:scripture"], ["", "focus"], ["scripture-seed", "type:faith"],
+                    ["scripture-faith", "shot:cross_6_faith.png"], ["", "type:
+"], ["", "wait"], ["faith-after-enter", "tab:scripture"],
+                    ["", "focus"], ["", "clear"], ["", "type:revel"], ["scripture-revel", "shot:cross_7_scripture_revel.png"],
+                    ["", "type:↓"], ["scripture-revel-down", "type:
+"], ["", "wait"], ["scripture-revel-opened", "tab:table"],
+                    ["", "focus"], ["", "clear"], ["", "type:john 3"], ["table-john-3", "click"], ["", "wait"], ["clicked-line", "tab:table"],
+                    // the box's own line: digits after it still name a paragraph / verse, "1 cor" after it is a new search
+                    ["", "focus"], ["table-seed-again", "type:5"], ["table-seed-digit", "tab:scripture"], ["", "focus"],
+                    ["scripture-seed-again", "type:16"], ["scripture-seed-digits", "tab:table"], ["", "focus"],
+                    ["table-seed-third", "type:1 cor 13 4"], ["table-seed-1cor", "type:
+"], ["", "wait"],
+                    ["1cor-opened", "tab:table"], ["", "focus"], ["", "clear"], ["", "type:47-1100x"],
+                    ["table-own-code", "tab:scripture"], ["", "focus"], ["", "clear"], ["", "type:47-1100x"],
+                    ["scripture-code-same-sermon", "type:
+"], ["", "wait"], ["same-sermon-keeps-place", "wait"]
+                ]
+                function report(tag) {
+                    const bar = SelfTest.findItem("selfTestLibraryTabBar")
+                    const box = SelfTest.findItem("selfTestSearchBox")
+                    const pane = bar.suggesters[bar.currentPane]
+                    const hit = bar.crossHit
+                    console.log("[SELFTEST-TABLEWALK] cross " + tag + " tab=" + bar.currentPane + " box='" + box.text + "'"
+                                + " line=" + (hit ? hit.badge + " | " + hit.label + " | " + (hit.strong ? "top" : "bottom") : "none")
+                                + " enterTakesLine=" + (pane ? pane.crossActive : "-")
+                                + " matches=" + (pane ? pane.citationMatches.length : -1) + " cursor=" + (pane ? pane.matchCursor : -9)
+                                + " at=" + (pane && pane.book ? pane.book.name + " " + pane.chapterNumber : "-")
+                                + " selected=" + (pane ? JSON.stringify(pane.selected) : "-")
+                                + " staged='" + LiveOutputService.readingSetName + "' serial=" + LiveOutputService.readingStageSerial
+                                + " live=" + LiveOutputService.live + " focus=" + (SelfTest.findItem("selfTestSearchInput").activeFocus))
+                }
+                onTriggered: {
+                    if (stage >= steps.length) { LiveOutputService.stop(); twCrossRun.stop(); SelfTest.quit(); return }
+                    const step = steps[stage]
+                    stage += 1
+                    if (step[0] !== "")
+                        twCrossRun.report(step[0])
+                    const todo = step[1]
+                    if (todo === "focus") { SelfTest.activate(); SelfTest.focusItem("selfTestSearchInput") }
+                    else if (todo === "clear") { SelfTest.findItem("selfTestSearchBox").resetText("x"); SelfTest.type("") }
+                    else if (todo.startsWith("type:")) SelfTest.type(todo.slice(5))
+                    else if (todo.startsWith("tab:")) { SelfTest.activate(); SelfTest.clickItem("selfTestTab_" + todo.slice(4)) }
+                    else if (todo.startsWith("shot:")) SelfTest.grabWindow("", todo.slice(5))
+                    else if (todo === "click") { SelfTest.activate(); SelfTest.clickItem("selfTestCrossRow-" + SelfTest.findItem("selfTestLibraryTabBar").suggesters.table.paneTag) }
                 }
             }
 

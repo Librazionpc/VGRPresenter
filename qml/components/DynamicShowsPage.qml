@@ -9,7 +9,7 @@ import VGRPresenterUI
 // duplicating and deleting are the Shows library's own, and the Show centre recognises the category
 // and skips templating (ShowCenter.isDynamic). This page is the LIST of them, like the Shows list: one row
 // per show. A single click shows it on the Show page — as it plays, an item's Max lines / Max words split
-// included; a double-click opens it on the Edit canvas; right-click for its menu.
+// included; a double-click also adds it to the open project; right-click for its menu (Edit is there).
 Item {
     id: root
 
@@ -121,7 +121,16 @@ Item {
                     root.selectedPath = card.path
                     root.showRequested(card.path, String(card.modelData.name ?? ""), root.category)
                 }
-                onDoubleClicked: root.editRequested(card.path)
+                // Double-click: as in the Shows list — into the open project, and on the Show page. (Editing is the
+                // right-click menu's Edit: a double-click in a service must not drop you into the editor.)
+                onDoubleClicked: (mouse) => {
+                    if (mouse && (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
+                        return
+                    const name = String(card.modelData.name ?? "")
+                    root.selectedPath = card.path
+                    ProjectService.dropOnProject("show_drawer", [{ ref: card.path, name: name }])
+                    root.showRequested(card.path, name, root.category)
+                }
             }
             // Right-click: the app's drop-down menu.
             MouseArea {

@@ -76,7 +76,7 @@ Rectangle {
                 id: emptyLabel
                 anchors.centerIn: parent
                 color: Theme.textMuted
-                font.family: Theme.fontFamily
+                font.family: Theme.editFont
                 font.pixelSize: 10
                 text: qsTr("Empty slide")
             }
@@ -94,7 +94,7 @@ Rectangle {
         Text {
             anchors.centerIn: parent
             color: Theme.navLabelMuted
-            font.family: Theme.fontFamily
+            font.family: Theme.editFont
             font.pixelSize: 9
             text: String(root.num)
         }

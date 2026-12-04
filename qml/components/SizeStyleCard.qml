@@ -120,16 +120,16 @@ Column {
 
         Item {
             width: parent.width
-            height: 26
+            height: 30
             enabled: root.fillSupported
 
             Rectangle {
                 id: borderCheckbox
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
-                height: 18
-                width: 18
-                radius: 4
+                height: 20
+                width: 20
+                radius: 5
                 color: root.borderEnabled ? Theme.accent : Theme.inset
                 border.color: root.borderEnabled ? Theme.accent : Theme.border
                 border.width: 1
@@ -161,8 +161,9 @@ Column {
                 anchors.verticalCenter: parent.verticalCenter
                 text: qsTr("Show border")
                 color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: 13
+                font.family: Theme.editFont
+                font.pixelSize: 14
+                font.weight: Font.Medium
 
                 MouseArea {
                     anchors.fill: parent
@@ -193,13 +194,13 @@ Column {
                 id: changeChip
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                height: 24
-                width: 60
+                height: 28
+                width: 70
                 opacity: root.borderEnabled ? 1 : 0.4
-                border.color: Theme.borderSubtle
+                border.color: Theme.border
                 border.width: 1
                 color: borderChangeArea.containsMouse ? Theme.hoverBg : Theme.inset
-                radius: 12
+                radius: 6
                 Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
                 Behavior on opacity { NumberAnimation { duration: 100 } }
 
@@ -207,7 +208,7 @@ Column {
                     anchors.centerIn: parent
                     text: qsTr("Change")
                     color: Theme.textSecondary
-                    font.family: Theme.fontFamily
+                    font.family: Theme.editFont
                     font.pixelSize: 12
                     font.weight: Font.Medium
                 }

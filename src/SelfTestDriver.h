@@ -27,6 +27,12 @@ public:
     // Real key events (press+release) to the focused object — types into whatever
     // TextInput has focus, exercising the app's own key/text pipeline.
     Q_INVOKABLE void type(const QString &text);
+    // Letters / digits as WINDOWS key messages posted to this window only (never to whatever else is in front). type()
+    // hands events straight to the window, which SKIPS the shortcut map; this goes through it, as a keyboard does.
+    Q_INVOKABLE void keys(const QString &text);
+    // A left click handed to this window only: the real cursor stays where the person at the computer has it.
+    Q_INVOKABLE void tap(double x, double y);
+    Q_INVOKABLE void doubleTap(double x, double y);
     // Deterministic focus: calls forceActiveFocus() on the named item (the synthetic
     // OS click needs window-foreground luck; this does not).
     Q_INVOKABLE bool focusItem(const QString &objectName);

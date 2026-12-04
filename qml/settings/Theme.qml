@@ -125,6 +125,25 @@ QtObject {
     readonly property string fontFamily: FontService.defaultFamily
     readonly property int textXs: 10
     readonly property int textSm: 13
+    // The Edit screen's face — the right-click menu's: the OS's fixed-width family, roomy rows, coloured icons.
+    // Interface chrome only; what is drawn ON the canvas keeps each item's own font.
+    readonly property string editFont: FontService.monoFamily !== "" ? FontService.monoFamily : fontFamily
+    // Each kind of canvas item keeps one colour in the Edit screen's menus and lists.
+    function editHue(kind) {
+        switch (kind) {
+        case "text": return "#8ecbff"
+        case "bus": return "#8ee59a"
+        case "media": case "image": return "#d39cff"
+        case "video": return "#ff8a8a"
+        case "audio": case "timer": return "#f5c26b"
+        case "shape": return "#e490c9"
+        case "clock": return "#7ee2d8"
+        case "metadata": return "#c3e88d"
+        case "vignette": return "#b3a4ff"
+        case "corners": return "#9ac8ff"
+        default: return textPrimary
+        }
+    }
     // ---- The SETTINGS SUBSCRIPT ----
     readonly property int textSub: 12
     readonly property int textMd: 15

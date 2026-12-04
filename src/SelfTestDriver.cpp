@@ -13,6 +13,7 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QThread>
 #include <QDebug>
 
@@ -158,6 +159,52 @@ void SelfTestDriver::type(const QString &text)
         QGuiApplication::sendEvent(m_window, &press);
         QGuiApplication::sendEvent(m_window, &release);
     }
+}
+
+void SelfTestDriver::keys(const QString &text)
+{
+    if (!m_window)
+        return;
+#ifdef Q_OS_WIN
+    const HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
+    for (const QChar ch : text) {
+        const UINT vk = ch == QLatin1Char(' ') ? VK_SPACE : ch == QLatin1Char('-') ? VK_OEM_MINUS
+                        : ch == QLatin1Char('\n') ? VK_RETURN : static_cast<UINT>(ch.toUpper().unicode());
+        const LPARAM scan = static_cast<LPARAM>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)) << 16;
+        PostMessageW(hwnd, WM_KEYDOWN, vk, scan | 1);   // (the message loop makes its WM_CHAR)
+        PostMessageW(hwnd, WM_KEYUP, vk, scan | 0xC0000001);
+    }
+#else
+    type(text);
+#endif
+}
+
+void SelfTestDriver::tap(double x, double y)
+{
+    if (!m_window)
+        return;
+    const QPointF at(x, y);
+    const QPointF global = m_window->mapToGlobal(at);
+    QMouseEvent press(QEvent::MouseButtonPress, at, at, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, at, at, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QGuiApplication::sendEvent(m_window, &press);
+    QGuiApplication::sendEvent(m_window, &release);
+}
+
+void SelfTestDriver::doubleTap(double x, double y)
+{
+    if (!m_window)
+        return;
+    tap(x, y);
+    const QPointF at(x, y);
+    const QPointF global = m_window->mapToGlobal(at);
+    // The second press of a double click, as the platform delivers it: press, double-click, release.
+    QMouseEvent press(QEvent::MouseButtonPress, at, at, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent twice(QEvent::MouseButtonDblClick, at, at, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, at, at, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QGuiApplication::sendEvent(m_window, &press);
+    QGuiApplication::sendEvent(m_window, &twice);
+    QGuiApplication::sendEvent(m_window, &release);
 }
 
 QObject *SelfTestDriver::findItem(const QString &objectName)

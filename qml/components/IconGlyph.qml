@@ -150,10 +150,15 @@ Item {
 
     // A stroked-path icon at its natural size, centered in the glyph box.
     component StrokeIcon: Shape {
+        id: strokeIcon
         anchors.centerIn: parent
 
-        horizontalAlignment: Shape.AlignHCenter
-        verticalAlignment: Shape.AlignVCenter
+        // A glyph drawn on the 24-unit grid is placed by its grid coordinates. Only one drawn at its
+        // own size is centred by its path's bounds: those bounds also take in the (0,0) every path
+        // starts at, which pushed the grid glyphs down and to the right of their box.
+        readonly property bool onGrid: width === 24 && height === 24 && strokeIcon.transform.length === 0
+        horizontalAlignment: onGrid ? Shape.AlignLeft : Shape.AlignHCenter
+        verticalAlignment: onGrid ? Shape.AlignTop : Shape.AlignVCenter
 
         property alias svgPath: svgElement.path
         preferredRendererType: Shape.CurveRenderer
@@ -685,17 +690,21 @@ Item {
 
     // Filled (not stroked) icons.
     component FillIcon: Shape {
+        id: fillIcon
         anchors.centerIn: parent
-        // Same centring as StrokeIcon above — a filled path is just as likely
-        // to be smaller than the box it is loaded into.
-        horizontalAlignment: Shape.AlignHCenter
-        verticalAlignment: Shape.AlignVCenter
+        // Same placing as StrokeIcon above — grid glyphs by their coordinates, a path drawn at its
+        // own size centred in the box it is loaded into.
+        readonly property bool onGrid: width === 24 && height === 24 && fillIcon.transform.length === 0
+        horizontalAlignment: onGrid ? Shape.AlignLeft : Shape.AlignHCenter
+        verticalAlignment: onGrid ? Shape.AlignTop : Shape.AlignVCenter
         property alias svgPath: svgElement.path
+        // OddEvenFill for the few paths the curve renderer drops (or half-draws) under winding fill.
+        property int rule: ShapePath.WindingFill
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
             fillColor: root.color
             strokeColor: "transparent"
-            fillRule: ShapePath.WindingFill
+            fillRule: fillIcon.rule
             PathSvg { id: svgElement }
         }
     }
@@ -801,11 +810,15 @@ Item {
 
     Component {
         id: pauseC
-        Row {
-            anchors.centerIn: parent
-            spacing: 2
-            Rectangle { width: 3; height: 9; radius: 1; color: root.color }
-            Rectangle { width: 3; height: 9; radius: 1; color: root.color }
+        // (in an Item: the loader stretches its item to the whole box, which left a bare Row's bars
+        // in the box's top-left corner)
+        Item {
+            Row {
+                anchors.centerIn: parent
+                spacing: 2
+                Rectangle { width: 3; height: 9; radius: 1; color: root.color }
+                Rectangle { width: 3; height: 9; radius: 1; color: root.color }
+            }
         }
     }
 
@@ -1013,7 +1026,7 @@ Item {
     Component {
         id: transitionC
         FillIcon {
-            width: 24; height: 24; scale: 0.5833
+            width: 24; height: 24; scale: 0.5833; rule: ShapePath.OddEvenFill
             svgPath: "M7.5,12c0-0.97,0.23-4.16,3.03-6.5C9.75,5.19,8.9,5,8,5c-3.86,0-7,3.14-7,7s3.14,7,7,7c0.9,0,1.75-0.19,2.53-0.5 C7.73,16.16,7.5,12.97,7.5,12z M16,5c-0.9,0-1.75,0.19-2.53,0.5c0.61,0.51,1.1,1.07,1.49,1.63C15.29,7.05,15.64,7,16,7c2.76,0,5,2.24,5,5s-2.24,5-5,5 c-0.36,0-0.71-0.05-1.04-0.13c-0.39,0.56-0.88,1.12-1.49,1.63C14.25,18.81,15.1,19,16,19c3.86,0,7-3.14,7-7S19.86,5,16,5z M12,6.26 C10.4,8.01,9.5,10.29,9.5,12s0.9,3.99,2.5,5.74c1.6-1.75,2.5-4.03,2.5-5.74S13.6,8.01,12,6.26z"
         }
     }
@@ -1166,7 +1179,7 @@ Item {
     Component {
         id: pasteC
         FillIcon {
-            width: 24; height: 24; scale: 0.5833
+            width: 24; height: 24; scale: 0.5833; rule: ShapePath.OddEvenFill
             svgPath: "M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z"
         }
     }

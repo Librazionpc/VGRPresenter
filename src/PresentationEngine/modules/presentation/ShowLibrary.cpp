@@ -413,14 +413,21 @@ std::vector<ShowEntry> ShowLibrary::Search(std::string_view text) const {
         const std::string name = Lower(e.name);
         const std::string cat = Lower(e.category);
         bool all = true;
+        std::size_t inName = 0;   // how many of the typed words the show's OWN name carries
         for (const std::vector<std::string>& alts : lookFor) {
-            bool any = false;
-            for (const std::string& w : alts)
-                if (name.find(w) != std::string::npos || cat.find(w) != std::string::npos) { any = true; break; }
-            if (!any) { all = false; break; }
+            bool named = false, filed = false;
+            for (const std::string& w : alts) {
+                named = named || name.find(w) != std::string::npos;
+                filed = filed || cat.find(w) != std::string::npos;
+            }
+            if (named) ++inName;
+            if (!named && !filed) { all = false; break; }
         }
         if (!all) continue;
-        int rank = 1;
+        // THE NAME BEFORE THE FOLDER: a song book called "Only Believe SongBook" matches "only believe" with every song
+        // in it, so the shows whose own name carries the words lead; those that needed the folder follow, the ones whose
+        // name carries more of the words first.
+        int rank = inName == lookFor.size() ? 1 : 2 + static_cast<int>(lookFor.size() - inName);
         if (!queryNumber.empty()) {
             const std::string own = std::to_string(leadingNumber(e.name));
             if (own != "0" && own.rfind(queryNumber, 0) == 0)

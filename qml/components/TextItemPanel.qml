@@ -72,8 +72,8 @@ Column {
         property bool divider: true
         signal toggled()
 
-        height: 36
-        radius: 9
+        height: 40
+        radius: 8
         color: toggle.active
                ? Qt.alpha(Theme.accent, toggleArea.hovered ? 0.22 : 0.16)
                : (toggleArea.hovered ? Theme.hoverBg : Theme.inset)
@@ -86,7 +86,7 @@ Column {
             anchors.centerIn: parent
             text: toggle.label
             color: toggle.active ? Theme.accent : Theme.textSecondary
-            font.family: Theme.fontFamily
+            font.family: Theme.editFont
             font.pixelSize: 16
             font.weight: Font.Medium
             font.bold: toggle.label === "B"
@@ -187,8 +187,8 @@ Column {
             Rectangle {
                 id: colorSwatchField
                 width: 50
-                height: 50
-                radius: 10
+                height: 54
+                radius: 8
                 color: colorFieldHit.hovered ? Theme.hoverBg : Theme.inset
                 border.color: Theme.border
                 border.width: 1
@@ -222,7 +222,7 @@ Column {
         Item {
             id: styleGroup
             width: parent.width
-            height: 36
+            height: 40
 
             Row {
                 anchors.fill: parent
@@ -288,7 +288,7 @@ Column {
         width: parent.width
         title: qsTr("Align")
         icon: "alignCenter"
-        iconColor: root.sectionHue
+        iconColor: "#8ecbff"
         hasChanges: root.align !== "center" || root.verticalAlign !== "center"
         onResetRequested: root.resetMeta({ align: "center", verticalAlign: "center" })
 
@@ -300,7 +300,7 @@ Column {
             signal picked()
 
             width: (parent.width - (alignToggle.siblingCount - 1) * 8) / alignToggle.siblingCount
-            height: 32
+            height: 38
             radius: 8
             color: alignToggle.active ? Theme.accent : (alignArea.containsMouse ? Theme.hoverBg : Theme.inset)
             border.color: alignToggle.active ? Theme.accent : Theme.border
@@ -425,7 +425,7 @@ Column {
                 anchors.verticalCenter: parent.verticalCenter
                 text: qsTr("Text on one line")
                 color: Theme.textPrimary
-                font.family: Theme.fontFamily
+                font.family: Theme.editFont
                 font.pixelSize: 14
             }
             PositionHoverArea {
@@ -443,7 +443,7 @@ Column {
         width: parent.width
         title: qsTr("Lines")
         icon: "textLines"
-        iconColor: root.sectionHue
+        iconColor: "#8ee59a"
         hasChanges: Math.abs(root.lineHeight - 1) > 0.001
                   || Math.abs(root.lineSpacing) > 0.001
                   || root.hasLineBg || root.lineRadius > 0
@@ -480,10 +480,10 @@ Column {
         Rectangle {
             id: lineBgField
             width: parent.width
-            height: 52
-            radius: 10
+            height: 54
+            radius: 8
             color: lineBgHit.hovered ? Theme.hoverBg : Theme.inset
-            border.color: lineBgHit.hovered ? Theme.border : Theme.borderSubtle
+            border.color: lineBgHit.hovered ? Theme.controlBorder : Theme.border
             border.width: 1
             Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
@@ -491,22 +491,21 @@ Column {
                 x: 12
                 y: 9
                 text: qsTr("Background color")
-                color: Theme.accent
-                font.family: Theme.fontFamily
+                color: Theme.textSecondary
+                font.family: Theme.editFont
                 font.pixelSize: 11
-                font.weight: Font.Medium
-                font.letterSpacing: 0.2
             }
             Text {
                 x: 12
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: 11
+                anchors.bottomMargin: 10
                 width: parent.width - 64
                 elide: Text.ElideRight
                 text: root.hasLineBg ? root.lineBg.toUpperCase() : qsTr("None")
                 color: root.hasLineBg ? Theme.textPrimary : Theme.textMuted
-                font.family: Theme.fontFamily
-                font.pixelSize: 16
+                font.family: Theme.editFont
+                font.pixelSize: 15
+                font.weight: Font.Medium
             }
             Rectangle {
                 id: lineBgSwatch
@@ -555,7 +554,7 @@ Column {
         width: parent.width
         title: qsTr("List")
         icon: "listBullets"
-        iconColor: root.sectionHue
+        iconColor: "#f5c26b"
         hasChanges: root.listStyle !== "none"
         onResetRequested: root.setMetaDiscrete("list", "none")
 
@@ -571,7 +570,7 @@ Column {
                     readonly property bool active: root.listStyle === listBtn.modelData.key
 
                     width: listBtn.modelData.key === "none" ? 64 : 48
-                    height: 32
+                    height: 36
                     radius: 8
                     color: listBtn.active ? Theme.accent : (listArea.containsMouse ? Theme.hoverBg : Theme.inset)
                     border.color: listBtn.active ? Theme.accent : Theme.border
@@ -582,7 +581,7 @@ Column {
                         anchors.centerIn: parent
                         text: listBtn.modelData.key === "none" ? qsTr("None") : listBtn.modelData.sample
                         color: listBtn.active ? Theme.controlInk : Theme.textSecondary
-                        font.family: Theme.fontFamily
+                        font.family: Theme.editFont
                         font.pixelSize: 14
                         font.weight: listBtn.active ? Font.DemiBold : Font.Medium
                     }
@@ -604,7 +603,7 @@ Column {
         width: parent.width
         title: qsTr("Position & Size")
         icon: "gridView"
-        iconColor: root.sectionHue
+        iconColor: "#d39cff"
 
         Grid {
             width: parent.width
@@ -624,29 +623,28 @@ Column {
                     required property var modelData
 
                     width: (parent.width - 24) / 4
-                    height: 40
+                    height: 48
                     radius: 8
                     color: Theme.inset
-                    border.color: Theme.borderSubtle
+                    border.color: geomInput.activeFocus ? Theme.accent : Theme.border
                     border.width: 1
 
                     Column {
                         anchors.centerIn: parent
-                        spacing: 1
+                        spacing: 2
 
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: geomBox.modelData.label
-                            color: Theme.accent
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 9
-                            font.weight: Font.Medium
+                            color: Theme.textSecondary
+                            font.family: Theme.editFont
+                            font.pixelSize: 10
                         }
                         TextInput {
                             id: geomInput
                             anchors.horizontalCenter: parent.horizontalCenter
                             color: Theme.textPrimary
-                            font.family: Theme.fontFamily
+                            font.family: Theme.editFont
                             font.pixelSize: 14
                             font.weight: Font.Medium
                             validator: IntValidator { bottom: -100000; top: 100000 }

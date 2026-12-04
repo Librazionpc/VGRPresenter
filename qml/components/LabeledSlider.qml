@@ -4,6 +4,8 @@ Item {
     id: root
 
     property string label: ""
+    // The face of the label and the readout (a host with its own face asks for it).
+    property string uiFamily: Theme.fontFamily
     property real value: 0
     property real minValue: 0
     property real maxValue: 100
@@ -42,7 +44,7 @@ Item {
         anchors.top: parent.top
         text: root.label
         color: root.labelColor
-        font.family: Theme.fontFamily
+        font.family: root.uiFamily
         font.pixelSize: 13
         font.weight: Font.Medium
     }
@@ -52,7 +54,7 @@ Item {
         anchors.top: parent.top
         text: (root.decimals > 0 ? root.value.toFixed(root.decimals) : Math.round(root.value)) + root.suffix
         color: root.valueColor
-        font.family: Theme.fontFamily
+        font.family: root.uiFamily
         font.pixelSize: 14
         font.weight: Font.Medium
     }

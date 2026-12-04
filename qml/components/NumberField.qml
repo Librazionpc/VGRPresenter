@@ -14,15 +14,18 @@ Rectangle {
 
     signal moved(real v)
 
-    height: num.compact ? 38 : 52
-    radius: num.compact ? 0 : 10
+    // The tile form is the Edit screen's (its face: Theme.editFont); the compact rows belong to Settings.
+    readonly property string face: num.compact ? Theme.fontFamily : Theme.editFont
+
+    height: num.compact ? 38 : 56
+    radius: num.compact ? 0 : 8
     HoverHandler {
         id: numHover
         enabled: num.enabled
         cursorShape: num.enabled ? Qt.IBeamCursor : Qt.ArrowCursor
     }
     color: num.compact ? "transparent" : (numHover.hovered || numInput.activeFocus ? Theme.hoverBg : Theme.inset)
-    border.color: numHover.hovered || numInput.activeFocus ? Theme.border : Theme.borderSubtle
+    border.color: numInput.activeFocus ? Theme.accent : numHover.hovered ? Theme.controlBorder : Theme.border
     border.width: num.compact ? 0 : 1
     Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
     opacity: num.enabled ? 1 : 0.4
@@ -48,15 +51,13 @@ Rectangle {
 
     Text {
         x: num.compact ? 0 : 12
-        y: num.compact ? (parent.height - height) / 2 : 6
+        y: num.compact ? (parent.height - height) / 2 : 7
         text: num.label
-        color: num.compact ? Theme.textPrimary : Theme.accent
-        font.family: Theme.fontFamily
+        color: num.compact ? Theme.textPrimary : Theme.textSecondary
+        font.family: num.face
         font.pixelSize: num.compact ? Theme.textSm : 11
-        font.weight: num.compact ? Font.Normal : Font.Medium
-        font.letterSpacing: num.compact ? 0 : 0.2
         elide: Text.ElideRight
-        width: num.compact ? Math.max(60, parent.width - 270) : parent.width - 24
+        width: num.compact ? Math.max(60, parent.width - 270) : parent.width - 40
     }
 
     // The typed value's own little well in the row layout, so it still reads as editable.
@@ -80,8 +81,9 @@ Rectangle {
         horizontalAlignment: num.compact ? TextInput.AlignRight : TextInput.AlignLeft
         width: num.compact ? 38 : (num.showSlider ? 46 : parent.width - 52)
         color: Theme.textPrimary
-        font.family: Theme.fontFamily
-        font.pixelSize: num.compact ? Theme.textSm : 16
+        font.family: num.face
+        font.pixelSize: num.compact ? Theme.textSm : 15
+        font.weight: num.compact ? Font.Normal : Font.Medium
         selectByMouse: true
         validator: DoubleValidator { bottom: num.minValue; top: num.maxValue; decimals: num.decimals }
         text: num.format(num.value)
@@ -100,7 +102,8 @@ Rectangle {
         // value, a fixed length, so every row's controls end on the same right edge.
         x: num.compact ? numInput.x - 16 - width : numInput.x + numInput.width + 10
         width: num.compact ? 150 : stepperCol.x - 10 - x
-        anchors.verticalCenter: parent.verticalCenter
+        // (the tile: on the value's line, under the label — never across it)
+        anchors.verticalCenter: num.compact ? parent.verticalCenter : numInput.verticalCenter
         height: 14
 
         readonly property real pct: num.maxValue > num.minValue

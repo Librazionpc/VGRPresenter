@@ -191,7 +191,9 @@ Rectangle {
     readonly property int insetPad: 16
     // Menu text: one size down from the old 15 — a menu row is a label, not a
     // headline, and 15px rows read as a big slab next to the 13px fields they drop from.
-    readonly property int rowFont: Theme.textSm
+    property int rowFont: Theme.textSm
+    // The face the rows and header are set in (the Edit screen's menus wear the right-click menu's).
+    property string uiFamily: Theme.fontFamily
     // The rows sit on a 6px gutter inside the panel as soft rounded pills.
     readonly property int rowGutter: 6
 
@@ -220,7 +222,7 @@ Rectangle {
                 Text {
                     id: labelSizer
                     visible: false
-                    font.family: Theme.fontFamily
+                    font.family: root.uiFamily
                     font.pixelSize: root.rowFont
                     font.weight: Font.Medium
                     text: parent.isDivider || parent.modelData.label === undefined
@@ -240,7 +242,7 @@ Rectangle {
     Text {
         id: headerTitleSizer
         visible: false
-        font.family: Theme.fontFamily
+        font.family: root.uiFamily
         font.pixelSize: 15 // Theme.textMd
         font.weight: Font.Bold
         text: root.headerTitle
@@ -318,7 +320,7 @@ Rectangle {
                 topPadding: 4 // Theme.space1
                 text: root.headerTitle
                 color: Theme.accent
-                font.family: Theme.fontFamily
+                font.family: root.uiFamily
                 font.pixelSize: 15 // Theme.textMd
                 font.weight: Font.Bold
             }
@@ -441,7 +443,7 @@ Rectangle {
                                         : modelData.accent === true ? Theme.accent : Theme.textPrimary)
                                         : Theme.textMuted
                                     font.family: alive && modelData.fontFamily ? modelData.fontFamily
-                                                                              : Theme.fontFamily
+                                                                              : root.uiFamily
                                     font.pixelSize: root.rowFont
                                     font.weight: modelData && modelData.accent === true ? Font.DemiBold : Font.Medium
                                 }

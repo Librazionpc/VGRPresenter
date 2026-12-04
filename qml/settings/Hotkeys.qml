@@ -69,6 +69,8 @@ QtObject {
 
     readonly property bool canCancel: root.scopes.some((s) => s.cancel !== null)
     readonly property bool canAccept: root.scopes.some((s) => s.accept !== null)
+    // Something is OPEN over the screen (a dialog, a panel) — a list's selection, which only wants Esc, is not.
+    readonly property bool surfaceOpen: root.scopes.some((s) => s.passive !== true)
     // Who owns the keys right now — diagnostics only ("which dialog ate my Esc").
     readonly property string cancelOwner: {
         for (let i = root.scopes.length - 1; i >= 0; --i)
@@ -95,7 +97,8 @@ QtObject {
             id: id,
             name: a.name === undefined || a.name === null ? "scope " + id : String(a.name),
             cancel: cancel,
-            accept: accept
+            accept: accept,
+            passive: a.passive === true
         })
         root.scopes = list
         return id

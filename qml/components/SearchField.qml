@@ -8,6 +8,8 @@ Rectangle {
     id: root
 
     property string placeholder: qsTr("Search")
+    // The face of the typed text and the placeholder (a host with its own face asks for it).
+    property string uiFamily: Theme.fontFamily
     // The field's text. A host reads it, sets it, or clears it.
     property alias text: searchInput.text
     // The actions catalog's search wears the tab bar's accent rule under the box
@@ -65,7 +67,7 @@ Rectangle {
         anchors.right: parent.right
         anchors.rightMargin: Theme.space3
         anchors.verticalCenter: parent.verticalCenter
-        font.family: Theme.fontFamily
+        font.family: root.uiFamily
         font.pixelSize: Theme.textSm
         color: Theme.textPrimary
         clip: true

@@ -13,10 +13,10 @@ Rectangle {
     signal tapped()
     signal resetRequested()
 
-    height: 50
-    radius: 10
+    height: 54
+    radius: 8
     color: fieldHit.hovered ? Theme.hoverBg : Theme.inset
-    border.color: fieldHit.hovered ? Theme.border : Theme.borderSubtle
+    border.color: fieldHit.hovered ? Theme.controlBorder : Theme.border
     border.width: 1
     Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
     Behavior on border.color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
@@ -25,23 +25,22 @@ Rectangle {
         x: 12
         width: field.width - (field.chevron ? 32 : 24) - (field.modified ? 26 : 0)
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 2
+        spacing: 3
 
         Text {
             text: field.label
-            color: Theme.accent
-            font.family: Theme.fontFamily
+            color: Theme.textSecondary
+            font.family: Theme.editFont
             font.pixelSize: 11
-            font.weight: Font.Medium
-            font.letterSpacing: 0.2
             elide: Text.ElideRight
             width: parent.width
         }
         Text {
             text: field.value
             color: Theme.textPrimary
-            font.family: Theme.fontFamily
-            font.pixelSize: 16
+            font.family: Theme.editFont
+            font.pixelSize: 15
+            font.weight: Font.Medium
             elide: Text.ElideRight
             width: parent.width
         }

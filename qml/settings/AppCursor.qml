@@ -20,6 +20,9 @@ QtObject {
     readonly property var point: _point
     property bool windowHovered: true
     signal pointerMoved()
+    // A mouse button went down somewhere in the window (scene coordinates): what lets a field give the keyboard back
+    // when the click is elsewhere, though what was clicked takes no focus itself.
+    signal pressedAt(var pos)
     function setPointerPos(pos) {
         _point = pos
         windowHovered = true

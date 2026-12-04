@@ -124,26 +124,41 @@ Column {
 
         Item {
             width: parent.width
-            height: 26
+            height: 30
 
-            Text {
+            IconGlyph {
+                id: bgGlyph
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
-                text: qsTr("Background color")
+                name: "image"
+                color: Theme.infoLight
+                fit: true
+                width: 17; height: 17
+            }
+            Text {
+                anchors.left: bgGlyph.right
+                anchors.leftMargin: 14
+                anchors.right: bgSwatch.left
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                elide: Text.ElideRight
+                text: qsTr("Background")
                 color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: 13
+                font.family: Theme.editFont
+                font.pixelSize: 15
+                font.weight: Font.Medium
             }
 
             Rectangle {
+                id: bgSwatch
                 anchors.right: changeChip.left
                 anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
-                height: 24
-                width: 24
-                radius: 5
+                height: 26
+                width: 26
+                radius: 6
                 color: root.backgroundColor
-                border.color: Theme.borderSubtle
+                border.color: Theme.controlBorder
                 border.width: 1
             }
 
@@ -151,11 +166,11 @@ Column {
                 id: changeChip
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                height: 24
-                width: 60
-                radius: 12
+                height: 28
+                width: 70
+                radius: 6
                 color: bgChangeArea.containsMouse ? Theme.hoverBg : Theme.inset
-                border.color: Theme.borderSubtle
+                border.color: Theme.border
                 border.width: 1
                 Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
@@ -163,7 +178,7 @@ Column {
                     anchors.centerIn: parent
                     text: qsTr("Change")
                     color: Theme.textSecondary
-                    font.family: Theme.fontFamily
+                    font.family: Theme.editFont
                     font.pixelSize: 12
                     font.weight: Font.Medium
                 }
@@ -209,9 +224,9 @@ Column {
                     readonly property bool canBackward: arrangeRow.hasDivider
 
                     width: parent.width
-                    // 34px rows with a 1px hairline between them, drawn by each
+                    // 40px rows with a 1px hairline between them, drawn by each
                     // row's own bottom edge (no separator after the last one).
-                    height: 34 + (arrangeRow.hasDivider ? 1 : 0)
+                    height: 40 + (arrangeRow.hasDivider ? 1 : 0)
                     color: arrangeRow.selected ? Qt.alpha(Theme.accent, 0.14)
                            : (rowArea.hovered ? Theme.hoverBg : "transparent")
                     Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
@@ -245,8 +260,8 @@ Column {
                         anchors.verticalCenter: parent.verticalCenter
                         text: arrangeRow.index + 1
                         color: arrangeRow.selected ? Theme.accent : Theme.textMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 11
+                        font.family: Theme.editFont
+                        font.pixelSize: 12
                         font.weight: Font.Medium
                     }
 
@@ -254,22 +269,23 @@ Column {
                         id: kindIcon
                         x: 32
                         anchors.verticalCenter: parent.verticalCenter
-                        name: arrangeRow.entry.icon
-                        color: arrangeRow.selected ? Theme.accent : Theme.textSecondary
+                        // (a text block's entry names no glyph of its own)
+                        name: arrangeRow.entry.kind === "text" ? "typeCase" : arrangeRow.entry.icon
+                        color: Theme.editHue(arrangeRow.entry.kind)
                         fit: true
-                        width: 13
-                        height: 13
+                        width: 16
+                        height: 16
                     }
 
                     Text {
                         id: kindLabel
                         anchors.left: kindIcon.right
-                        anchors.leftMargin: 8
+                        anchors.leftMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
                         text: arrangeRow.entry.label
                         color: arrangeRow.selected ? Theme.accent : Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 13
+                        font.family: Theme.editFont
+                        font.pixelSize: 14
                         font.weight: Font.Medium
                     }
 
@@ -281,7 +297,7 @@ Column {
                         anchors.verticalCenter: parent.verticalCenter
                         text: root.previewFor(arrangeRow.item)
                         color: Theme.textMuted
-                        font.family: Theme.fontFamily
+                        font.family: Theme.editFont
                         font.pixelSize: 11
                         elide: Text.ElideRight
                     }
@@ -355,7 +371,7 @@ Column {
             visible: GraphicsInfo.api === GraphicsInfo.Software
             text: qsTr("This machine has no GPU preview path — the canvas shows the slide unfiltered. The output is still filtered.")
             color: Theme.textMuted
-            font.family: Theme.fontFamily
+            font.family: Theme.editFont
             font.pixelSize: 11
             wrapMode: Text.WordWrap
         }

@@ -4,10 +4,34 @@
 
 ## What Is New
 
-- **Dynamic shows are listed like your shows.** Under Functions, one click on a dynamic show puts it in the centre
-  preview, slides and all; a double-click opens it to edit.
-- **Play always brings the centre preview up.** If a show or template was open in the middle, pressing Play on the
-  Scripture or The Table preview closes it and shows the preview, instead of doing nothing.
+- **A cleaner Edit screen.** The editing panels now look like the right-click menu: the same typeface at a size that is
+  easy to read, roomier rows and buttons, rounded cards and a colour for each kind of icon. **Items**, **Text**,
+  **Media** and **Slide** are tabs with icons, and the **+** button opens a list you read from top to bottom, with
+  **Media** opening Picture, Video and Audio.
+- **Search the Bible from The Table, and The Table from Scripture.** When the preacher moves from a sermon to a verse,
+  stay where you are and type. In The Table, type a passage — "mark 4 35", no colon needed — and a **Scripture** line
+  appears: press Enter to open it in Scripture with the verse selected, and Enter again to put it on screen. In
+  Scripture, type a sermon code ("47-1100X") or words from a title and a **The Table** line does the same the other
+  way. Nothing switches by itself. A name both know, like "revelation" or "mark", keeps you in your tab and adds the
+  other one at the bottom of the list: click it, or arrow down to it and press Enter. A chapter or verse that does not
+  exist says so, and letters typed after the passage already in the box start a new search by themselves — no need to
+  press × first.
+- **Quick search is split into sections.** Under the search box: **All**, **Shows**, **Scripture**, **The Table**,
+  **Media** and **Settings**, each with its number of results. All shows the best two of every kind, so one long list
+  of songs can no longer push the sermons or verses out of sight; pick a section (click it, or press Tab / Shift+Tab)
+  to see that kind alone, with more results than before.
+- **Just start typing — no click needed.** On the main screen, with nothing else open, begin typing and the search
+  starts: in Scripture or The Table your words go straight into that tab's search box (numbers go after the passage
+  you are on), and on any other tab Quick search opens with them. Nothing is typed anywhere while a dialog or
+  Settings is open.
+- **Quick search steps in when the tab has nothing.** Type a word or a few words in the Scripture or The Table search
+  that are not a reference or a sermon title, pause for a moment, and Quick search opens with your words already in
+  it — keep typing there. Pressing Enter does the same at once. Anything that is a reference, a sermon code or matches
+  a title stays in the tab.
+- **The Table's search corrects a slip of the keys.** When no sermon title has what you typed, the word you are
+  typing is put right after a short pause — "reva" becomes "reve" and the Revelation sermons appear, "faht" becomes
+  "fait" — and you can keep typing. Backspace is never re-corrected; Bible book names and short or unrecognisable
+  words are left alone.
 - **Centre preview: mouse wheel, position bar and mode tag.** Roll the mouse wheel over the big preview to look
   through the passage without putting anything on air. In Slide mode it goes slide by slide and paragraph by
   paragraph; in Scroll mode it scrolls the text line by line. That scrolling belongs to the centre preview alone:
@@ -17,9 +41,15 @@
   in the passage: click or drag it and the preview follows your pointer. Press ‹ ›, Play or pick something else and it
   goes back to what is on the screens. A tag in its corner says whether you are in Slide or Scroll mode; click it to
   switch.
-- **The Table's search corrects a slip of the keys.** When no sermon title has what you typed, the word you are
-  typing is put right as you go — "reva" becomes "reve" and the Revelation sermons appear, "faht" becomes "fait" —
-  and you can keep typing. Backspace is never re-corrected, and short or unrecognisable words are left alone.
+- **Play always brings the centre preview up.** If a show or template was open in the middle, pressing Play on the
+  Scripture or The Table preview closes it and shows the preview, instead of doing nothing.
+- **Pause and play on the monitor wall.** The button on each output's name plate is now ⏸ / ▶: it stops sending to
+  that output, and the tile stays on the wall, greyed out and marked PAUSED, until you press ▶, which starts the
+  output afresh — an NDI output comes back like a newly added one. Turning an output off completely — which also takes
+  its tile off the wall — is the switch in Settings · Routing.
+- **Dynamic shows are listed like your shows.** Under Functions, one click on a dynamic show puts it in the centre
+  preview, slides and all; a double-click also adds it to your open project. To change one, right-click it and choose
+  **Edit**.
 - **Problem report.** If something goes wrong during a service — the window freezes, the computer runs short of memory —
   open **Settings · General → Problem report** (or **Help → Report a problem**), write a line about what happened, and
   press **Export report**. A zip lands on your Desktop with everything needed to find the cause: how the app was doing
@@ -30,6 +60,11 @@
 
 ## Improvements
 
+- **Icons sit straight.** Many icons across the app were drawn a little low and to the right of the words beside
+  them — the **T** of the Text tab, the alignment buttons, the menus. They are now centred, the Edit tabs' icons are
+  one size, the side panel's tabs and cards share the same margins, and two icons that were broken are back:
+  **Paste** in the right-click menu and the **Transform** card's.
+
 - **The window keeps answering on a busy laptop.** With several outputs live and other programs running, the window
   used to freeze for one to three seconds at a time. Those long freezes are gone: the app's own window now gets the
   computer's attention first, outputs that have no screen of their own no longer redraw an invisible picture on every
@@ -39,22 +74,26 @@
   hundreds of megabytes over an hour of reading. Sizes not used for a few seconds are now let go, and memory holds level.
 - **Going live uses less memory.** Previews nobody can see (the windows of NDI outputs, hidden monitor tiles) no longer
   hold full-size pictures — about 120 MB less with five outputs.
-- **A faster start.** The app no longer redoes work at every launch for things that have not changed. Scripture's search
-  is ready from a saved copy instead of being rebuilt verse by verse each time, and The Table opens about four times
-  faster: its notes and highlights now have a small file of their own, so the app no longer reads the whole sermon
-  library just to find them. Both are rebuilt only after you import or remove a Bible, after an update, or if a file is
-  damaged.
+- **A faster start.** The app no longer redoes work at every launch for things that have not changed: Scripture's search
+  is loaded from a saved copy instead of being rebuilt verse by verse, and The Table from a ready-to-use copy of the
+  sermon library, with its notes and highlights in a small file of their own. On our test computer a normal start took
+  about 1.2 seconds instead of more than 3.8, opening The Table about 100 ms instead of 459, and preparing the
+  Scripture search about 867 ms, around three times faster than rebuilding it. The first start after an update takes
+  longer while the app prepares those copies (about 858 ms for The Table's first opening); they are also rebuilt after
+  you import or remove a Bible, or if a file is damaged.
+- **A clearer Edit Style window.** The templates come first, one row each for Shows, Scripture and The Table, so
+  it is obvious which template each kind of content uses. Under Shows, "Different template for some show
+  categories" (click it to open or fold it) lists only the categories you gave their own template; "Add a category…"
+  adds one. Shows in a category with a template use it, the rest use the Shows template. The "Override" switch and the
+  "Category" box are gone.
+- **Double-click a style in Routing to edit it.** In Settings · Routing, double-clicking a style card (or choosing
+  Edit on it) now opens that style's Edit Style window on the Styles page, instead of only switching to the page.
+- **One edit icon everywhere** — the pencil from the Edit tab at the top of the window now marks every edit button
+  (template cards, overlays and templates in the library, the slide menu).
 - **Notes and highlights in The Table save instantly.** Each one used to rewrite the whole sermon library (over 100 MB);
   now only the small notes file is written. Your existing notes move into it by themselves on the first start.
 - **Scripture lookups are lighter.** Showing a passage, searching for a reference or formatting verses no longer copies
   the whole Bible each time.
-- **The Table opens much faster after its first visit.** It now remembers a ready-to-use copy of the sermon library,
-  so opening it takes about 100 ms instead of 459 ms. The first opening after this update takes about 858 ms while
-  the app prepares that copy; later openings use it directly.
-- **The app starts faster.** It can reuse its saved search information instead of preparing it all over again each
-  time. On the same computer, preparing the Scripture search took about 867 ms, around three times faster than
-  rebuilding it. A normal app start took about 1.2 seconds instead of more than 3.8 seconds. The first start after an
-  update may take longer while the app prepares its saved information.
 - **NDI outputs ask much less of the computer.** Several NDI outputs on a modest laptop no longer keep it busy
   between pictures, so the window stays smooth while they send.
 - **On a smaller computer the window comes first.** On a two- or four-core laptop the outputs no longer take priority
@@ -67,6 +106,19 @@
 
 ## Fixes
 
+- **The tab search lets go when you click elsewhere.** After typing in a tab's search box, clicking the preview, a
+  list, another tab or anywhere else now leaves the box: the arrow keys and Enter work on what you clicked, and typing
+  again goes straight back into the search.
+- **A song is no longer buried under its own song book.** Searching "only believe" with a folder called "Only Believe
+  SongBook" listed every song in that folder as a full match, with the song "Only Believe" lost among them. Songs whose
+  own name carries your words now come first, in Quick search and in the Shows tab. Songs listed only because of their
+  folder's name follow at the end, marked **In folder** in Quick search.
+- **Enter no longer sends the old selection after you typed something else.** With words typed in the Scripture or
+  The Table search and nothing picked from the results, Enter used to put the previously selected verse or paragraph on
+  screen. It now opens Quick search with your words instead.
+- **Phrases can be typed in the Scripture search.** Typing "in the beginning" or "I am the door" used to jump to a
+  book name after the first letters and swallow the rest. The letters you type now stay as a phrase; typing a
+  reference like "gen 3" still completes the book name.
 - **Newly connected devices appear while the app is open.** Plug in a camera, audio device or display and it becomes
   available in the device lists without restarting VGRPresenter.
 - **A new install always has your shows, Bibles and The Table.** The installer offered "Install for all users", and on a
@@ -84,17 +136,6 @@
 - **Every output follows a template change straight away.** When a style gives a show category its own Shows
   template, changing that template (or editing its design) now updates outputs like a Lower Third NDI at once, on
   air too. Before, they kept showing the old look while the monitor tiles had already changed.
-- **Pause and play on the monitor wall.** The button on each output's name plate is now ⏸ / ▶: it stops sending to
-  that output, and the tile stays on the wall, greyed out and marked PAUSED, until you press ▶. Turning an output
-  off completely — which also takes its tile off the wall — is the switch in Settings · Routing.
-- **Double-click a style in Routing to edit it.** In Settings · Routing, double-clicking a style card (or choosing
-  Edit on it) now opens that style's Edit Style window on the Styles page, instead of only switching to the page.
-- **A clearer Edit Style window.** The templates come first, one row each for Shows, Scripture and The Table, so
-  it is obvious which template each kind of content uses. Under Shows, "Different template for some show
-  categories" (click it to open or fold it) lists only the categories you gave their own template; "Add a category…"
-  adds one. Shows in a category with a template use it, the rest use the Shows template. The "Override" switch and the "Category" box are gone.
-- **One edit icon everywhere** — the pencil from the Edit tab at the top of the window now marks every edit button
-  (template cards, overlays and templates in the library, the slide menu).
 - **Changing "Max words per slide" takes effect at once, on air too.** In Scripture and The Table the paragraph or
   verse on air is re-sent with the new split straight away — no more switching "Divide" off and on to see it.
 - **Switching an output off and on again keeps everything as it was.** Turning off the main output used to leave no

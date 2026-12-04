@@ -34,6 +34,62 @@ Rectangle {
     }
     readonly property var session: showSession
 
+    // One tab of the right panel: the menu's row, standing up — its own colour, its name, a pill behind the chosen one.
+    component EditTab: Item {
+        id: editTab
+        property string icon: ""
+        property color hue: Theme.textPrimary
+        property string label: ""
+        property bool active: false
+        signal picked()
+        height: 36
+        Row {
+            anchors.centerIn: parent
+            spacing: 8
+            // Every tab's icon sits in the same box and is drawn at the same size to the eye: the
+            // glyphs differ in how much of their own box they fill.
+            Item {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: editTab.width >= 88
+                width: 16; height: 16
+                IconGlyph {
+                    anchors.centerIn: parent
+                    name: editTab.icon
+                    color: editTab.hue
+                    opacity: editTab.active || tabHit.containsMouse ? 1 : 0.7
+                    fit: true
+                    width: editTab.icon === "layers" ? 11 : 17
+                    height: width
+                    scale: editTab.icon === "layoutTemplate" ? 1.25 : 1
+                    strokeWidth: editTab.icon === "layoutTemplate" ? 1.2 : 1.5
+                }
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: editTab.label
+                color: editTab.active || tabHit.containsMouse ? Theme.textPrimary : Theme.textSecondary
+                font.family: Theme.editFont
+                font.pixelSize: 14
+                font.weight: Font.Medium
+                Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
+            }
+        }
+        MouseArea {
+            id: tabHit
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: editTab.picked()
+        }
+    }
+
+    // The screen's drop-down menus, in the right-click menu's face (Theme.editFont).
+    component EditMenu: DropdownPanel {
+        uiFamily: Theme.editFont
+        rowFont: 14
+        rowHeight: 38
+    }
+
     // ---- Designs: the same screen edits an overlay or a template from a library ----
     readonly property bool designMode: showSession.designMode
     // Opens design `id` of `kind` ("overlay" | "template"); false if it does not exist.
@@ -1475,30 +1531,35 @@ Rectangle {
             // controls in a design). The name and the template badge shrink and elide inside it — a long
             // name never runs under the switch.
             readonly property real room: Math.max(0, (modeToggle.visible ? modeToggle.x : mHdrRight.x) - x - 12)
-            // The badge keeps what it needs up to 40% of the room; the name has the rest.
-            readonly property real badgeRoom: Math.max(48, Math.min(badgeText.implicitWidth + 20, room * 0.4))
+            // The badge keeps what it needs up to 40% of the room (more when a short name leaves it
+            // spare); the name has the rest.
+            readonly property real badgeRoom: Math.max(48, Math.min(badgeText.implicitWidth + 20,
+                Math.max(room * 0.4, room - mBack.width - titleText.implicitWidth - 2 * spacing)))
             readonly property real titleRoom: Math.max(60, room - mBack.width - badgeRoom - 2 * spacing)
 
             Rectangle {
                 id: mBack
                 anchors.verticalCenter: parent.verticalCenter
-                height: 28
-                width: 28
-                color: Theme.activeBg
-                radius: 7
+                height: 32
+                width: 32
+                color: backArea.containsMouse ? Theme.hoverBg : Theme.card
+                border.width: 1
+                border.color: Theme.border
+                radius: 8
 
-                Text {
+                IconGlyph {
                     anchors.centerIn: parent
-                    anchors.verticalCenterOffset: -2
+                    name: "chevronLeft"
                     color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 15
-                    text: "‹"
+                    width: 9
+                    height: 9
                 }
                 // In a design (overlay / template) this is Done: back to the library it came from.
                 // ...and in a show it is Back: to the Show screen the show was opened from.
                 MouseArea {
+                    id: backArea
                     anchors.fill: parent
+                    hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
                         if (root.designMode) {
@@ -1541,8 +1602,8 @@ Rectangle {
                     width: showTitle.width
                     elide: Text.ElideRight
                     color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 15
+                    font.family: Theme.editFont
+                    font.pixelSize: 16
                     font.weight: Font.Medium
                     // (the design's name follows the library: DesignBackend re-reads it whenever it changes)
                     text: showTitle.shownName
@@ -1578,8 +1639,8 @@ Rectangle {
                         verticalAlignment: TextInput.AlignVCenter
                         color: Theme.textPrimary
                         selectionColor: Qt.alpha(Theme.accent, 0.35)
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 15
+                        font.family: Theme.editFont
+                        font.pixelSize: 16
                         font.weight: Font.Medium
                         clip: true
                         onAccepted: showTitle.commit()
@@ -1612,7 +1673,7 @@ Rectangle {
                     : headerTemplate.templateName !== "" ? qsTr("Template · %1").arg(headerTemplate.templateName)
                     : qsTr("No template")
                 anchors.verticalCenter: parent.verticalCenter
-                height: 24
+                height: 26
                 width: mHdrLeft.badgeRoom
                 border.color: Qt.alpha(Theme.accent, 0.30)
                 border.width: 1
@@ -1626,8 +1687,8 @@ Rectangle {
                     width: Math.min(implicitWidth, parent.width - 20)
                     elide: Text.ElideRight
                     color: Theme.accent
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 10
+                    font.family: Theme.editFont
+                    font.pixelSize: 11
                     font.weight: Font.Medium
                     text: templateBadge.label
                 }
@@ -1639,16 +1700,18 @@ Rectangle {
             anchors.right: parent.right
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 16
+            spacing: 14
+            // (the save note gives way before the controls run into the Slide / Text edit switch)
+            readonly property bool roomForNote: mHdr.width >= 780
 
             Text {
                 id: saveLabelText
                 anchors.verticalCenter: parent.verticalCenter
                 color: Theme.textMuted
-                font.family: Theme.fontFamily
-                font.pixelSize: 10
+                font.family: Theme.editFont
+                font.pixelSize: 12
                 // A design (overlay / template) has no Save: every settled edit is written to its library.
-                visible: !root.designMode
+                visible: !root.designMode && mHdrRight.roomForNote
                 text: qsTr("Not saved yet")
                 function applySave(autosave) { text = autosave ? qsTr("Autosaved ✓") : qsTr("Saved ✓") }
                 Component.onCompleted: {
@@ -1661,18 +1724,19 @@ Rectangle {
                 }
             }
             Text {
-                visible: root.designMode
+                visible: root.designMode && mHdrRight.roomForNote
                 anchors.verticalCenter: parent.verticalCenter
                 color: Theme.textMuted
-                font.family: Theme.fontFamily
-                font.pixelSize: 10
+                font.family: Theme.editFont
+                font.pixelSize: 12
                 text: qsTr("Saves as you edit")
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                color: fitArea.containsMouse ? Theme.textSecondary : Theme.textMuted
-                font.family: Theme.fontFamily
-                font.pixelSize: 10
+                color: fitArea.containsMouse ? Theme.textPrimary : Theme.textSecondary
+                font.family: Theme.editFont
+                font.pixelSize: 13
+                font.weight: Font.Medium
                 text: qsTr("Fit")
                 Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
@@ -1690,15 +1754,17 @@ Rectangle {
                 spacing: 4
 
                 Rectangle {
-                    height: 28
-                    width: 28
-                    radius: 7
+                    height: 32
+                    width: 32
+                    radius: 8
+                    border.width: 1
+                    border.color: Theme.border
                     enabled: canvasHistory.canUndo
                     opacity: enabled ? 1 : 0.35
-                    color: undoArea.containsMouse ? Theme.hoverBg : Theme.inset
+                    color: undoArea.containsMouse ? Theme.hoverBg : Theme.card
                     Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
-                    Text { anchors.centerIn: parent; color: Theme.textSecondary; font.pixelSize: 14; text: "↺" }
+                    Text { anchors.centerIn: parent; color: Theme.textPrimary; font.pixelSize: 16; text: "↺" }
 
                     MouseArea {
                         id: undoArea
@@ -1709,15 +1775,17 @@ Rectangle {
                     }
                 }
                 Rectangle {
-                    height: 28
-                    width: 28
-                    radius: 7
+                    height: 32
+                    width: 32
+                    radius: 8
+                    border.width: 1
+                    border.color: Theme.border
                     enabled: canvasHistory.canRedo
                     opacity: enabled ? 1 : 0.35
-                    color: redoArea.containsMouse ? Theme.hoverBg : Theme.inset
+                    color: redoArea.containsMouse ? Theme.hoverBg : Theme.card
                     Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
-                    Text { anchors.centerIn: parent; color: Theme.textSecondary; font.pixelSize: 14; text: "↻" }
+                    Text { anchors.centerIn: parent; color: Theme.textPrimary; font.pixelSize: 16; text: "↻" }
 
                     MouseArea {
                         id: redoArea
@@ -1728,16 +1796,18 @@ Rectangle {
                     }
                 }
                 Rectangle {
-                    height: 28
-                    width: 34
-                    radius: 7
-                    color: zoomResetArea.containsMouse ? Theme.hoverBg : Theme.inset
+                    height: 32
+                    width: 52
+                    radius: 8
+                    border.width: 1
+                    border.color: Theme.border
+                    color: zoomResetArea.containsMouse ? Theme.hoverBg : Theme.card
                     Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
                     Text {
                         anchors.centerIn: parent
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
+                        color: Theme.textPrimary
+                        font.family: Theme.editFont
                         font.pixelSize: 12
                         text: Math.round(root.canvasZoom * 100) + "%"
                     }
@@ -1761,25 +1831,41 @@ Rectangle {
             visible: !root.designMode
             Repeater {
                 model: [
-                    { id: "slide", label: qsTr("Slide") },
-                    { id: "text", label: qsTr("Text edit") }
+                    { id: "slide", label: qsTr("Slide"), icon: "layoutTemplate", hue: "#8ee59a" },
+                    { id: "text", label: qsTr("Text edit"), icon: "textLines", hue: "#8ecbff" }
                 ]
                 delegate: Rectangle {
                     required property var modelData
-                    width: modelData.id === "slide" ? 76 : 94
-                    height: 30
-                    radius: 6
-                    color: root.editWorkspaceMode === modelData.id ? Theme.activeBg : "transparent"
-                    border.color: root.editWorkspaceMode === modelData.id ? Theme.accent : Theme.borderSubtle
-                    Text {
+                    width: modeRow.implicitWidth + 28
+                    height: 32
+                    radius: 8
+                    color: root.editWorkspaceMode === modelData.id ? Theme.card
+                         : modeHit.containsMouse ? Theme.hoverBg : "transparent"
+                    border.color: root.editWorkspaceMode === modelData.id ? Theme.accent : Theme.border
+                    Row {
+                        id: modeRow
                         anchors.centerIn: parent
-                        text: modelData.label
-                        color: root.editWorkspaceMode === modelData.id ? Theme.textPrimary : Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 12
+                        spacing: 8
+                        IconGlyph {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: modelData.icon
+                            color: modelData.hue
+                            fit: true
+                            width: 13; height: 13
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: modelData.label
+                            color: root.editWorkspaceMode === modelData.id ? Theme.textPrimary : Theme.textSecondary
+                            font.family: Theme.editFont
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                        }
                     }
                     MouseArea {
+                        id: modeHit
                         anchors.fill: parent
+                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: modelData.id === "text" ? root.enterTextEditMode() : root.leaveTextEditMode()
                     }
@@ -1847,8 +1933,8 @@ Rectangle {
             anchors.margins: 12
             text: root.textEditStatus || qsTr("Use [#1], [#2] markers to edit separate text boxes")
             color: Theme.textMuted
-            font.family: Theme.fontFamily
-            font.pixelSize: 10
+            font.family: Theme.editFont
+            font.pixelSize: 11
             opacity: 0.8
         }
         Timer {
@@ -1936,7 +2022,7 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("Updating show text…")
                     color: Theme.textPrimary
-                    font.family: Theme.fontFamily
+                    font.family: Theme.editFont
                     font.pixelSize: 15
                     font.weight: Font.DemiBold
                 }
@@ -2954,9 +3040,10 @@ Rectangle {
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: 15
+                color: Theme.textPrimary
+                font.family: Theme.editFont
+                font.pixelSize: 17
+                font.weight: Font.Medium
                 text: qsTr("No slides yet")
             }
             Text {
@@ -2964,7 +3051,7 @@ Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 horizontalAlignment: Text.AlignHCenter
                 color: Theme.textMuted
-                font.family: Theme.fontFamily
+                font.family: Theme.editFont
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
                 text: qsTr("Add a slide to start building — then place text, cameras and more on the canvas")
@@ -2972,16 +3059,16 @@ Rectangle {
 
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
-                height: 36
-                width: 140
-                radius: 18
+                height: 40
+                width: 160
+                radius: 8
                 color: emptyAddArea.containsMouse ? Qt.lighter(Theme.accent, 1.08) : Theme.accent
                 Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
                 Text {
                     anchors.centerIn: parent
                     color: "#ffffff"
-                    font.family: Theme.fontFamily
+                    font.family: Theme.editFont
                     font.pixelSize: 14
                     font.weight: Font.Medium
                     text: qsTr("+ Add slide")
@@ -2999,22 +3086,23 @@ Rectangle {
     }
 
     Rectangle {
-        x: rightPanel.x - 158
-        y: root.height - 59
-        height: 32
-        width: 124
+        x: rightPanel.x - 176
+        y: root.height - 61
+        height: 38
+        width: 150
         border.color: Theme.border
         border.width: 1
-        color: Theme.inset
-        radius: 8
+        color: Theme.card
+        radius: 10
 
         Row {
             anchors.fill: parent
             Text {
-                width: 41; height: parent.height
+                width: 48; height: parent.height
                 horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                color: zoomOutArea.containsMouse ? Theme.textSecondary : Theme.textSecondary
-                font.pixelSize: 14
+                color: zoomOutArea.containsMouse ? Theme.textPrimary : Theme.textSecondary
+                font.family: Theme.editFont
+                font.pixelSize: 17
                 text: "−"
                 Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
                 MouseArea {
@@ -3026,11 +3114,12 @@ Rectangle {
                 }
             }
             Text {
-                width: 42; height: parent.height
+                width: 54; height: parent.height
                 horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                color: zoomLabelArea.containsMouse ? Theme.textSecondary : Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: 12
+                color: zoomLabelArea.containsMouse ? Theme.textPrimary : Theme.textSecondary
+                font.family: Theme.editFont
+                font.pixelSize: 13
+                font.weight: Font.Medium
                 text: Math.round(root.canvasZoom * 100) + "%"
                 Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
                 MouseArea {
@@ -3042,10 +3131,11 @@ Rectangle {
                 }
             }
             Text {
-                width: 41; height: parent.height
+                width: 48; height: parent.height
                 horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                color: zoomInArea.containsMouse ? Theme.textSecondary : Theme.textSecondary
-                font.pixelSize: 14
+                color: zoomInArea.containsMouse ? Theme.textPrimary : Theme.textSecondary
+                font.family: Theme.editFont
+                font.pixelSize: 17
                 text: "+"
                 Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
                 MouseArea {
@@ -3059,9 +3149,20 @@ Rectangle {
         }
     }
 
+    // A press anywhere else puts the + menu away, as it does the right-click menu.
+    MouseArea {
+        anchors.fill: parent
+        z: 400
+        visible: root.addMenuOpen
+        acceptedButtons: Qt.AllButtons
+        onPressed: root.addMenuOpen = false
+        onWheel: (wheel) => { wheel.accepted = true; root.addMenuOpen = false }
+    }
+
     Rectangle {
         id: addContentChip
         objectName: "selfTestAddChip"
+        z: 401
         x: root.slidePanelWidth + 6
         y: root.height - 62
         height: 46
@@ -3090,133 +3191,147 @@ Rectangle {
         }
     }
 
+    // The + menu: a drop-down in the right-click menu's shape — one row a kind, its icon in its own colour.
     Rectangle {
         id: addContentMenu
         objectName: "selfTestAddMenu"
-        x: 344
-        y: root.height - 63
-        height: 46
-        // 7 chips x 48 + 6 gaps x 4 = 360 plus 14 of padding a side; an overlay has two more chips.
-        width: contentTypeRow.width + 28
+        z: 402
+        x: root.slidePanelWidth + 6
+        y: addContentChip.y - height - 10
+        width: 236
+        height: addColumn.height + 12
         border.color: Theme.border
         border.width: 1
-        color: Theme.surface
-        radius: 14
+        color: Theme.card
+        radius: 10
         visible: root.addMenuOpen
+        onVisibleChanged: visible ? AppCursor.pushBlocker(addContentMenu) : AppCursor.popBlocker(addContentMenu)
+        Component.onDestruction: AppCursor.popBlocker(addContentMenu)
 
-        Row {
-            id: contentTypeRow
-            anchors.centerIn: parent
-            spacing: 4
+        // (the menu swallows its own presses)
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onPressed: (mouse) => mouse.accepted = true }
+
+        Column {
+            id: addColumn
+            y: 6
+            width: parent.width
 
             Repeater {
-                // The ring's CURRENT step: the usual kinds, or the three Media
+                // The menu's CURRENT step: the usual kinds, or the three Media
                 // kinds with a way back (see shownContentTypes).
                 model: root.shownContentTypes
-                delegate: Rectangle {
-                    id: typeChip
+                delegate: Item {
+                    id: addRow
                     required property var modelData
-                    required property int index
-                    readonly property bool active: chipHover.hoveredIndex === index
-                    objectName: "selfTestAddKindChip_" + modelData.kind
+                    readonly property bool isBack: modelData.kind === "mediaBack"
+                    width: addColumn.width
+                    height: isBack ? 49 : 40
 
-                    height: 34
-                    width: 48
-                    radius: 8
-                    border.width: typeChip.active ? 1 : 0
-                    border.color: Qt.alpha(Theme.accent, 0.25)
-                    color: typeChip.active ? Qt.alpha(Theme.accent, 0.13) : Theme.inset
+                    Rectangle { visible: addRow.isBack; y: 4; width: parent.width; height: 1; color: Theme.border }
 
-                    Text {
-                        y: 3
-                        height: 14
+                    Item {
+                        objectName: "selfTestAddKindChip_" + addRow.modelData.kind
+                        anchors.bottom: parent.bottom
                         width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        color: typeChip.active ? Theme.accentLight : Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 14
-                        // "text" keeps its Aa letters; every other kind
-                        // renders its real IconGlyph (see contentTypes above).
-                        text: typeChip.modelData.icon === "text" ? "Aa"
-                            : typeChip.modelData.icon
-                        visible: typeChip.modelData.icon === "text"
-                    }
-                    IconGlyph {
-                        y: 3
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        name: typeChip.modelData.icon
-                        color: typeChip.active ? Theme.accentLight : Theme.textSecondary
-                        visible: typeChip.modelData.icon !== "text"
-                        width: 14
-                        height: 14
-                        transformOrigin: Item.Center
-                    }
-                    Text {
-                        y: 19
-                        height: 12
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        color: typeChip.active ? Theme.textPrimary : Theme.textMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 9
-                        text: typeChip.modelData.label
+                        height: 40
+
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.leftMargin: 4; anchors.rightMargin: 4
+                            radius: 6
+                            color: addHit.hovered ? Theme.hoverBg : "transparent"
+                        }
+                        // "text" keeps its Aa letters; every other kind draws its IconGlyph.
+                        Text {
+                            visible: addRow.modelData.icon === "text"
+                            x: 16; width: 22
+                            anchors.verticalCenter: parent.verticalCenter
+                            horizontalAlignment: Text.AlignHCenter
+                            text: "Aa"
+                            color: Theme.editHue(addRow.modelData.kind)
+                            font.family: Theme.editFont
+                            font.pixelSize: 15
+                            font.weight: Font.Bold
+                        }
+                        IconGlyph {
+                            visible: addRow.modelData.icon !== "text"
+                            x: 18
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: addRow.modelData.icon
+                            color: Theme.editHue(addRow.modelData.kind)
+                            fit: true
+                            width: 17; height: 17
+                        }
+                        Text {
+                            x: 52
+                            width: parent.width - 52 - 36
+                            anchors.verticalCenter: parent.verticalCenter
+                            elide: Text.ElideRight
+                            text: addRow.modelData.label
+                            color: Theme.textPrimary
+                            font.family: Theme.editFont
+                            font.pixelSize: 15
+                            font.weight: Font.Medium
+                        }
+                        IconGlyph {
+                            visible: addRow.modelData.kind === "media"
+                            anchors.right: parent.right; anchors.rightMargin: 18
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "chevronRight"
+                            color: Theme.textPrimary
+                            opacity: 0.5
+                            width: 8; height: 8
+                        }
+                        PositionHoverArea {
+                            id: addHit
+                            anchors.fill: parent
+                            checkAncestors: false
+                            // (the row may be gone by the time the pick has changed the menu's rows)
+                            onClicked: root.pickAddKind(addRow.modelData.kind)
+                        }
                     }
                 }
             }
         }
+    }
 
-        ZoneHoverArea {
-            id: chipHover
-            anchors.fill: parent
-            container: contentTypeRow
-            zoneRow: contentTypeRow
-            cursorShape: Qt.PointingHandCursor
-            onClicked: (mouse) => {
-                if (mouse.y < 6 || mouse.y > 40)
-                    return
-                if (hoveredIndex < 0)
-                    return
-                const kind = root.shownContentTypes[hoveredIndex].kind
-                if (kind === "media") {
-                    root.mediaMenuOpen = true
-                    return
-                }
-                if (kind === "mediaBack") {
-                    root.mediaMenuOpen = false
-                    return
-                }
-                if (kind === "image" || kind === "video" || kind === "audio") {
-                    // The picker is what makes the item: it needs a FILE, and
-                    // a media item without one is a card with no content.
-                    root.addMenuOpen = false
-                    // The ring ADDS: never inherit a replace key from an earlier Change.
-                    root.mediaReplaceKey = ""
-                    root.mediaPickKind = kind
-                    root.mediaModalOpen = true
-                    return
-                }
-                root.addMenuOpen = false
-                if (kind === "bus")
-                    root.busModalOpen = true
-                else if (kind === "timer")
-                    root.timerModalOpen = true
-                else if (kind === "clock")
-                    root.clockModalOpen = true
-                else if (kind === "shape")
-                    root.shapeModalOpen = true
-                else if (kind === "vignette" || kind === "corners")
-                    root.addScreenTreatment(kind)
-                else if (kind === "metadata") {
-                    root.metadataPaletteOpen = true
-                    return
-                } else if (kind === "text")
-                    root.addTextItem()
-                else
-                    root.addCanvasItem(kind)
-            }
+    // What a row of the + menu does.
+    function pickAddKind(kind) {
+        if (kind === "media") {
+            root.mediaMenuOpen = true
+            return
         }
+        if (kind === "mediaBack") {
+            root.mediaMenuOpen = false
+            return
+        }
+        if (kind === "image" || kind === "video" || kind === "audio") {
+            // The picker is what makes the item: it needs a FILE, and
+            // a media item without one is a card with no content.
+            root.addMenuOpen = false
+            // The menu ADDS: never inherit a replace key from an earlier Change.
+            root.mediaReplaceKey = ""
+            root.mediaPickKind = kind
+            root.mediaModalOpen = true
+            return
+        }
+        root.addMenuOpen = false
+        if (kind === "bus")
+            root.busModalOpen = true
+        else if (kind === "timer")
+            root.timerModalOpen = true
+        else if (kind === "clock")
+            root.clockModalOpen = true
+        else if (kind === "shape")
+            root.shapeModalOpen = true
+        else if (kind === "vignette" || kind === "corners")
+            root.addScreenTreatment(kind)
+        else if (kind === "metadata")
+            root.metadataPaletteOpen = true
+        else if (kind === "text")
+            root.addTextItem()
+        else
+            root.addCanvasItem(kind)
     }
 
     // ---- While the metadata palette is open, it OWNS the pointer ------------
@@ -3281,20 +3396,21 @@ Rectangle {
         }
 
         Text {
-            x: 12
+            x: 14
             y: 12
-            color: Theme.textMuted
-            font.family: Theme.fontFamily
+            color: Theme.textSecondary
+            font.family: Theme.editFont
             font.pixelSize: 12
+            font.weight: Font.Bold
             text: qsTr("SLIDES · %1").arg(slideListRepeater.count)
         }
 
         Flickable {
             id: slideListFlick
             x: 12
-            y: 30
+            y: 36
             width: leftPanel.width - 24
-            height: leftPanel.height - 30 - 12
+            height: leftPanel.height - 36 - 12
             clip: true
             contentWidth: width
             contentHeight: slideListColumn.height
@@ -3332,19 +3448,19 @@ Rectangle {
                 id: addSlideButton
                 // A design (overlay / template) is one canvas: there is nothing to add.
                 visible: !root.designMode
-                height: 36
+                height: 42
                 width: slideListFlick.width
-                border.color: Theme.borderSubtle
+                border.color: Theme.border
                 border.width: 1
-                color: addSlideArea.containsMouse ? Theme.hoverBg : Theme.inset
+                color: addSlideArea.containsMouse ? Theme.hoverBg : Theme.card
                 radius: 8
                 Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
                 Row {
                     anchors.centerIn: parent
-                    spacing: 6
-                    Text { color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: 14; font.weight: Font.Medium; text: "+" }
-                    Text { color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: 13; text: qsTr("Add slide") }
+                    spacing: 12
+                    PlusGlyph { anchors.verticalCenter: parent.verticalCenter; size: 13; thickness: 2; color: "#8ee59a" }
+                    Text { color: Theme.textPrimary; font.family: Theme.editFont; font.pixelSize: 14; font.weight: Font.Medium; text: qsTr("Add slide") }
                 }
 
                 MouseArea {
@@ -3388,11 +3504,10 @@ Rectangle {
 
         Item {
             id: rightTabRow
-            x: 0
-            width: parent.width
-            // One label's metrics; all four share them (same font, same caps),
-            // so the strip's height is the items label's.
-            height: tabItemsLabel.implicitHeight
+            // The same 12px margin on both sides as the monitor wall above and the cards below.
+            x: 12
+            width: parent.width - 24
+            height: 36
             readonly property bool textShown: root.textTabAvailable
             readonly property bool mediaShown: root.mediaTabAvailable
             readonly property int visibleCount: 2 + (textShown ? 1 : 0) + (mediaShown ? 1 : 0)
@@ -3402,101 +3517,70 @@ Rectangle {
             readonly property int slideSlot: 1 + (textShown ? 1 : 0) + (mediaShown ? 1 : 0)
             y: rightPanel.tabRowTop
 
-            Text {
-                id: tabItemsLabel
-                horizontalAlignment: Text.AlignHCenter
-                color: root.rightPanelTab === "items" ? Theme.accent : Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: 13
-                font.weight: Font.Medium
-                text: qsTr("ITEMS")
-                // ITEMS always leads the strip, so its slot is fixed.
-                x: 0
-                width: rightTabRow.cellWidth
-                Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                MouseArea {
-                    anchors.fill: parent
-                    anchors.margins: -6
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: { root.rightPanelTab = "items"; root.rightTabPinned = true }
-                }
+            // The pill behind the chosen tab — the menu's own row highlight, sliding between them.
+            Rectangle {
+                readonly property Item activeTab: root.rightPanelTab === "text" && root.textTabAvailable ? tabText
+                    : root.rightPanelTab === "media" && root.mediaTabAvailable ? tabMedia
+                    : root.rightPanelTab === "slide" ? tabSlide : tabItems
+                x: activeTab.x
+                width: activeTab.width
+                height: parent.height
+                radius: 8
+                color: Theme.card
+                border.width: 1
+                border.color: Theme.border
+                Behavior on x { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
+                Behavior on width { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
             }
-            Text {
-                id: tabTextLabel
+            EditTab {
+                id: tabItems
+                // ITEMS always leads the strip, so its slot is fixed.
+                width: rightTabRow.cellWidth
+                Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                label: qsTr("Items"); icon: "layers"; hue: "#8ecbff"
+                active: root.rightPanelTab === "items"
+                onPicked: { root.rightPanelTab = "items"; root.rightTabPinned = true }
+            }
+            EditTab {
+                id: tabText
                 visible: opacity > 0
+                // No clicks on a fading-out cell.
+                enabled: rightTabRow.textShown
                 opacity: rightTabRow.textShown ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                 x: rightTabRow.textSlot * rightTabRow.cellWidth
                 width: rightTabRow.cellWidth
                 Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                 Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                horizontalAlignment: Text.AlignHCenter
-                color: root.rightPanelTab === "text" ? Theme.accent : Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: 13
-                font.weight: Font.Medium // constant — see tabItemsLabel above
-                text: qsTr("TEXT")
-                Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                MouseArea {
-                    anchors.fill: parent
-                    anchors.margins: -6
-                    enabled: rightTabRow.textShown
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: { root.rightPanelTab = "text"; root.rightTabPinned = false }
-                }
+                label: qsTr("Text"); icon: "typeCase"; hue: "#e490c9"
+                active: root.rightPanelTab === "text"
+                onPicked: { root.rightPanelTab = "text"; root.rightTabPinned = false }
             }
-            Text {
-                id: tabMediaLabel
+            EditTab {
+                id: tabMedia
                 // Offered only for a selected picture / video / audio item —
                 // faded in and out exactly like TEXT.
                 visible: opacity > 0
+                enabled: rightTabRow.mediaShown
                 opacity: rightTabRow.mediaShown ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                 x: rightTabRow.mediaSlot * rightTabRow.cellWidth
                 width: rightTabRow.cellWidth
                 Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                 Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                horizontalAlignment: Text.AlignHCenter
-                color: root.rightPanelTab === "media" ? Theme.accent : Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: 13
-                font.weight: Font.Medium // constant — see tabItemsLabel above
-                text: qsTr("MEDIA")
-                Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                MouseArea {
-                    anchors.fill: parent
-                    anchors.margins: -6
-                    // See the TEXT label: no clicks on a fading-out cell.
-                    enabled: rightTabRow.mediaShown
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: { root.rightPanelTab = "media"; root.rightTabPinned = false }
-                }
+                label: qsTr("Media"); icon: "image"; hue: "#d39cff"
+                active: root.rightPanelTab === "media"
+                onPicked: { root.rightPanelTab = "media"; root.rightTabPinned = false }
             }
-            Text {
-                id: tabSlideLabel
+            EditTab {
+                id: tabSlide
                 x: rightTabRow.slideSlot * rightTabRow.cellWidth
                 width: rightTabRow.cellWidth
                 Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                 Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                horizontalAlignment: Text.AlignHCenter
-                color: root.rightPanelTab === "slide" ? Theme.accent : Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: 13
-                font.weight: Font.Medium // constant — see tabItemsLabel above
-                text: qsTr("SLIDE")
-                Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                MouseArea {
-                    anchors.fill: parent
-                    anchors.margins: -6
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: { root.rightPanelTab = "slide"; root.rightTabPinned = true }
-                }
+                label: qsTr("Slide"); icon: "layoutTemplate"; hue: "#8ee59a"
+                active: root.rightPanelTab === "slide"
+                onPicked: { root.rightPanelTab = "slide"; root.rightTabPinned = true }
             }
         }
         // ---- THE PANEL'S ONE VERTICAL CHAIN ---------------------------------
@@ -3506,8 +3590,7 @@ Rectangle {
         readonly property real itemsWallGap: 16
         // Air between the strip's hairline and the first card.
         readonly property real tabContentGap: 12
-        readonly property real tabUnderlineY: rightTabRow.y + rightTabRow.height + 5
-        readonly property real tabRuleY: tabUnderlineY + tabUnderline.height
+        readonly property real tabRuleY: rightTabRow.y + rightTabRow.height + 8
         readonly property real tabContentTop: Math.round(tabRuleY + rightPanel.tabContentGap)
         // The strip's top, derived from the wall's SCALED height (see
         // itemsWallHeight for why scaling is not the same as height).
@@ -3520,9 +3603,8 @@ Rectangle {
             const natural = itemsMonitorWall.height
             if (natural <= 0)
                 return 1
-            // The strip's own height, measured (row → 5px gap → hairline →
-            // gap), so a larger UI scale cannot silently eat the floor below.
-            const stripHeight = rightTabRow.height + 5 + tabUnderline.height + rightPanel.tabContentGap
+            // The strip's own height (row → 8px gap → hairline → gap).
+            const stripHeight = rightTabRow.height + 8 + 1 + rightPanel.tabContentGap
             const budget = rightPanel.height - rightPanel.itemsWallTop - rightPanel.itemsWallGap
                 - stripHeight - rightPanel.itemsSectionMinHeight - 12
             if (budget >= natural)
@@ -3531,20 +3613,6 @@ Rectangle {
         }
         readonly property real itemsWallHeight: itemsMonitorWall.height * rightPanel.itemsWallScale
 
-        Rectangle {
-            id: tabUnderline
-            y: rightPanel.tabUnderlineY
-            height: 3
-            radius: 1.50
-            color: Theme.accent
-            readonly property var activeLabel: root.rightPanelTab === "text" && root.textTabAvailable ? tabTextLabel
-                : root.rightPanelTab === "media" && root.mediaTabAvailable ? tabMediaLabel
-                : root.rightPanelTab === "slide" ? tabSlideLabel : tabItemsLabel
-            x: rightTabRow.x + activeLabel.x + activeLabel.width / 2 - width / 2
-            width: activeLabel.implicitWidth
-            Behavior on x { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
-            Behavior on width { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
-        }
         Rectangle { y: rightPanel.tabRuleY; height: 1; width: parent.width; color: Theme.border }
 
         MonitorWall {
@@ -3584,7 +3652,7 @@ Rectangle {
             x: itemsTabContent.inset + 4
             y: 8
             color: Theme.textSecondary
-            font.family: Theme.fontFamily
+            font.family: Theme.editFont
             font.pixelSize: 12
             font.weight: Font.Bold
             text: qsTr("SLIDE")
@@ -3593,49 +3661,62 @@ Rectangle {
             id: backgroundRow
             x: itemsTabContent.inset
             y: slideSectionLabel.y + slideSectionLabel.height + 8
-            height: 46
+            height: 54
             width: itemsTabContent.rowWidth
             color: Theme.card
-            radius: 8
+            radius: 10
+            border.width: 1
+            border.color: Theme.border
             enabled: root.primarySelectedSupportsFill
             opacity: root.primarySelectedSupportsFill ? 1 : 0.4
             Behavior on opacity { NumberAnimation { duration: 100 } }
 
-            Text {
-                x: 14
+            IconGlyph {
+                x: 15
                 anchors.verticalCenter: parent.verticalCenter
+                name: "image"
+                color: "#8ecbff"
+                fit: true
+                width: 17; height: 17
+            }
+            Text {
+                x: 46
+                width: parent.width - 46 - 124
+                anchors.verticalCenter: parent.verticalCenter
+                elide: Text.ElideRight
                 color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: 14
+                font.family: Theme.editFont
+                font.pixelSize: 15
+                font.weight: Font.Medium
                 text: root.primarySelectedItemStyle ? qsTr("Item Background") : qsTr("Background")
             }
             Rectangle {
                 anchors.right: parent.right
-                anchors.rightMargin: 104
+                anchors.rightMargin: 90
                 anchors.verticalCenter: parent.verticalCenter
-                height: 24
-                width: 24
-                border.color: Theme.borderSubtle
+                height: 26
+                width: 26
+                border.color: Theme.controlBorder
                 border.width: 1
-                radius: 5
+                radius: 6
                 color: root.primarySelectedItemStyle ? root.primarySelectedItemStyle.backgroundColor : slideStore.current.background
             }
             Rectangle {
                 anchors.right: parent.right
-                anchors.rightMargin: 26
+                anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
-                height: 24
-                width: 60
-                border.color: Theme.borderSubtle
+                height: 30
+                width: 70
+                border.color: Theme.border
                 border.width: 1
                 color: changeArea.containsMouse ? Theme.hoverBg : Theme.inset
-                radius: 12
+                radius: 6
                 Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
                 Text {
                     anchors.centerIn: parent
                     color: Theme.textSecondary
-                    font.family: Theme.fontFamily
+                    font.family: Theme.editFont
                     font.pixelSize: 12
                     font.weight: Font.Medium
                     text: qsTr("Change")
@@ -3648,15 +3729,6 @@ Rectangle {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: root.openBackgroundPicker(root.primarySelectedItemStyle ? "itemBackground" : "background")
                 }
-            }
-            Text {
-                anchors.right: parent.right
-                anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                color: Theme.textMuted
-                font.family: Theme.fontFamily
-                font.pixelSize: 16
-                text: "›"
             }
         }
 
@@ -3720,9 +3792,9 @@ Rectangle {
 
         Flickable {
             id: textPanelFlick
-            x: 8
+            x: 12
             y: rightPanel.tabContentTop
-            width: parent.width - 16
+            width: parent.width - 24
             height: rightPanel.height - rightPanel.tabContentTop - 12
             visible: root.rightPanelTab === "text" && root.primaryIsText
             clip: true
@@ -3732,7 +3804,7 @@ Rectangle {
 
             TextItemPanel {
                 id: textItemPanel
-                width: textPanelFlick.width - 12
+                width: textPanelFlick.width
                 target: textPanelFlick.visible ? root.primarySelectedItem : null
                 undoHook: root.pushUndoSnapshot
                 focusHook: function () { mCanvas.forceActiveFocus() }
@@ -3765,7 +3837,7 @@ Rectangle {
 
         AppScrollBar {
             id: textPanelScrollBar
-            x: textPanelFlick.x + textPanelFlick.width - 4
+            x: rightPanel.width - 10
             y: textPanelFlick.y
             height: textPanelFlick.height
             flickable: textPanelFlick
@@ -3773,22 +3845,22 @@ Rectangle {
         }
 
         Text {
-            x: 8
+            x: 12
             y: rightPanel.tabContentTop
-            width: parent.width - 16
+            width: parent.width - 24
             wrapMode: Text.Wrap
             visible: root.rightPanelTab === "text" && !(root.primarySelectedItem !== null && root.primarySelectedItem.kind === "text")
             color: Theme.textMuted
-            font.family: Theme.fontFamily
+            font.family: Theme.editFont
             font.pixelSize: 13
             text: qsTr("Select a text item on the canvas to edit its formatting.")
         }
 
         Flickable {
             id: mediaItemFlick
-            x: 8
+            x: 12
             y: rightPanel.tabContentTop
-            width: parent.width - 16
+            width: parent.width - 24
             height: rightPanel.height - rightPanel.tabContentTop - 12
             visible: root.rightPanelTab === "media" && root.primaryMediaItem !== null
             clip: true
@@ -3798,7 +3870,7 @@ Rectangle {
 
             MediaItemPanel {
                 id: mediaItemPanel
-                width: mediaItemFlick.width - 12
+                width: mediaItemFlick.width
                 item: mediaItemFlick.visible ? root.primaryMediaItem : null
                 busName: root.primaryIsWindow ? root.windowBusName() : ""
                 undoHook: root.pushUndoSnapshot
@@ -3822,7 +3894,7 @@ Rectangle {
 
         AppScrollBar {
             id: mediaItemScrollBar
-            x: mediaItemFlick.x + mediaItemFlick.width - 4
+            x: rightPanel.width - 10
             y: mediaItemFlick.y
             height: mediaItemFlick.height
             flickable: mediaItemFlick
@@ -3830,22 +3902,22 @@ Rectangle {
         }
 
         Text {
-            x: 8
+            x: 12
             y: rightPanel.tabContentTop
-            width: parent.width - 16
+            width: parent.width - 24
             wrapMode: Text.Wrap
             visible: root.rightPanelTab === "media" && !root.primaryIsMedia
             color: Theme.textMuted
-            font.family: Theme.fontFamily
+            font.family: Theme.editFont
             font.pixelSize: 13
             text: qsTr("Select a picture, video, audio or bus window on the canvas to edit it.")
         }
 
         Flickable {
             id: slidePanelFlick
-            x: 8
+            x: 12
             y: rightPanel.tabContentTop
-            width: parent.width - 16
+            width: parent.width - 24
             height: rightPanel.height - rightPanel.tabContentTop - 12
             visible: root.rightPanelTab === "slide"
             clip: true
@@ -3855,7 +3927,7 @@ Rectangle {
 
             SlidePanel {
                 id: slidePanel
-                width: slidePanelFlick.width - 12
+                width: slidePanelFlick.width
                 items: slideStore.current.items
                 selectedKeys: root.selectedCanvasObjects
                 kinds: root.contentTypes
@@ -3873,7 +3945,7 @@ Rectangle {
         }
 
         AppScrollBar {
-            x: slidePanelFlick.x + slidePanelFlick.width - 4
+            x: rightPanel.width - 10
             y: slidePanelFlick.y
             height: slidePanelFlick.height
             flickable: slidePanelFlick
@@ -3943,7 +4015,7 @@ Rectangle {
         onChosen: (id, arg) => root.slideMenuPicked(id)
     }
 
-    DropdownPanel {
+    EditMenu {
         id: groupPickerMenu
         property string slideId: ""
         visible: false
@@ -3978,7 +4050,7 @@ Rectangle {
 
     // Font-weight picker for TextItemPanel's weight pill (see its changeFontRequested signal) - the short, fixed presets its
     // rendering already understands (see itemTextLabel's font.weight ternary above).
-    DropdownPanel {
+    EditMenu {
         id: textFontMenu
         visible: false
         // Matches the Weight field's own width — same reasoning as the
@@ -3999,7 +4071,7 @@ Rectangle {
         }
     }
 
-    DropdownPanel {
+    EditMenu {
         id: textAutoSizeMenu
         visible: false
         matchAnchorWidth: true
@@ -4017,7 +4089,7 @@ Rectangle {
         }
     }
 
-    DropdownPanel {
+    EditMenu {
         id: borderStyleMenu
         visible: false
         matchAnchorWidth: true
@@ -4033,7 +4105,7 @@ Rectangle {
         }
     }
 
-    DropdownPanel {
+    EditMenu {
         id: mediaFitMenu
         visible: false
         matchAnchorWidth: true
@@ -4050,7 +4122,7 @@ Rectangle {
         }
     }
 
-    DropdownPanel {
+    EditMenu {
         id: mediaBlendMenu
         visible: false
         matchAnchorWidth: true
@@ -4063,7 +4135,7 @@ Rectangle {
         }
     }
 
-    DropdownPanel {
+    EditMenu {
         id: textCaseMenu
         visible: false
         matchAnchorWidth: true
@@ -4082,14 +4154,14 @@ Rectangle {
         }
     }
 
-    DropdownPanel {
+    EditMenu {
         id: textFontFamilyMenu
         visible: false
         maxHeight: 320
         headerTitle: qsTr("Font family")
         headerSubtitle: root.primarySelectedItem ? (root.primarySelectedItem.meta.fontFamily ?? FontService.defaultContentFamily) : ""
         rowInset: 8
-        rowHeight: 30
+        rowHeight: 34
         matchAnchorWidth: true
         model: {
             const current = root.primarySelectedItem ? (root.primarySelectedItem.meta.fontFamily ?? FontService.defaultContentFamily) : ""
@@ -4107,6 +4179,7 @@ Rectangle {
     BackgroundColorModal {
         id: bgColorModal
         objectName: "selfTestBgPicker"
+        uiFamily: Theme.editFont
         open: root.bgModalOpen
         onOpenChanged: if (open) {
             const item = root.bgPickerPrimaryItem()

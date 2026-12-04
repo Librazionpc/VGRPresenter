@@ -15,6 +15,13 @@ Item {
         onPointChanged: AppCursor.setPointerPos(point.scenePosition)
     }
 
+    // Only watches (a passive grab): the press goes on to whatever is under it.
+    PointHandler {
+        id: pressCatcher
+        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+        onActiveChanged: if (active) AppCursor.pressedAt(pressCatcher.point.scenePosition)
+    }
+
     function syncShape() {
         catcherHandler.cursorShape = AppCursor.active ? AppCursor.shape
                                                       : undefined

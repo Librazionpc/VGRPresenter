@@ -79,6 +79,10 @@ Rectangle {
     // The Projects panel's search box or the "Quick search" button was used — Main.qml
     // opens the app-wide search (SearchService) for it.
     signal searchRequested()
+    // A tab's search box handing its words to the app-wide search (see LibraryTabBar.quickQuery).
+    signal quickSearchWithRequested(string query)
+    // Main.qml: keys typed with no field open may start a search (see LibraryTabBar.typedAnywhere).
+    property bool typeAnywhere: false
     // The Projects panel's + button > Import: Main.qml opens the Import screen.
     signal importRequested()
     // A card's Edit action in the Overlays / Templates tab: open design `id` (`kind` = "overlay" | "template") in the
@@ -738,6 +742,8 @@ Rectangle {
                         y: 0
                         width: parent.width
                         height: 39
+                        onQuickSearchRequested: (query) => vGRPresenter_Main_Screen.quickSearchWithRequested(query)
+                        typeAnywhere: vGRPresenter_Main_Screen.typeAnywhere && !vGRPresenter_Main_Screen.typingInField
                     }
                 }
                 Rectangle {

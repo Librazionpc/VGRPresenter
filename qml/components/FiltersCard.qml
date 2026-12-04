@@ -58,10 +58,9 @@ Column {
 
             Text {
                 text: qsTr("Media Fit")
-                color: Theme.accent
-                font.family: Theme.fontFamily
-                font.pixelSize: 13
-                font.weight: Font.Medium
+                color: Theme.textSecondary
+                font.family: Theme.editFont
+                font.pixelSize: 12
             }
 
             Row {
@@ -80,10 +79,10 @@ Column {
                         readonly property bool active: root.mediaFit === fitBtn.modelData.key
 
                         width: (parent.width - 16) / 3
-                        height: 32
+                        height: 36
                         radius: 8
                         color: fitBtn.active ? Theme.accent : (fitArea.containsMouse ? Theme.hoverBg : Theme.inset)
-                        border.color: fitBtn.active ? Theme.accent : Theme.borderSubtle
+                        border.color: fitBtn.active ? Theme.accent : Theme.border
                         border.width: 1
                         Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
@@ -91,7 +90,7 @@ Column {
                             anchors.centerIn: parent
                             text: fitBtn.modelData.label
                             color: fitBtn.active ? Theme.controlInk : Theme.textSecondary
-                            font.family: Theme.fontFamily
+                            font.family: Theme.editFont
                             font.pixelSize: 13
                             font.weight: Font.Medium
                         }

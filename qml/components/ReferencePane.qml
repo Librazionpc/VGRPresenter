@@ -3103,14 +3103,14 @@ Item {
                 }
                 // Unique at 5+ chars: complete inline, no list (the resolve jumps).
                 // Unique below 5: one-row list — click it, the fill must not fire.
-                if (matches.length === 1 && needle.length >= 5) {
+                if (matches.length === 1 && needle.length >= 5 && !root.bibleBookNamed(needle)) {
                     return { rows: [], complete: root.citationRest(text, matches[0].cite) }
                 }
                 if (matches.length > 0)
                     return { rows: matches.map((m) => root.citeRow(m.book, m.index, m.cite)), complete: "" }
                 // NO TITLE HAS WHAT WAS TYPED: correct the word being typed to the nearest one the titles do have
                 // ("reva" -> "reve"), the box taking the correction as its text.
-                const fixed = root.correctTitleWord(String(text))
+                const fixed = root.bibleBookStarting(needle) ? null : root.correctTitleWord(String(text))
                 if (fixed)
                     return { rows: fixed.matches.map((m) => root.citeRow(m.book, m.index, m.cite)), complete: "",
                              replace: fixed.text, freeze: false }   // (not frozen: the next letter goes on the word)
@@ -3422,6 +3422,63 @@ Item {
     // A walked result was OPENED (Enter, or a double-click on its row): the search is
     // finished, and the host clears its query so the tab is back to plain browsing.
     signal matchTaken()
+
+    // ---- THE OTHER READING TAB'S ANSWER TO WHAT IS TYPED -----------------------------------------------------------
+    // Set by the tab bar (CrossTabSearch): a Bible reference typed in The Table, a sermon typed in Scripture. A line of
+    // its own — above the list when strong (the typing can only mean the other tab; Enter takes it), below it when it
+    // is only a name both tabs know ("mark", "revelation"): then the list keeps Enter until the line is clicked or
+    // walked to.
+    property var crossHit: null          // { tab, badge, label, strong, valid, ref, boxText, query } or null
+    property bool crossFocused: false    // walked to with Down (the line below the list)
+    readonly property bool crossActive: root.crossHit !== null
+        && (root.crossFocused || (root.crossHit.strong === true && root.matchCursor < 0))
+    readonly property int crossRowHeight: 36
+    readonly property int crossTopInset: root.crossHit !== null && root.crossHit.strong === true ? root.crossRowHeight : 0
+    readonly property int crossBottomInset: root.crossHit !== null && root.crossHit.strong !== true ? root.crossRowHeight : 0
+    onCrossHitChanged: root.crossFocused = false
+    signal crossChosen()
+    // Up / Down while that line is up. True = the key is spent here.
+    function stepCross(direction) {
+        if (root.crossHit === null)
+            return false
+        const count = root.citationMatches.length
+        if (root.crossHit.strong === true) {
+            if (direction < 0 && root.matchCursor <= 0) {
+                root.matchCursor = -1
+                return true
+            }
+            return count === 0
+        }
+        if (root.crossFocused) {
+            if (direction < 0) {
+                root.crossFocused = false
+                if (count > 0) {
+                    root.matchCursor = count - 1
+                    root.peekSuggestion(count - 1)
+                }
+            }
+            return true
+        }
+        if (direction > 0 && (count === 0 || root.matchCursor === count - 1)) {
+            root.matchCursor = -1
+            root.crossFocused = true
+            return true
+        }
+        return count === 0
+    }
+
+    // The Bible's books, handed to The Table by the tab bar: a book's name typed in its search is not a slip of the keys
+    // to be corrected into a title word, nor to be finished into the one sermon that has it.
+    property var bibleBooks: []
+    function squashName(v) { return String(v).toLowerCase().replace(/[^a-z0-9]/g, "") }
+    function bibleBookNamed(text) {
+        const s = root.squashName(text)
+        return s !== "" && root.bibleBooks.some((b) => root.squashName(b.name) === s || root.squashName(b.name) === s + "s")
+    }
+    function bibleBookStarting(text) {
+        const s = root.squashName(text)
+        return s !== "" && root.bibleBooks.some((b) => root.squashName(b.name).indexOf(s) === 0)
+    }
 
     // A picked row jumps to its passage: book only = open the book; chapter = open that
     // chapter (vessels through goTo, so selection/scroll behave exactly like a resolve).
@@ -5329,6 +5386,8 @@ Item {
             id: versesFlick
             objectName: "selfTestVersesList-" + root.paneTag   // (the scroll probe scrolls it by name)
             anchors.fill: parent
+            anchors.topMargin: root.crossTopInset
+            anchors.bottomMargin: root.crossBottomInset
             visible: !root.searching && root.citationMatches.length === 0
             clip: true
             reuseItems: true
@@ -5712,7 +5771,8 @@ Item {
                 id: matchesList
                 objectName: "selfTestPaneMatchList"   // (the pane-rows scenario scrolls it by name)
                 visible: !root.searching && root.citationMatches.length > 0
-                x: 0; y: 4; width: parent.width - 8; height: parent.height - 8
+                x: 0; y: 4 + root.crossTopInset; width: parent.width - 8
+                height: parent.height - 8 - root.crossTopInset - root.crossBottomInset
                 clip: true
                 model: root.citationMatches
                 boundsBehavior: Flickable.StopAtBounds
@@ -5848,7 +5908,7 @@ Item {
         Rectangle {
             id: referenceChip
             visible: root.currentSource !== null && root.referenceText !== ""
-            x: 12; y: parent.height - height - 12
+            x: 12; y: parent.height - height - 12 - root.crossBottomInset
             height: 30
             width: Math.min(referenceTextMetrics.advanceWidth
                              + (versesCol.width > 560
@@ -5896,7 +5956,7 @@ Item {
         // ---- the floating controls (FreeShow's right FloatingInputs): previous / next verse, search ----
         Rectangle {
             id: pill
-            x: parent.width - width - 12; y: parent.height - height - 12
+            x: parent.width - width - 12; y: parent.height - height - 12 - root.crossBottomInset
             height: 34; width: pillRow.width + (root.searching ? 8 : 12) + 8; radius: 17
             color: Qt.alpha(Theme.windowBg, 0.9)
             border.color: Theme.border
@@ -6242,6 +6302,57 @@ Item {
                 anchors.top: drawerFlick.top; anchors.bottom: drawerFlick.bottom
                 anchors.right: parent.right; anchors.rightMargin: 2
             }
+        }
+    }
+
+    // ---- The other reading tab's line (see crossHit) ----------------------------------------------------------------------------
+    Rectangle {
+        id: crossRow
+        objectName: "selfTestCrossRow-" + root.paneTag
+        visible: root.crossHit !== null
+        readonly property var hit: root.crossHit || ({})
+        x: root.fullWidthSection ? sectionCol.x : versesCol.x
+        width: previewCol.x - x - 1
+        y: root.crossTopInset > 0 ? 0 : parent.height - height
+        height: root.crossRowHeight
+        z: 5
+        color: Theme.referenceContentBg
+        Rectangle {
+            anchors.fill: parent; anchors.margins: 2; radius: 4
+            color: root.crossActive ? Qt.alpha(Theme.accent, 0.24) : (crossHover.hovered ? Theme.hoverBg : Theme.chip)
+            border.width: root.crossActive ? 1.5 : 0
+            border.color: Theme.accent
+        }
+        Text {
+            id: crossBadge
+            x: 12; anchors.verticalCenter: parent.verticalCenter
+            text: String(crossRow.hit.badge || "")
+            color: Theme.highlightInk
+            font.family: Theme.fontFamily; font.pixelSize: 12; font.bold: true; font.letterSpacing: 0.6
+        }
+        Text {
+            anchors.left: crossBadge.right; anchors.leftMargin: 12
+            anchors.right: crossAction.left; anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            text: String(crossRow.hit.label || "")
+            color: Theme.textPrimary
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            font.family: Theme.fontFamily; font.pixelSize: 15; font.weight: Font.DemiBold
+        }
+        Text {
+            id: crossAction
+            anchors.right: parent.right; anchors.rightMargin: 14
+            anchors.verticalCenter: parent.verticalCenter
+            text: crossRow.hit.valid === false ? "" : (root.crossActive ? qsTr("Enter ↵ to open") : qsTr("Open"))
+            color: root.crossActive ? Theme.textPrimary : Theme.textSecondary
+            font.family: Theme.fontFamily; font.pixelSize: 13
+        }
+        PositionHoverArea {
+            id: crossHover
+            anchors.fill: parent
+            checkAncestors: false
+            onClicked: root.crossChosen()
         }
     }
 
@@ -6794,6 +6905,8 @@ Item {
         return true
     }
     function stepInColumn(direction) {
+        if (root.stepCross(direction))
+            return true
         if (root.searchMode) {
             if (root.column === 3)
                 return root.stepPeek(direction)

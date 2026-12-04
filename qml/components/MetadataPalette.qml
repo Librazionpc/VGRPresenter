@@ -131,7 +131,7 @@ Rectangle {
                 Text {
                     text: qsTr("Metadata")
                     color: Theme.textPrimary
-                    font.family: Theme.fontFamily
+                    font.family: Theme.editFont
                     font.pixelSize: Theme.textXl
                     font.weight: Font.DemiBold
                 }
@@ -139,7 +139,7 @@ Rectangle {
                     width: parent.width
                     text: qsTr("click to add · drag onto the canvas")
                     color: Theme.textSecondary
-                    font.family: Theme.fontFamily
+                    font.family: Theme.editFont
                     font.pixelSize: Theme.textSm
                 }
             }
@@ -154,6 +154,7 @@ Rectangle {
         // ---- the shared search field, underlined like the actions catalog ----
         SearchField {
             id: paletteSearch
+            uiFamily: Theme.editFont
             width: paletteCol.width
             height: 36
             accentUnderline: true
@@ -213,7 +214,7 @@ Rectangle {
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: metaGroup.modelData.name
                                     color: Theme.textSecondary
-                                    font.family: Theme.fontFamily
+                                    font.family: Theme.editFont
                                     font.pixelSize: 10
                                     font.letterSpacing: 1.0
                                     font.bold: true
@@ -261,7 +262,7 @@ Rectangle {
                                             y: 7
                                             text: metaChip.label
                                             color: metaHover.hovered ? Theme.accentLight : Theme.textPrimary
-                                            font.family: Theme.fontFamily
+                                            font.family: Theme.editFont
                                             font.pixelSize: 12
                                         }
                                         Rectangle {
@@ -323,7 +324,7 @@ Rectangle {
                         verticalAlignment: Text.AlignVCenter
                         text: qsTr("No field matches “%1”").arg(paletteSearch.text.trim())
                         color: Theme.textMuted
-                        font.family: Theme.fontFamily
+                        font.family: Theme.editFont
                         font.pixelSize: Theme.textSm
                     }
                 }
@@ -359,7 +360,7 @@ Rectangle {
                     width: parent.width - 12
                     text: root.hint
                     color: Theme.textSecondary
-                    font.family: Theme.fontFamily
+                    font.family: Theme.editFont
                     font.pixelSize: 10
                     wrapMode: Text.WordWrap
                     maximumLineCount: 2
