@@ -1191,13 +1191,14 @@ Item {
             svgPath: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"
         }
     }
-    // "edit" — the pencil FreeShow marks its own Edit row with (the slide row's
-    // "Edit", the same action its slide menu leads with).
+    // "edit" — THE app's Edit mark: the header's own Edit tab icon (ViewTabs: the pencil over its line), so every
+    // "edit this" button — a template card, an overlay or template in the library, the slide menu's Edit row — wears
+    // the one the operator already knows from the top of the window.
     Component {
         id: editC
         FillIcon {
             width: 24; height: 24; scale: 0.5833
-            svgPath: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"
+            svgPath: "M 4.55 14.16 L 4.55 17.35 L 7.74 17.35 L 17.14 7.95 L 13.95 4.76 Z M 19.6 5.48 C 19.93 5.15 19.93 4.61 19.6 4.28 L 17.61 2.29 C 17.28 1.96 16.74 1.96 16.41 2.29 L 14.85 3.85 L 18.04 7.04 Z M 4 20.2 L 20 20.2 L 20 21.8 L 4 21.8 Z"
         }
     }
     // "groups" — a two-row stack; FreeShow's Change-group row (and its slide

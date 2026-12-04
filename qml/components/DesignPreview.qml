@@ -24,6 +24,197 @@ Item {
             return LiveOutputService.readingScroll
         return LiveOutputService.readingLineForStyle(root.readingStyleId, ch)
     }
+    // ---- THIS SURFACE'S OWN SCROLL (the centre page's wheel and position bar) ------------------------------------
+    // The walk above is the ONE shared reading state: every tile and output draws it, so scrolling by moving it would move
+    // them too. A surface that only wants to LOOK through the passage keeps its own: the host hands it the passage's words
+    // (beginBrowse), and the reading block draws a window of them from line `browseLine` down, whole lines. It lays them
+    // out with the walk's OWN column rules and moves none of the walk's state: the text size is the walk's solve for the
+    // budget's words from the pick (LiveOutputService.browseColumnSize — scrollColumnSize's fit) and the lines are the
+    // walk's own breaker's (LiveOutputService.browseLines), so the page fills its box like the screens do. The window is a
+    // few thousand characters around where the browse is (a layout of a whole sermon would stall), re-cut at a paragraph
+    // break when the browse nears its edge; a paragraph's lines are the same in both windows, so the top line is found
+    // again exactly (see rewindow).
+    property bool browseActive: false
+    property string browseSource: ""        // the whole passage
+    property int browseWords: 40            // the tab's Max words per slide (what the size is solved for)
+    property var browseBlock: null          // the reading block, set by it (see el.browsing)
+    property real browsePitch: 0            // one line's height, measured by the reading block
+    property int browseWinStart: 0          // where the window begins in it (always the start of a paragraph)
+    property string browseWindowText: ""
+    property var browseStarts: []           // the window's lines: the character each one starts at (the shared breaker's)
+    property int browseVisible: 1           // whole lines the block shows
+    property int browseTarget: 0            // the top line the browse is gliding to
+    property bool browseAnimate: false
+    property real browseLine: 0             // the top line, gliding
+    property real browseStartChar: 0        // where the browse began (the picked paragraph)
+    property bool browseMoved: false        // the reader has scrolled since
+    Behavior on browseLine {
+        enabled: root.browseActive && root.browseAnimate
+        NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+    }
+    readonly property int browseTotal: root.browseStarts.length
+    // THE SIZE THE SCREENS WOULD DRAW THIS PICK AT: the budget's words from the pick, fitted into the block's text area.
+    readonly property real browseSize: (root.browseActive && root.browseBlock !== null)
+        ? Number(LiveOutputService.browseColumnSize(root.browseBlock, root.browseSource, root.browseStartChar, root.browseWords))
+        : 0
+    readonly property real browseWinLength: Math.max(1, root.browseWindowText.length)
+    readonly property real browseSourceLength: Math.max(1, root.browseSource.length)
+    // For the position bar, in the WHOLE passage's terms: where the top is, how much the block shows, how long it is.
+    function charOfLine(line) {
+        const starts = root.browseStarts
+        if (starts.length === 0)
+            return root.browseWinStart
+        return root.browseWinStart + Number(starts[Math.max(0, Math.min(starts.length - 1, Math.floor(line)))])
+    }
+    readonly property real browseCharsPerLine: root.browseTotal > 0 ? root.browseWinLength / root.browseTotal : 40
+    readonly property real browseAt: root.browseTotal > 0
+        ? Math.min(1, root.charOfLine(root.browseLine) / root.browseSourceLength) : 0
+    readonly property real browseView: root.browseTotal > 0
+        ? Math.min(1, root.browseVisible * root.browseCharsPerLine / root.browseSourceLength) : 0
+    readonly property real browseLines: root.browseTotal > 0 ? root.browseSourceLength / root.browseCharsPerLine : 0
+
+    // The window around character `c`: from the start of a paragraph a little above it to the end of one well below.
+    function cutWindow(c) {
+        const src = root.browseSource
+        let ws = Math.max(0, c - 1500)
+        if (ws > 0) {
+            const nl = src.lastIndexOf("\n", ws)
+            ws = nl < 0 ? 0 : nl + 1
+        }
+        let we = Math.min(src.length, c + 10500)
+        if (we < src.length) {
+            const nl = src.indexOf("\n", we)
+            we = nl < 0 ? src.length : nl
+        }
+        root.browseWinStart = ws
+        root.browseWindowText = src.slice(ws, we)
+        root.relayout()
+    }
+    // The window's lines, by the walk's own breaker at the walk's own size.
+    function relayout() {
+        if (!root.browseActive || root.browseBlock === null || !(root.browseSize > 0)) {
+            root.browseStarts = []
+            return
+        }
+        const answer = LiveOutputService.browseLines(root.browseBlock, root.browseSize, root.browseWindowText)
+        root.browseStarts = answer.starts ?? []
+    }
+    onBrowseSizeChanged: root.reseatBrowse()
+    onBrowseBlockChanged: root.reseatBrowse()
+    // The line the character `c` of the passage is on in the window (the last line that starts at or before it).
+    function lineOfChar(c) {
+        const starts = root.browseStarts
+        const local = c - root.browseWinStart
+        let lo = 0, hi = starts.length - 1
+        while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1
+            if (Number(starts[mid]) <= local)
+                lo = mid
+            else
+                hi = mid - 1
+        }
+        return Math.max(0, lo)
+    }
+    function clampTarget(line) {
+        return Math.max(0, Math.min(Math.max(0, root.browseTotal - root.browseVisible), line))
+    }
+    // The size, the box or the pitch changed under the browse (the block's size is solved after the page is first shown, and
+    // again on a template or option change), so its lines are other lines now: lay the window out again and seat the top at
+    // the same character.
+    function reseatBrowse() {
+        if (!root.browseActive || root.browseBlock === null || !(root.browseSize > 0))
+            return
+        const topChar = root.browseMoved ? root.charOfLine(root.browseTarget) : root.browseStartChar
+        root.browseAnimate = false
+        root.cutWindow(Math.min(root.browseSource.length, Math.max(0, topChar)))
+        root.browseTarget = root.clampTarget(root.lineOfChar(topChar))
+        root.browseLine = root.browseTarget
+        root.browseAnimate = true
+    }
+    function noteBrowseMoved() {
+        root.browseMoved = true
+    }
+    function beginBrowse(text, start, words) {
+        root.browseSource = String(text)
+        root.browseWords = Number(words) > 0 ? Number(words) : 40
+        const at = Math.max(0, Math.min(root.browseSource.length, Number(start)))
+        root.browseStartChar = at
+        root.browseMoved = false
+        root.browseAnimate = false
+        root.browseActive = true                   // (the reading block hands over its box and pitch from here)
+        root.cutWindow(at)
+        root.browseTarget = root.clampTarget(root.lineOfChar(at))
+        root.browseLine = root.browseTarget
+        root.browseAnimate = true
+    }
+    // The character (in the whole passage) the top line of the view starts at.
+    function browseTopChar() {
+        return root.charOfLine(root.browseTarget)
+    }
+    // The line holding passage character `c` to the top of the view (a surface following another's scroll).
+    function browseToChar(c) {
+        if (!root.browseActive)
+            return
+        root.browseToFraction(Number(c) / root.browseSourceLength)
+        root.browseTarget = root.clampTarget(root.lineOfChar(Number(c)))
+        root.browseLine = root.browseTarget
+    }
+    function endBrowse() {
+        if (!root.browseActive)
+            return
+        root.browseLabel = ""
+        root.browseAnimate = false
+        root.browseActive = false
+        root.browseSource = ""
+        root.browseWindowText = ""
+        root.browseStarts = []
+        root.browseTarget = 0
+        root.browseLine = 0
+        root.browseBlock = null
+    }
+    // A window cut near its edge is cut again around the line on top: the same paragraphs lay out the same lines in both
+    // windows (each starts at a paragraph), so the top line is simply the one that character starts in the new one.
+    function rewindow() {
+        const topChar = root.charOfLine(root.browseTarget)
+        root.browseAnimate = false
+        root.cutWindow(topChar)
+        root.browseTarget = root.clampTarget(root.lineOfChar(topChar))
+        root.browseLine = root.browseTarget
+        root.browseAnimate = true
+    }
+    function nearEdge() {
+        const max = Math.max(0, root.browseTotal - root.browseVisible)
+        const moreAbove = root.browseWinStart > 0
+        const moreBelow = root.browseWinStart + root.browseWindowText.length < root.browseSource.length
+        return (moreBelow && root.browseTarget >= max - 4) || (moreAbove && root.browseTarget <= 4)
+    }
+    function browseBy(lines) {
+        if (!root.browseActive)
+            return
+        root.browseTarget = root.clampTarget(root.browseTarget + lines)
+        root.browseLine = root.browseTarget
+        if (root.nearEdge())
+            root.rewindow()
+        root.noteBrowseMoved()
+    }
+    // The bar: the top of the view to `fraction` of the whole passage.
+    function browseToFraction(fraction) {
+        if (!root.browseActive)
+            return
+        const c = Math.floor(Math.max(0, Math.min(1, fraction)) * root.browseSourceLength)
+        const winEnd = root.browseWinStart + root.browseWindowText.length
+        if (c < root.browseWinStart || c > winEnd) {
+            root.browseAnimate = false
+            root.cutWindow(c)
+            root.browseAnimate = true
+        }
+        root.browseTarget = root.clampTarget(root.lineOfChar(c))
+        root.browseLine = root.browseTarget
+        if (root.nearEdge())
+            root.rewindow()
+        root.noteBrowseMoved()
+    }
+
     // ---- WHAT THIS SURFACE REALLY LAID OUT (diagnostic, one line per wrap) ---
     property int readingDrawnLines: -1
     property int readingExpectedLines: -1
@@ -176,7 +367,19 @@ Item {
     // zero-size surface only remembers that it is behind; it re-slices the moment it can be seen.
     property bool sliceBehind: false
     // The reference label the WALK has reached (empty = the composed label stands). Only a surface that walks draws it.
-    readonly property string walkLabel: root.animateLineSteps ? String(LiveOutputService.walkReference ?? "") : ""
+    // WHOSE WALK THE LABEL BELONGS TO. `walkReference` is the one shared walk's label: a surface that is not showing that
+    // walk (the centre page scrolling by itself, or a tab that has picked but not staged since another tab's walk) must
+    // not draw it — it drew "Genesis 1:13" over a sermon. A host that knows its own walk's name sets `walkOwner` (null =
+    // any: the tiles and outputs, which show the shared walk by definition).
+    property var walkOwner: null
+    // While the surface scrolls by itself the label is the one the host gives for the paragraph in view (browseLabel;
+    // empty = the composed label stands), never the shared walk's.
+    property string browseLabel: ""
+    readonly property string walkLabel: root.browseActive ? root.browseLabel
+        : (root.animateLineSteps
+           && (root.walkOwner === null
+               || String(LiveOutputService.readingSetName ?? "") === String(root.walkOwner)))
+          ? String(LiveOutputService.walkReference ?? "") : ""
     function refreshSlice() {
         if (!EngineBridge.perfProbe) {
             root.refreshSliceInner()
@@ -289,8 +492,9 @@ Item {
         const longest = root.stepTextLength
         if (longest <= 0)
             return -1
-        if (typeof LiveOutputService !== "undefined"
-                && LiveOutputService.readingBudgetFitActive === true) {
+        // (scrolling by itself, the surface's reading block is the BODY too: a short paragraph is shorter than its reference)
+        if (root.browseActive || (typeof LiveOutputService !== "undefined"
+                && LiveOutputService.readingBudgetFitActive === true)) {
             for (let i = 0; i < bs.length; ++i) {
                 const b = bs[i]
                 if (b && (b.kind === undefined || b.kind === "text")
@@ -387,7 +591,7 @@ Item {
                 // steps and the engine glides) — the only block the line step moves.
                 readonly property bool readingBlock: el.kind === "text"
                     && String(modelData.text ?? "").length > 0
-                    && String(modelData.text ?? "").length === root.stepTextLength
+                    && (root.browseActive || String(modelData.text ?? "").length === root.stepTextLength)
                     && el.index === root.readingBlockIndex
                 readonly property bool drawsFlow: el.readingBlock && el.kind === "text"
                     && !root.paintOnly && root.animateLineSteps
@@ -693,9 +897,11 @@ Item {
                         lineHeightMode: Text.ProportionalHeight
                     }
                 }
+                // (the surface's own scroll — see browseActive — draws this block itself while it is on)
+                readonly property bool browsing: root.browseActive && el.readingBlock
                 LineBandLayer {
                     anchors.fill: parent
-                    visible: el.kind === "text" && !root.paintOnly && !el.drawsFlow
+                    visible: el.kind === "text" && !root.paintOnly && !el.drawsFlow && !el.browsing
                     layout: fitText
                     color: String(el.meta.lineBg ?? "")
                     radius: MetadataFields.lineRadius(el.meta)
@@ -703,7 +909,7 @@ Item {
                 }
                 Text {
                     id: fitText
-                    visible: el.kind === "text" && !root.paintOnly && !el.drawsFlow
+                    visible: el.kind === "text" && !root.paintOnly && !el.drawsFlow && !el.browsing
                     anchors.fill: parent
                     leftPadding: el.style.padding ?? 0; rightPadding: el.style.padding ?? 0
                     // (a block from the canvas may carry no text at all)
@@ -745,7 +951,7 @@ Item {
                 // ---- THE READING PASSAGE (the Alt+Down / Alt+Up step) ------
                 Item {
                     id: flowWindow
-                    visible: el.drawsFlow && !el.fitWaiting
+                    visible: el.drawsFlow && !el.fitWaiting && !el.browsing
                     x: 0
                     y: LiveOutputService.readingBudgetFitActive
                        ? (el.style.padding ?? 0) : el.pageTop
@@ -816,6 +1022,55 @@ Item {
                             Component.onCompleted: root.noteReadingDrawn(flowText, el)
                         }
                     }
+                }
+
+                // ---- THE SURFACE'S OWN SCROLL (see browseActive): the passage window, drawn in this block's own colour and
+                // column at the size the walk's own rules solve (root.browseSize), from line `browseLine` down, whole lines,
+                // justified like the walk's book page. One pitch per line EXACTLY (FixedHeight): the window is hundreds of
+                // lines long, and a pitch a fraction of a pixel off the text's own would drift by whole lines.
+                readonly property font browseFont: MetadataFields.textFont(el.meta, root.browseSize > 0 ? root.browseSize : (el.meta.fontSize ?? 16))
+                Text {
+                    id: browseLineBox
+                    visible: false
+                    text: "Xg"
+                    font: el.browseFont
+                    lineHeight: 1
+                    lineHeightMode: Text.ProportionalHeight
+                }
+                readonly property real browseStep: browseLineBox.contentHeight
+                    * MetadataFields.lineHeightWithGap(el.meta, browseLineBox.contentHeight)
+                Item {
+                    id: browseWindow
+                    visible: el.browsing
+                    x: 0
+                    y: el.style.padding ?? 0
+                    width: el.width
+                    height: Math.max(el.browseStep, root.browseVisible * el.browseStep)
+                    clip: true
+
+                    Text {
+                        id: browseFlow
+                        y: -root.browseLine * el.browseStep
+                        width: parent.width
+                        text: el.browsing ? root.browseWindowText : ""
+                        font: el.browseFont
+                        fontSizeMode: Text.FixedSize
+                        color: fitText.color
+                        leftPadding: fitText.leftPadding
+                        rightPadding: fitText.rightPadding
+                        horizontalAlignment: Text.AlignJustify
+                        verticalAlignment: Text.AlignTop
+                        wrapMode: fitText.wrapMode
+                        lineHeight: el.browseStep
+                        lineHeightMode: Text.FixedHeight
+                    }
+                }
+                // The block and its line height go to the surface (its layout and its whole-line count read them).
+                Binding { target: root; property: "browseBlock"; value: el.modelData; when: el.browsing }
+                Binding { target: root; property: "browsePitch"; value: el.browseStep; when: el.browsing }
+                Binding {
+                    target: root; property: "browseVisible"; when: el.browsing && el.browseStep > 0
+                    value: Math.max(1, Math.floor(Math.max(0, el.height - 2 * (el.style.padding ?? 0)) / el.browseStep + 0.02))
                 }
 
                 // --- shapes: the Edit screen's drawing - the fill is the item's background (transparent draws nothing, so an

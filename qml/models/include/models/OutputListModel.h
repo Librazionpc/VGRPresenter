@@ -54,6 +54,10 @@ struct OutputItem
     // User-level on/off — a disabled screen is dimmed everywhere and can't
     // go live. Named for the role; QML's Item already owns "enabled".
     bool isEnabled = true;
+    // PAUSED from the monitor wall: stopped exactly like a switched-off output (isEnabled is false) but its tile stays
+    // on the wall, greyed on its last picture. Switching the output off in Settings · Routing clears it — that is the
+    // only thing that takes the tile off the wall.
+    bool paused = false;
     QString styleId;
     // Legacy persisted routing mode. GO LIVE always renders the on-air program;
     // this field is retained for compatibility with existing show files.
@@ -109,6 +113,7 @@ public:
         // This row's own Overlays / Media gates (see OutputItem::showOverlay).
         OverlayGateRole,
         MediaGateRole,
+        PausedRole,
     };
     Q_ENUM(Role)
 
@@ -139,6 +144,9 @@ public:
     Q_INVOKABLE void setActive(int index);
     // Returns false when disabling this row would leave no enabled output.
     Q_INVOKABLE bool setEnabled(int index, bool on);
+    // The monitor wall's Pause / Play: stops (or resumes) the output the way switching it off does, but the tile stays
+    // on the wall. Same refusal as setEnabled when it would leave no running output.
+    Q_INVOKABLE bool setPaused(int index, bool paused);
     Q_INVOKABLE void duplicateOutput(int index);
     Q_INVOKABLE void renameOutput(int index, const QString &name);
     QString uniqueOutputName(const QString &candidate, int skipIndex = -1) const;
@@ -241,6 +249,8 @@ private:
     QString styleLayoutNote(const QString &styleId) const;
     QString styleLayoutNoteUncached(int row) const;
     void pushEngineStyle(const QString &styleId, const QString &slideTag = QString());
+    // setEnabled / setPaused: `paused` says WHY the output is not running (kept on the wall) when `on` is false.
+    bool applyEnabled(int index, bool on, bool paused);
 
 public:
     void repushActiveStyleForTag(const QString &tag);
@@ -267,6 +277,11 @@ private:
     void connectToEngineBoot();
 
     QList<OutputItem> m_outputs;
+    // The output that was ACTIVE when it was switched off (its id): "active" was handed to another output so there
+    // is always one (see setEnabled), and switching this one back on takes it back — unless the operator picked
+    // another active output in the meantime (setActive clears this).
+    QString m_activeHandedOffFrom;
+    QString m_activeHandedOffTo;
     // See setRoutedVideoBuses: bus NUMBER per roster row, 0 = unwired. Empty
     // until the first routing refresh publishes.
     QVector<int> routedVideoBuses_;

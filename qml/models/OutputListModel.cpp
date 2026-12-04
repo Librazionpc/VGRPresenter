@@ -144,6 +144,7 @@ void OutputListModel::reloadFromStore()
         item.stayOnTop = so.stayOnTop;
         item.fullscreenOutput = so.fullscreenOutput;
         item.isEnabled = so.enabled;
+        item.paused = so.paused && !so.enabled;
         item.styleId = QString::fromStdString(so.styleId);
         item.videoMode = so.videoMode == "compose" ? QStringLiteral("compose")
                                                     : QStringLiteral("direct");
@@ -272,6 +273,7 @@ void OutputListModel::saveRoster()
         so.fullscreenOutput = item.fullscreenOutput;
         so.active = item.active;
         so.enabled = item.isEnabled;
+        so.paused = item.paused && !item.isEnabled;
         so.styleId = item.styleId.toStdString();
         so.videoMode = item.videoMode.toStdString();
         so.showOverlay = item.showOverlay;
@@ -380,6 +382,7 @@ QVariant OutputListModel::data(const QModelIndex &index, int role) const
     case FullscreenOutputRole: return item.fullscreenOutput;
     case ActiveRole: return item.active;
     case EnabledRole: return item.isEnabled;
+    case PausedRole: return item.paused;
     case StyleIdRole: return item.styleId;
     case MediaFitRole: return item.mediaFit;
     case AudioDeviceRole: return item.audioDevice;
@@ -428,6 +431,7 @@ QHash<int, QByteArray> OutputListModel::roleNames() const
         { FullscreenOutputRole, "fullscreenOutput" },
         { ActiveRole, "active" },
         { EnabledRole, "isEnabled" },
+        { PausedRole, "isPaused" },
         { StyleIdRole, "styleId" },
         { MediaFitRole, "mediaFit" },
         { AudioDeviceRole, "audioDevice" },
@@ -539,6 +543,7 @@ void OutputListModel::duplicateOutput(int index)
     copy.badge = QStringLiteral("OUT %1").arg(m_outputs.size() + 1);
     copy.active = false; // a duplicate starts dark, never fighting the original
     copy.isEnabled = true; // a duplicate always starts usable
+    copy.paused = false;
     // A DUPLICATE IS A SECOND OUTPUT, NOT A SECOND WINDOW ON THE SAME SCREEN. It used to inherit the
     // source's screenName, so both windows opened at the same x/y and size and their pictures drew over
     // each other ("Main Output" and "Main Output 2" showing one HDMI). A copy takes the first screen
@@ -583,6 +588,9 @@ void OutputListModel::setActive(int index)
     // A disabled screen can't be sent live — that's what disabled means.
     if (!m_outputs[index].isEnabled)
         return;
+    // (an operator's own pick ends a hand-off; setEnabled re-records one after calling this)
+    m_activeHandedOffFrom.clear();
+    m_activeHandedOffTo.clear();
 
     for (int i = 0; i < m_outputs.size(); ++i) {
         const bool shouldBeActive = (i == index);
@@ -599,10 +607,29 @@ void OutputListModel::setActive(int index)
 
 bool OutputListModel::setEnabled(int index, bool on)
 {
+    return applyEnabled(index, on, /*paused=*/false);   // Settings · Routing's switch: off takes the tile off the wall
+}
+
+bool OutputListModel::setPaused(int index, bool paused)
+{
+    return applyEnabled(index, !paused, paused);   // the wall's Pause / Play: the tile stays
+}
+
+bool OutputListModel::applyEnabled(int index, bool on, bool paused)
+{
     if (index < 0 || index >= m_outputs.size())
         return false;
-    if (m_outputs[index].isEnabled == on)
+    const bool nowPaused = paused && !on;
+    if (m_outputs[index].isEnabled == on) {
+        // Already running / already stopped: only WHY it is stopped can differ (paused -> off in Routing, or the reverse).
+        if (m_outputs[index].paused != nowPaused) {
+            m_outputs[index].paused = nowPaused;
+            saveRoster();
+            const QModelIndex changed = this->index(index);
+            emit dataChanged(changed, changed, { PausedRole });
+        }
         return true;
+    }
 
     if (!on) {
         int enabledCount = 0;
@@ -614,21 +641,44 @@ bool OutputListModel::setEnabled(int index, bool on)
     }
 
     m_outputs[index].isEnabled = on;
+    m_outputs[index].paused = nowPaused;
     saveRoster();
     if (m_outputs[index].kind == QLatin1String("NDI"))
         emit ndiOutputToggled(m_outputs[index].name, on);
     // Disabling also pulls the screen off air — a disabled screen must not
     // keep rendering as LIVE anywhere.
     if (!on && m_outputs[index].active) {
+        // THERE IS ALWAYS AN ACTIVE OUTPUT. Switching the active one off used to leave none: the program picture lost
+        // its style, the reading walk measured its lines against no style at all (each ‹ › moved the wrong amount —
+        // "too fast"), the walk jumped back to the start, and the outputs that follow the program showed the bare
+        // full-screen Scroll layout — still so after switching it back on, since nothing made it active again.
+        // "Active" now goes to the next switched-on output, and comes back with this one (below).
+        int fallback = -1;
+        for (int i = 0; i < m_outputs.size() && fallback < 0; ++i)
+            if (i != index && m_outputs.at(i).isEnabled)
+                fallback = i;
+        const QString handedFrom = m_outputs.at(index).id;
         m_outputs[index].active = false;
-        saveRoster();
         const QModelIndex changed = this->index(index);
-        emit dataChanged(changed, changed, { EnabledRole, ActiveRole });
-        pushEngineStyle(QString());
-        emit activeStyleChanged();
+        emit dataChanged(changed, changed, { EnabledRole, ActiveRole, PausedRole });
+        if (fallback >= 0) {
+            setActive(fallback);                       // (saves, pushes the styles, tells the screens)
+            m_activeHandedOffFrom = handedFrom;
+            m_activeHandedOffTo = m_outputs.at(fallback).id;
+        } else {
+            saveRoster();
+            pushEngineStyle(QString());
+            emit activeStyleChanged();
+        }
     } else {
         const QModelIndex changed = this->index(index);
-        emit dataChanged(changed, changed, { EnabledRole });
+        emit dataChanged(changed, changed, { EnabledRole, PausedRole });
+        // Switched back on: the output that was active when it went off takes "active" back — unless the operator
+        // chose another active output meanwhile. And if no output is active at all, this one becomes it.
+        const bool takesBack = on && !m_activeHandedOffFrom.isEmpty() && m_activeHandedOffFrom == m_outputs.at(index).id
+                               && activeIndex() >= 0 && m_outputs.at(activeIndex()).id == m_activeHandedOffTo;
+        if (on && (takesBack || activeIndex() < 0))
+            setActive(index);
     }
     return true;
 }
@@ -1149,14 +1199,16 @@ QString OutputListModel::activeStyleTemplateId(const QString &contentType) const
     if (contentType.isEmpty())
         return {};
     const QString styleId = activeStyleId();
-    if (styleId.isEmpty() || styleRowForId(styleId) < 0)
+    const int styleRow = styleId.isEmpty() ? -1 : styleRowForId(styleId);
+    if (styleRow < 0)
         return {};   // no style on the active output: the slides' own template governs
-    const auto spec = StyleSpecBuilder::specForStyleId(styleId);
-    const std::size_t slot =
-        bps::presentation::SlideRules::FamilyTemplateSlot(contentType.toStdString());
-    if (slot >= bps::presentation::kFamilySlotCount)
+    // The one field — the style's pick for this family — read straight off the roster. Building the style's whole
+    // spec for it (templates' blocks converted and all) cost the interface thread on every slide built, now that the
+    // tabs build with the style's template (SlideBuilder::templateId).
+    const FamilySlots::Family *family = FamilySlots::RowFor(contentType);
+    if (!family || !styleRoster())
         return {};
-    return QString::fromStdString(spec.familyTemplateKeys[slot]);
+    return styleRoster()->getStyle(styleRow).value(QString::fromLatin1(family->templateProperty)).toString();
 }
 
 QString OutputListModel::activeStyleShowCategoryTemplateId(const QString &category) const
@@ -1169,7 +1221,7 @@ QString OutputListModel::activeStyleShowCategoryTemplateId(const QString &catego
         return {};
     const auto spec = StyleSpecBuilder::specForStyleId(styleId);
     for (const auto& entry : spec.showCategoryTemplates)
-        if (entry.overrideEnabled && entry.category == wanted && !entry.blocks.empty())
+        if (entry.category == wanted && !entry.blocks.empty())   // (picked = used: see ShowCategoryTemplateFor)
             return QString::fromStdString(entry.templateKey);
     return {};
 }
@@ -1477,6 +1529,7 @@ QVariantMap OutputListModel::getOutput(int index) const
         { "fullscreenOutput", item.fullscreenOutput },
         { "active", item.active },
         { "isEnabled", item.isEnabled },
+        { "isPaused", item.paused },
         { "styleId", item.styleId },
         { "videoMode", item.videoMode },
         { "showOverlay", item.showOverlay },

@@ -332,8 +332,10 @@ private:
     // that silently stops being used (a template changed under it) is visible in the
     // log instead of only being felt. The latches are `mutable` because they are a
     // log-once mark, not part of the answer.
+    // `forOutput`: the slides sent to the outputs, cut with the OUTPUT template (SlideBuilder::outputTemplateId) rather
+    // than the centre preview's pick — the same cut whenever no pick is made.
     std::optional<SlideBuilder::WarmSlides> warmFor(const QString &bibleId, const QString &bookId,
-                                                    int chapter, int number) const;
+                                                    int chapter, int number, bool forOutput = false) const;
     mutable bool warmServeLogged_ = false;
     mutable bool warmMissLogged_ = false;
 

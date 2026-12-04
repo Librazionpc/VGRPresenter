@@ -94,7 +94,7 @@ constexpr int kStallMs = 250;                 // a tick this late is a hitch the
 constexpr int kProblemLinesPerRow = 20;       // per kind: a bad minute must not flood problems.log
 constexpr qint64 kProblemsRotateBytes = 2 * 1024 * 1024;
 
-enum class Problem { None, Hang, Scroll, Output, Error, Warning };
+enum class Problem { None, PcFreeze, Hang, Scroll, Output, Error, Warning };
 
 bool has(std::string_view text, std::string_view part) { return text.find(part) != std::string_view::npos; }
 
@@ -122,6 +122,10 @@ Problem classify(bps::LogLevel level, std::string_view category, std::string_vie
 {
     if (has(m, "Health: ") || has(m, "FieldReport"))
         return Problem::None;
+    // The PC froze, not the app (CallTrace's watchdog woke seconds late: Windows was not running us). Before Hang: it
+    // is a different cause, and lumping it in sends someone hunting our code for a machine that was out of memory.
+    if (category == "PcFreeze")
+        return Problem::PcFreeze;
     if (category == "HangWatchdog" || has(m, "GUI thread has not ticked"))
         return Problem::Hang;
     // A reading step that could not be taken: held because the passage's line table is not measured yet ("OWED"), or
@@ -139,10 +143,10 @@ Problem classify(bps::LogLevel level, std::string_view category, std::string_vie
 }
 
 struct ProblemTally {
-    std::atomic<int> hangs{0}, scroll{0}, output{0}, errors{0}, warnings{0};
+    std::atomic<int> pcFreezes{0}, hangs{0}, scroll{0}, output{0}, errors{0}, warnings{0};
     std::mutex linesMutex;                  // guards the two below; held only for a push or a swap
     std::vector<std::string> lines;         // for logs/problems.log
-    int keptThisRow[3] = {0, 0, 0};         // hang, scroll, output
+    int keptThisRow[4] = {0, 0, 0, 0};      // hang, scroll, output, pc freeze
 };
 // Never destroyed: the tap can still run while the app is shutting down.
 ProblemTally &tally()
@@ -254,6 +258,7 @@ void FieldReportService::onLogLine(bps::LogLevel level, std::string_view /*modul
     int slot = -1;
     const char *label = "";
     switch (kind) {
+    case Problem::PcFreeze: ++t.pcFreezes; slot = 3; label = "PCFREEZE"; break;
     case Problem::Hang:    ++t.hangs;    slot = 0; label = "HANG";   break;
     case Problem::Scroll:  ++t.scroll;   slot = 1; label = "SCROLL"; break;
     case Problem::Output:  ++t.output;   slot = 2; label = "OUTPUT"; break;
@@ -312,6 +317,7 @@ void FieldReportService::onSampleTick()
     std::vector<std::string> problemLines;
     {
         ProblemTally &t = tally();
+        row.pcFreezes = t.pcFreezes.exchange(0);
         row.hangs = t.hangs.exchange(0);
         row.scrollIssues = t.scroll.exchange(0);
         row.outputIssues = t.output.exchange(0);
@@ -389,6 +395,7 @@ void FieldReportService::takeRow(Row row)
 
     totals_.stalls += row.stalls;
     totals_.freezes += row.freezes;
+    totals_.pcFreezes += row.pcFreezes;
     totals_.hangs += row.hangs;
     totals_.scroll += row.scrollIssues;
     totals_.output += row.outputIssues;
@@ -480,6 +487,13 @@ void FieldReportService::checkRules(const Row &row)
     }
 
     // ---- what went wrong in these 30 s (the log tap's counts; the lines themselves are in logs/problems.log) ----
+    if (row.pcFreezes > 0 && due(QStringLiteral("pc-freeze"), 5 * 60 * 1000))
+        addFinding(QStringLiteral("pc-freeze"),
+                   QStringLiteral("the COMPUTER froze%1, not the app: Windows stopped running it for seconds (free memory "
+                                  "%2 of %3, %4 GB of disk) — close other programs or add memory; see problems.log")
+                       .arg(row.pcFreezes > 1 ? QStringLiteral(" %1 times").arg(row.pcFreezes) : QString(),
+                            mb(row.availRamMb), mb(row.totalRamMb))
+                       .arg(row.diskFreeGb, 0, 'f', 1));
     if (row.hangs > 0 && due(QStringLiteral("hang"), 5 * 60 * 1000))
         addFinding(QStringLiteral("hang"),
                    QStringLiteral("the interface stopped for seconds (the hang watchdog fired%1)%2")
@@ -504,9 +518,11 @@ void FieldReportService::checkRules(const Row &row)
 
     if (row.lagMaxMs >= kFreezeMs && due(QStringLiteral("freeze"), 2 * 60 * 1000))
         addFinding(QStringLiteral("freeze"),
-                   QStringLiteral("the interface stopped responding for about %1 s%2")
+                   QStringLiteral("the interface stopped responding for about %1 s%2%3")
                        .arg(row.lagMaxMs / 1000.0, 0, 'f', 1)
-                       .arg(row.live ? QStringLiteral(" while live") : QString()));
+                       .arg(row.live ? QStringLiteral(" while live") : QString(),
+                            row.pcFreezes > 0 ? QStringLiteral(" — the computer froze then, not the app (pc-freeze)")
+                                              : QString()));
     if (row.totalRamMb > 0 && (row.availRamMb < 700.0 || row.availRamMb < row.totalRamMb * 0.08)
         && due(QStringLiteral("low-ram"), 15 * 60 * 1000))
         addFinding(QStringLiteral("low-ram"),
@@ -531,7 +547,7 @@ QString FieldReportService::csvHeader()
 {
     return QStringLiteral("time,uptime_s,private_mb,workingset_mb,peak_private_mb,handles,threads,cpu_pct,system_cpu_pct,"
                           "avail_ram_mb,total_ram_mb,disk_free_gb,live,outputs,ndi_outputs,lag_max_ms,freezes,stalls,"
-                          "hangs,scroll_issues,output_issues,errors,warnings,events");
+                          "hangs,pc_freezes,scroll_issues,output_issues,errors,warnings,events");
 }
 
 QString FieldReportService::csvLine(const Row &r)
@@ -556,6 +572,7 @@ QString FieldReportService::csvLine(const Row &r)
         QString::number(r.freezes),
         QString::number(r.stalls),
         QString::number(r.hangs),
+        QString::number(r.pcFreezes),
         QString::number(r.scrollIssues),
         QString::number(r.outputIssues),
         QString::number(r.errors),
@@ -668,6 +685,8 @@ void FieldReportService::exportReport(const QString &note)
         s << "| interface hitches (late by 0.25 s or more) | " << tot.stalls << " |\n";
         s << "| interface freezes (late by 1 s or more) | " << tot.freezes << " |\n";
         s << "| interface hangs (watchdog: stopped for seconds) | " << tot.hangs << " |\n";
+        s << "| the COMPUTER froze (Windows stopped running the app: out of memory, paging, asleep) — not an app bug | "
+          << tot.pcFreezes << " |\n";
         s << "| reading walk held or refused (a press that did not move the text) | " << tot.scroll << " |\n";
         s << "| outputs behind (NDI too slow, short of its rate, live feed stopped) | " << tot.output << " |\n";
         s << "| errors in the log | " << tot.errors << " |\n";
@@ -712,7 +731,7 @@ void FieldReportService::exportReport(const QString &note)
         // Earlier sessions' findings are in the log too (this session's list starts empty at every launch).
         QStringList healthLines;
         std::map<QString, int> shapes;
-        int stalls = 0, hangs = 0, shortRate = 0;
+        int stalls = 0, hangs = 0, pcFreezes = 0, shortRate = 0;
         for (const QString &text : engineLogText) {
             for (const QStringView line : QStringView(text).split(QLatin1Char('\n'))) {
                 if (line.contains(u"Health: "))
@@ -721,6 +740,8 @@ void FieldReportService::exportReport(const QString &note)
                     ++stalls;
                 if (line.contains(u"HangWatchdog"))
                     ++hangs;
+                if (line.contains(u"[PcFreeze]"))
+                    ++pcFreezes;
                 if (line.contains(u"short of"))
                     ++shortRate;
                 if (line.contains(u"[WARN]") || line.contains(u"[ERROR]") || line.contains(u"[FATAL]"))
@@ -729,6 +750,7 @@ void FieldReportService::exportReport(const QString &note)
         }
         s << "\n## From the engine log\n\n";
         s << "- interface stall samples (GuiStall): " << stalls << ", hang watchdog lines: " << hangs
+          << ", the PC froze (PcFreeze): " << pcFreezes
           << ", NDI outputs short of their rate: " << shortRate << "\n";
         if (!healthLines.isEmpty()) {
             s << "\n### Health findings in the log (all sessions it covers)\n\n";

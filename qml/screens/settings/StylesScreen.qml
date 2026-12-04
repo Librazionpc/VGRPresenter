@@ -5,6 +5,21 @@ import "../../components"
 Item {
     id: root
 
+    // A style another page asked us to edit (Settings · Routing's double-click): its Edit Style window opens as this page
+    // appears (or at once when the page is already up), then the host is told it was taken.
+    property string openStyleId: ""
+    signal openStyleHandled()
+    function openRequestedStyle() {
+        if (root.openStyleId === "")
+            return
+        const row = StyleListModel.rowForId(root.openStyleId)
+        if (row >= 0)
+            root.openEditStyle(row)
+        root.openStyleHandled()
+    }
+    onOpenStyleIdChanged: root.openRequestedStyle()
+    Component.onCompleted: root.openRequestedStyle()
+
     property int modelsRev: 0
     ModelWatch { model: OutputListModel; onTouched: root.modelsRev++ }
     ModelWatch { model: StyleListModel; onTouched: root.modelsRev++ }
@@ -150,17 +165,12 @@ Item {
     property string editFamilyTable: ""
     property var editShowCategoryTemplates: []
     property string editCategoryTemplateTarget: ""
-    // The family the Template row edits (chips switch it; defaults to the
-    // style's whole-style family).
+    // The family the open template picker writes to (openFamilyTemplatePicker sets it).
     property string editTemplateFamily: "shows"
-    // Shows-only category (free text).
+    // The style's own Shows-category label: kept and saved as it was, no longer edited here (it changes no picture).
     property string editStyleCategory: ""
-    readonly property string editActiveFamilyKey: {
-        if (root.editTemplateFamily === "shows") return root.editFamilyShows
-        if (root.editTemplateFamily === "media") return root.editFamilyMedia
-        if (root.editTemplateFamily === "scripture") return root.editFamilyScripture
-        return root.editFamilyTable
-    }
+    // The Edit Style dialog's "Different template for some show categories" list: folded unless opened.
+    property bool editCategoriesOpen: false
 
     function openEditStyle(index, family) {
         const data = StyleListModel.getStyle(index)
@@ -213,12 +223,44 @@ Item {
         return root.editShowCategoryTemplates.find((entry) => String(entry.category) === String(category))
             ?? { category: String(category), templateKey: "", overrideEnabled: false }
     }
-    function setShowCategoryTemplate(category, templateKey, overrideEnabled) {
+    function setShowCategoryTemplate(category, templateKey) {
         const entries = root.editShowCategoryTemplates.filter((entry) => String(entry.category) !== String(category))
+        // overrideEnabled is kept only so an older copy of the app reads the same choice: picked = on.
         entries.push({ category: String(category), templateKey: String(templateKey ?? ""),
-                       overrideEnabled: !!overrideEnabled })
+                       overrideEnabled: String(templateKey ?? "") !== "" })
         root.editShowCategoryTemplates = entries
     }
+    // The general template of one content type (the dialog's Templates rows).
+    function familyTemplateKeyFor(family) {
+        if (family === "shows") return root.editFamilyShows
+        if (family === "scripture") return root.editFamilyScripture
+        if (family === "table") return root.editFamilyTable
+        return root.editFamilyMedia
+    }
+    function setFamilyTemplateKeyFor(family, key) {
+        if (family === "shows") root.editFamilyShows = key
+        else if (family === "scripture") root.editFamilyScripture = key
+        else if (family === "table") root.editFamilyTable = key
+        else root.editFamilyMedia = key
+    }
+    function openFamilyTemplatePicker(family) {
+        root.editCategoryTemplateTarget = ""
+        root.editTemplateFamily = family   // (where the picker's pick lands: templatePicker.onApplied)
+        const labels = { "shows": qsTr("Shows"), "media": qsTr("Media"), "scripture": qsTr("Scripture"),
+                         "table": qsTr("The Table") }
+        templatePicker.contentType = family
+        templatePicker.contentTypeLabel = labels[family] ?? qsTr("Shows")
+        const categoryNames = {}
+        for (const c of TemplateLibraryService.categories)
+            categoryNames[c.id] = c.name
+        templatePicker.templates = TemplateLibraryService.designs().map((t) => ({
+            key: t.id, name: t.name, color: t.color, category: t.category,
+            categoryName: t.category ? (categoryNames[t.category] ?? t.category) : qsTr("Unlabeled")
+        }))
+        templatePicker.selectedKey = root.familyTemplateKeyFor(family)
+        templatePicker.open = true
+    }
+
     function openShowCategoryTemplatePicker(category) {
         const categoryNames = {}
         for (const c of TemplateLibraryService.categories) categoryNames[c.id] = c.name
@@ -793,125 +835,140 @@ Item {
             }
         }
 
-        SelectField {
-            width: parent.width
-            visible: root.editShowShows
-            label: qsTr("Category (Shows only)")
-            placeholder: qsTr("None")
-            value: root.editStyleCategory
-            options: [{ label: qsTr("None"), value: "" }].concat(
-                ShowService.libraryCategories.map((c) => ({ label: c, value: c })))
-            onValuePicked: (v) => root.editStyleCategory = v
-        }
-
+        // ---- TEMPLATES: one plain row per kind of content, then (Shows only) the optional per-category ones ----
+        // The general template of each content type comes FIRST and is named for what it covers; the category
+        // templates sit under Shows, indented, and list only the categories that actually have one — the old
+        // dialog listed every library category above the Shows template, and a category's pick read as the
+        // general one.
         Column {
             width: parent.width
-            visible: root.editShowShows
-            spacing: Theme.space2
+            spacing: Theme.space3
 
             Text {
-                text: qsTr("Shows templates by category")
+                text: qsTr("Templates")
                 color: Theme.textSecondary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.textXs
             }
 
             Repeater {
-                model: ShowService.libraryCategories
+                model: [
+                    { key: "shows", label: qsTr("Shows"), hint: qsTr("Every song and show") },
+                    { key: "scripture", label: qsTr("Scripture"), hint: qsTr("Bible verses") },
+                    { key: "table", label: qsTr("The Table"), hint: qsTr("Sermon paragraphs") }
+                ].filter((f) => f.key === "shows" ? root.editShowShows
+                              : f.key === "scripture" ? root.editShowScripture : root.editShowTable)
                 delegate: Column {
-                    required property string modelData
+                    id: familyRow
+                    required property var modelData
+                    readonly property string key: root.familyTemplateKeyFor(modelData.key)
                     width: parent.width
                     spacing: 4
-                    readonly property var entry: root.showCategoryTemplate(modelData)
 
-                    Text {
-                        text: modelData
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.textSm
+                    Row {
+                        spacing: Theme.space2
+                        Text {
+                            text: familyRow.modelData.label
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.textSm
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            topPadding: 2
+                            text: familyRow.modelData.hint
+                            color: Theme.textMuted
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.textXs
+                        }
                     }
                     ValueRow {
                         width: parent.width
-                        text: entry.templateKey === "" ? qsTr("No category template")
-                                                         : root.templateNameFor(entry.templateKey)
-                        dim: entry.templateKey === ""
+                        text: familyRow.key === "" ? qsTr("No template — slides keep their own design")
+                                                   : root.templateNameFor(familyRow.key)
+                        dim: familyRow.key === ""
                         PillButton {
-                            visible: entry.templateKey !== ""
+                            visible: familyRow.key !== ""
                             text: qsTr("Clear")
                             tone: "muted"
-                            onClicked: root.setShowCategoryTemplate(modelData, "", false)
+                            onClicked: root.setFamilyTemplateKeyFor(familyRow.modelData.key, "")
                         }
                         PillButton {
-                            text: entry.templateKey === "" ? qsTr("Choose") : qsTr("Change")
-                            onClicked: root.openShowCategoryTemplatePicker(modelData)
+                            text: familyRow.key === "" ? qsTr("Choose") : qsTr("Change")
+                            onClicked: root.openFamilyTemplatePicker(familyRow.modelData.key)
                         }
                     }
-                    PillButton {
-                        visible: entry.templateKey !== ""
-                        text: entry.overrideEnabled ? qsTr("Override on") : qsTr("Override")
-                        tone: entry.overrideEnabled ? "accent" : "muted"
-                        onClicked: root.setShowCategoryTemplate(modelData, entry.templateKey,
-                                                                !entry.overrideEnabled)
-                    }
-                }
-            }
-        }
 
-        Column {
-            width: parent.width
-            spacing: Theme.space2
+                    // ---- Shows only: a different template for some show categories (optional) ----
+                    Column {
+                        id: categoryBlock
+                        visible: familyRow.modelData.key === "shows"
+                        width: parent.width - Theme.space4
+                        x: Theme.space4
+                        topPadding: Theme.space2
+                        spacing: 4
+                        readonly property var picked: root.editShowCategoryTemplates
+                            .filter((e) => String(e.templateKey ?? "") !== "")
 
-            Text {
-                // Media is not in this map: it has no template, and its
-                // family is no longer one the chips can target.
-                text: qsTr("Template for ") + ({
-                    "shows": qsTr("Shows"),
-                    "scripture": qsTr("Scripture"), "table": qsTr("The Table")
-                }[root.editTemplateFamily] ?? qsTr("Shows"))
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-            }
-
-            ValueRow {
-                width: parent.width
-                text: root.editActiveFamilyKey === ""
-                      ? qsTr("None") : root.templateNameFor(root.editActiveFamilyKey)
-                dim: root.editActiveFamilyKey === ""
-
-                PillButton {
-                    visible: root.editActiveFamilyKey !== ""
-                    text: qsTr("Clear")
-                    tone: "muted"
-                    onClicked: {
-                        if (root.editTemplateFamily === "shows") root.editFamilyShows = ""
-                        else if (root.editTemplateFamily === "media") root.editFamilyMedia = ""
-                        else if (root.editTemplateFamily === "scripture") root.editFamilyScripture = ""
-                        else root.editFamilyTable = ""
-                    }
-                }
-
-                PillButton {
-                    text: qsTr("Change")
-                    onClicked: {
-                        root.editCategoryTemplateTarget = ""
-                        // The picker targets the PICKED FAMILY: its pick lands in that
-                        // family's own slot (an override begins), not the whole-style key.
-                        templatePicker.contentType = root.editTemplateFamily
-                        templatePicker.contentTypeLabel = {
-                            "shows": qsTr("Shows"), "media": qsTr("Media"), "scripture": qsTr("Scripture"),
-                            "table": qsTr("The Table")
-                        }[root.editTemplateFamily] ?? qsTr("Shows")
-                        const categoryNames = {}
-                        for (const c of TemplateLibraryService.categories)
-                            categoryNames[c.id] = c.name
-                        templatePicker.templates = TemplateLibraryService.designs().map((t) => ({
-                            key: t.id, name: t.name, color: t.color,
-                            category: t.category,
-                            categoryName: t.category ? (categoryNames[t.category] ?? t.category) : qsTr("Unlabeled")
-                        }))
-                        templatePicker.selectedKey = root.editActiveFamilyKey
-                        templatePicker.open = true
+                        // THE HEADER FOLDS THE LIST: closed, it still says how many categories have their own template.
+                        Item {
+                            width: parent.width
+                            height: 24
+                            Row {
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+                                IconGlyph {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: root.editCategoriesOpen ? "chevronDown" : "chevronRight"
+                                    color: Theme.textPrimary
+                                    strokeWidth: 2
+                                    width: 12; height: 12
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTr("Different template for some show categories")
+                                          + (categoryBlock.picked.length > 0 ? " (" + categoryBlock.picked.length + ")"
+                                                                             : qsTr(" (optional)"))
+                                    color: categoryHeaderHover.hovered ? Theme.accentLight : Theme.textPrimary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.textSm
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                            PositionHoverArea {
+                                id: categoryHeaderHover
+                                anchors.fill: parent
+                                onClicked: root.editCategoriesOpen = !root.editCategoriesOpen
+                            }
+                        }
+                        Repeater {
+                            model: root.editCategoriesOpen ? categoryBlock.picked : []
+                            delegate: ValueRow {
+                                required property var modelData
+                                width: parent.width
+                                text: String(modelData.category) + "  →  " + root.templateNameFor(String(modelData.templateKey))
+                                PillButton {
+                                    text: qsTr("Remove")
+                                    tone: "muted"
+                                    onClicked: root.setShowCategoryTemplate(String(modelData.category), "")
+                                }
+                                PillButton {
+                                    text: qsTr("Change")
+                                    onClicked: root.openShowCategoryTemplatePicker(String(modelData.category))
+                                }
+                            }
+                        }
+                        SelectField {
+                            visible: root.editCategoriesOpen
+                            width: parent.width
+                            showLabel: false
+                            placeholder: qsTr("Add a category…")
+                            value: ""
+                            options: ShowService.libraryCategories
+                                .filter((c) => !categoryBlock.picked.some((e) => String(e.category) === String(c)))
+                                .map((c) => ({ label: c, value: c }))
+                            onValuePicked: (v) => root.openShowCategoryTemplatePicker(v)
+                        }
                     }
                 }
             }
@@ -1008,17 +1065,13 @@ Item {
         id: templatePicker
         onApplied: (tpl) => {
             if (root.editCategoryTemplateTarget !== "") {
-                const category = root.editCategoryTemplateTarget
-                const previous = root.showCategoryTemplate(category)
-                root.setShowCategoryTemplate(category, tpl.key, previous.overrideEnabled)
+                // Picking a category's template IS using it (no separate switch any more).
+                root.setShowCategoryTemplate(root.editCategoryTemplateTarget, tpl.key)
                 root.editCategoryTemplateTarget = ""
             } else {
                 // The pick lands in the PICKED FAMILY's own slot — the only
                 // place a general family template choice lives.
-                if (root.editTemplateFamily === "shows") root.editFamilyShows = tpl.key
-                else if (root.editTemplateFamily === "media") root.editFamilyMedia = tpl.key
-                else if (root.editTemplateFamily === "scripture") root.editFamilyScripture = tpl.key
-                else root.editFamilyTable = tpl.key
+                root.setFamilyTemplateKeyFor(root.editTemplateFamily, tpl.key)
             }
             templatePicker.open = false
         }

@@ -1,5 +1,6 @@
 #include "services/SlideBuilder.h"
 
+#include "models/OutputListModel.h"
 #include "services/DesignLibraryService.h"
 #include "services/SettingsService.h"
 #include "services/ShowConverter.h"
@@ -95,9 +96,40 @@ QVariantList partsToVariants(const std::vector<pf::BookPart> &parts)
 
 QString templateId(const Profile &profile)
 {
+    // THE TAB'S OWN PICK first: choosing a template in the centre preview's template row changes the centre preview
+    // (and the slides the tab builds) ONLY — the outputs draw with their style's template, never with this pick.
+    // With no pick, the tab follows what the outputs draw with: the active output's style template for this tab, so the
+    // preview, the template row and its pencil all name the same one; and last the profile's default.
+    // (The two reading tabs only for the style — they are asked on the interface thread; a song import builds off it,
+    // and its template stays its own.)
     const QString chosen = SettingsService::instance().value(QString::fromLatin1(profile.templateSetting)).toString();
     if (!chosen.isEmpty() && !TemplateLibraryService::instance().design(chosen).isEmpty())
         return chosen;
+    const QLatin1String type(profile.contentType);
+    if (type == QLatin1String("scripture") || type == QLatin1String("table")) {
+        if (const auto *outputs = OutputListModel::instance()) {
+            const QString styled = outputs->activeStyleTemplateId(QString(type));
+            if (!styled.isEmpty() && !TemplateLibraryService::instance().design(styled).isEmpty())
+                return styled;
+        }
+    }
+    return QString::fromLatin1(profile.defaultTemplate);
+}
+
+QString outputTemplateId(const Profile &profile)
+{
+    // THE TEMPLATE THE SLIDES SENT TO THE OUTPUTS ARE FILLED WITH. Never the tab's own pick (that one is the centre
+    // preview's alone): an output whose style names a template for this tab re-draws with the style's anyway, and one
+    // whose style names none draws what the slide carries — the style's template when the active style has one, else
+    // the profile's default. (Same as templateId() until a pick is made.)
+    const QLatin1String type(profile.contentType);
+    if (type == QLatin1String("scripture") || type == QLatin1String("table")) {
+        if (const auto *outputs = OutputListModel::instance()) {
+            const QString styled = outputs->activeStyleTemplateId(QString(type));
+            if (!styled.isEmpty() && !TemplateLibraryService::instance().design(styled).isEmpty())
+                return styled;
+        }
+    }
     return QString::fromLatin1(profile.defaultTemplate);
 }
 

@@ -149,6 +149,36 @@ void TestOutputStore() {
         CHECK(back[1].styleId.empty() && !back[1].active && back[1].enabled);
     }
 
+    // PAUSED (the wall's ⏸) and OFF (Settings · Routing) are both "not enabled", told apart by `paused`: it
+    // survives a save/reload, never rides along with an enabled output, and an older roster without it reads as off.
+    {
+        std::vector<proj::StoredOutput> two;
+        proj::StoredOutput paused;
+        paused.id = "out-p";
+        paused.name = "Paused one";
+        paused.enabled = false;
+        paused.paused = true;
+        two.push_back(paused);
+        proj::StoredOutput off;
+        off.id = "out-o";
+        off.name = "Off one";
+        off.enabled = false;
+        two.push_back(off);
+        proj::StoredOutput running;
+        running.id = "out-r";
+        running.name = "Running";
+        running.paused = true;   // (inconsistent on purpose: an enabled output is never paused)
+        two.push_back(running);
+        CHECK(proj::OutputStore::Instance().Save(two).ok());
+        const auto reloaded = proj::OutputStore::Instance().Get();
+        CHECK(reloaded.size() == 3);
+        if (reloaded.size() == 3) {
+            CHECK(!reloaded[0].enabled && reloaded[0].paused);     // paused: stopped, tile stays
+            CHECK(!reloaded[1].enabled && !reloaded[1].paused);    // off: stopped, tile gone
+            CHECK(reloaded[2].enabled && !reloaded[2].paused);     // running: never paused
+        }
+    }
+
     // Overwrite: the second save replaces the first (one roster document).
     std::vector<proj::StoredOutput> smaller;
     proj::StoredOutput c;
@@ -337,6 +367,39 @@ void TestSceneBuilderStyles() {
     renamed.name = "Renamed";   // diagnostics only — same fingerprint
     CHECK(p::SceneBuilder::StyledSceneIdFor(pres, slide, renamed)
           == p::SceneBuilder::StyledSceneIdFor(pres, slide, lowerStyle));
+
+    // 7. A show CATEGORY's own template (override on) draws instead of the Shows family template, so it names
+    //    the scene too: switching it or editing its design is a new scene, on every output that has its own pass
+    //    (the Lower Third NDI kept the old picture). A category the slide is not in changes nothing.
+    {
+        p::Slide song = slide;
+        song.metaJson = R"({"showCategory":"Quiet Time"})";
+        p::ContentBlock box;
+        box.id = "t1";
+        box.kind = "text";
+        box.bind = "text";
+        box.y = 800.0;
+        p::OutputStyleSpec withCat = lowerStyle;
+        withCat.showCategoryTemplates.push_back({"Quiet Time", "tpl-8", true, {box}});
+        const std::string base = p::SceneBuilder::StyledSceneIdFor(pres, song, withCat);
+        CHECK(p::SceneBuilder::ShowCategoryTemplateFor(song, withCat) != nullptr);
+        p::OutputStyleSpec moved = withCat;
+        moved.showCategoryTemplates[0].blocks[0].y = 100.0;   // the design edited
+        CHECK(p::SceneBuilder::StyledSceneIdFor(pres, song, moved) != base);
+        p::OutputStyleSpec swapped = withCat;
+        swapped.showCategoryTemplates[0].templateKey = "tpl-9";   // another template picked
+        CHECK(p::SceneBuilder::StyledSceneIdFor(pres, song, swapped) != base);
+        p::OutputStyleSpec oldFlag = withCat;
+        oldFlag.showCategoryTemplates[0].overrideEnabled = false;  // the retired switch: a picked template still wins
+        CHECK(p::SceneBuilder::ShowCategoryTemplateFor(song, oldFlag) != nullptr);
+        p::OutputStyleSpec cleared = withCat;
+        cleared.showCategoryTemplates.clear();                     // no template for the category: the Shows template
+        CHECK(p::SceneBuilder::ShowCategoryTemplateFor(song, cleared) == nullptr);
+        CHECK(p::SceneBuilder::StyledSceneIdFor(pres, song, cleared)
+              == p::SceneBuilder::StyledSceneIdFor(pres, song, lowerStyle));
+        CHECK(p::SceneBuilder::StyledSceneIdFor(pres, slide, moved)   // a slide of another category
+              == p::SceneBuilder::StyledSceneIdFor(pres, slide, withCat));
+    }
 
     // Cleanup for the next run of the suite in-process.
     (void)engine.DestroyScene(plain.value());
@@ -3460,7 +3523,7 @@ void TestShowCategoryOverrideWins() {
     if (!comp.blocks.empty())
         CHECK(comp.blocks[0].kind == "image");                      // the cross picture
 
-    // ...and without the override (or for another category) the style's default Shows template stands.
+    // ...and for a category with no template of its own, the style's default Shows template stands.
     p::Slide other = slide;
     other.metaJson = R"({"showCategory":"Sermons","templateOverride":false})";
     const auto fallback = p::SceneBuilder::ComposeSlide(other, style, /*applyGates=*/true);

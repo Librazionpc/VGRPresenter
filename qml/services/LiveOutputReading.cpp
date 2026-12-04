@@ -830,6 +830,11 @@ void LiveOutputService::activatePendingTextSource()
             selectedChar = passage.size();
         const QVariantMap pageMap = readingPages.at(i).toMap();
         QString pageText = readingTextOf(pageMap);
+        // A page cut exactly where a paragraph ends (ReferencePane's readingPagesFromChapter) carries that break as a
+        // space for drawing on its own; joined into the passage it is the paragraph break again, or the next
+        // paragraph's number would run on at the end of this line. (Same length, so every offset stands.)
+        if (pageMap.value(QStringLiteral("paragraphEnd")).toBool() && pageText.endsWith(QLatin1Char(' ')))
+            pageText.back() = QLatin1Char('\n');
         // A SONG'S SLIDES ARE SEPARATE STANZAS: a page that is not Scripture or The Table text (whose pages carry
         // their own spacing) and ends mid-line is closed with a line break, so the next page starts on its own
         // line — back to back, a verse's last line and "CHORUS" ran together ("shine.CHORUS").
@@ -850,6 +855,8 @@ void LiveOutputService::activatePendingTextSource()
     readingTextSourceStartChar_ = selectedChar;
     readingTextSourceInitialPositionPending_ = true;
     lineSourceTextOnly_ = true;
+    if (const auto *basisModel = OutputListModel::instance())
+        readingBasisStyle_ = basisModel->activeStyleId();   // the style this walk's lines are measured in
     readingBudgetFitActive_ = true;
     if (!walkReference_.isEmpty()) {   // a new pick: its own label again
         walkReference_.clear();
@@ -1377,23 +1384,11 @@ void LiveOutputService::LogReadingFitAccepted(const QString &styleId, const Read
 // (scrollColumnSize) and every DesignPreview's own probe (the `readingFitProbe` property). Two copies of this
 // rule used to exist (one here, one in DesignPreview), free to drift apart. `budgetOut` / `pickOut` (optional)
 // say how many words and from which character of the flow.
-QString LiveOutputService::readingFitProbeText(int *budgetOut, int *pickOut) const
+// The budget's worth of words from `pickChar` on (each with the break that FOLLOWS it, so the probe takes the lines the real
+// page takes), repeated when the passage is shorter than the budget. THE ONE RULE for a column's probe: the walk's
+// (readingFitProbeText) and the centre page's own scroll (browseColumnSize) both read their words here.
+static QString fitProbeFrom(const QString &flow, int pickChar, int budget)
 {
-    const QString flow = lineSourceTextOnly_ ? readingTextSourceText_ : readingFlowText_;
-    if (flow.trimmed().isEmpty())
-        return {};
-    const int budget = qMax(3, readingWordBudget_);
-    // THE WORDS THAT ARE SERVED ARE THE WORDS THAT GET FITTED: the budget's worth of words from the PICK on
-    // (the page the reader is about to see), not the first words of the whole passage. A pick at verse 3 was
-    // fitted on the opening of the chapter, so its words (longer or shorter ones) did not fill the box the
-    // size had been solved for. The pick is part of the answer's key: another pick, another fit.
-    // ONE RULE FOR EVERY TAB: the tab's own MAX WORDS PER SLIDE (Scripture's, The Table's, the Shows tab's
-    // `shows.wordsPerSlide` — each tab sets readingWordBudget when it picks). No tab is an exception.
-    const int pickChar = (lineSourceTextOnly_ && readingTextSourceStartChar_ >= 0)
-        ? qBound(0, readingTextSourceStartChar_, static_cast<int>(flow.size())) : 0;
-
-    // The budget's worth of words from the pick (each with the break that FOLLOWS it, so the probe takes the
-    // lines the real page takes), repeated when the passage is shorter than the budget.
     QStringList words;
     for (int i = pickChar, n = flow.size(); i < n && words.size() < budget; ) {
         const int start = i;
@@ -1409,16 +1404,92 @@ QString LiveOutputService::readingFitProbeText(int *budgetOut, int *pickOut) con
     QString probe;
     for (int i = 0; i < budget; ++i)
         probe += words.at(i % words.size());
+    return probe.trimmed();
+}
+
+QString LiveOutputService::readingFitProbeText(int *budgetOut, int *pickOut) const
+{
+    const QString flow = lineSourceTextOnly_ ? readingTextSourceText_ : readingFlowText_;
+    if (flow.trimmed().isEmpty())
+        return {};
+    const int budget = qMax(3, readingWordBudget_);
+    // THE WORDS THAT ARE SERVED ARE THE WORDS THAT GET FITTED: the budget's worth of words from the PICK on
+    // (the page the reader is about to see), not the first words of the whole passage. A pick at verse 3 was
+    // fitted on the opening of the chapter, so its words (longer or shorter ones) did not fill the box the
+    // size had been solved for. The pick is part of the answer's key: another pick, another fit.
+    // ONE RULE FOR EVERY TAB: the tab's own MAX WORDS PER SLIDE (Scripture's, The Table's, the Shows tab's
+    // `shows.wordsPerSlide` — each tab sets readingWordBudget when it picks). No tab is an exception.
+    const int pickChar = (lineSourceTextOnly_ && readingTextSourceStartChar_ >= 0)
+        ? qBound(0, readingTextSourceStartChar_, static_cast<int>(flow.size())) : 0;
+
+    const QString probe = fitProbeFrom(flow, pickChar, budget);
+    if (probe.isEmpty())
+        return {};
     if (budgetOut)
         *budgetOut = budget;
     if (pickOut)
         *pickOut = pickChar;
-    return probe.trimmed();
+    return probe;
 }
 
 QString LiveOutputService::readingFitProbe() const
 {
     return readingFitProbeText();
+}
+
+// THE CENTRE PAGE'S OWN SCROLL USES THE SAME COLUMN RULES AS THE SCREENS — and touches none of their state. Its text size is
+// the walk's own solve (fittedPixelSize: the budget's words from the pick, grown to fill the text area) and its line breaks
+// are the walk's own breaker (visualLinesOfTextAtSize), both on a block the caller hands in and a passage it holds. Nothing
+// is staged, no run, table, column or serial is read or written; only a small size cache is kept.
+static QVariantMap browseBlockForMeasuring(const QVariantMap &block)
+{
+    QVariantMap grown = block;
+    QVariantMap meta = grown.value(QStringLiteral("meta")).toMap();
+    meta.insert(QStringLiteral("autoSize"), QStringLiteral("grow"));
+    meta.insert(QStringLiteral("resolvedFontFamily"),
+                FontService::instance().resolve(meta.value(QStringLiteral("fontFamily")).toString()));
+    meta.insert(QStringLiteral("fontFamilyResolved"), true);
+    grown.insert(QStringLiteral("meta"), meta);
+    return grown;
+}
+
+qreal LiveOutputService::browseColumnSize(const QVariantMap &block, const QString &passage, int pickChar, int words)
+{
+    if (block.isEmpty() || passage.trimmed().isEmpty())
+        return 0.0;
+    const int budget = qMax(3, words);
+    const int pick = qBound(0, pickChar, static_cast<int>(passage.size()));
+    QVariantMap shape;
+    shape.insert(QStringLiteral("w"), block.value(QStringLiteral("width")));
+    shape.insert(QStringLiteral("h"), block.value(QStringLiteral("height")));
+    shape.insert(QStringLiteral("pad"), blockPadding(block));
+    shape.insert(QStringLiteral("meta"), block.value(QStringLiteral("meta")));
+    const QString sig = QString::number(budget) + QLatin1Char('#') + QString::number(pick) + QLatin1Char('#')
+        + QString::number(passage.size()) + QLatin1Char('#') + QString::number(qHash(passage), 16) + QLatin1Char('#')
+        + QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(shape)).toJson(QJsonDocument::Compact));
+    const auto hit = browseSizeBySig_.constFind(sig);
+    if (hit != browseSizeBySig_.constEnd())
+        return hit.value();
+    const QString probe = fitProbeFrom(passage, pick, budget);
+    if (probe.isEmpty())
+        return 0.0;
+    const double solved = fittedPixelSize(probe, browseBlockForMeasuring(block));
+    if (browseSizeBySig_.size() >= 32)
+        browseSizeBySig_.clear();
+    browseSizeBySig_.insert(sig, solved);
+    return solved;
+}
+
+QVariantMap LiveOutputService::browseLines(const QVariantMap &block, qreal size, const QString &text) const
+{
+    QVariantList starts;
+    if (!block.isEmpty() && size > 0.0 && !text.trimmed().isEmpty()) {
+        const QVector<VisualSpan> spans = visualLinesOfTextAtSize(text, browseBlockForMeasuring(block), size);
+        starts.reserve(spans.size());
+        for (const VisualSpan &span : spans)
+            starts.append(span.start);
+    }
+    return { { QStringLiteral("starts"), starts }, { QStringLiteral("count"), static_cast<int>(starts.size()) } };
 }
 
 qreal LiveOutputService::scrollColumnSize(const QString &rawStyleId, const QVariantMap &block)
@@ -1818,6 +1889,52 @@ int LiveOutputService::readingPassageChar() const
     return lineSourceTextOnly_ ? local : readingRunCharBase_ + local;
 }
 
+QString LiveOutputService::readingStepGroup() const
+{
+    const QString src = onAirSource();
+    return (src == QStringLiteral("scripture") || src == QStringLiteral("table")) ? src : QStringLiteral("reading");
+}
+
+int LiveOutputService::readingStepMs() const
+{
+    const QVariant speed = SettingsService::instance().value(readingStepGroup() + QStringLiteral(".stepMs"));
+    return qBound(60, speed.isValid() ? speed.toInt() : 190, 600);
+}
+
+int LiveOutputService::readingPassageChars() const
+{
+    if (lineSourceTextOnly_)
+        return static_cast<int>(readingTextSourceText_.size());
+    const int pages = static_cast<int>(lineSetRaw_.size());
+    if (passageCharsCache_ < 0 || passageCharsSerial_ != readingStageSerial_ || passageCharsPages_ != pages) {
+        passageCharsCache_ = readingCharSpan(0, pages);   // the same count readingPassageChar measures in
+        passageCharsSerial_ = readingStageSerial_;
+        passageCharsPages_ = pages;
+    }
+    return passageCharsCache_;
+}
+
+QVariantMap LiveOutputService::readingProgress() const
+{
+    const int at = readingPassageChar();
+    const int total = readingPassageChars();
+    if (at < 0 || total <= 0)
+        return {};
+    const QString style = ScrollColumnKey(QString());
+    const int runLines = readingRunLineCount(style);
+    const int visible = readingVisibleLinesFor(style);
+    if (runLines <= 0 || readingFlowText_.isEmpty())
+        return {};
+    // Lines of the whole passage: the run the screens hold is measured, the rest is estimated at its density.
+    const double charsPerLine = double(readingFlowText_.size()) / double(runLines);
+    const double lines = std::max(double(runLines), double(total) / charsPerLine);
+    return {
+        { QStringLiteral("at"), std::clamp(double(at) / double(total), 0.0, 1.0) },
+        { QStringLiteral("view"), visible > 0 ? std::min(1.0, double(visible) / lines) : 0.0 },
+        { QStringLiteral("lines"), lines },
+    };
+}
+
 int LiveOutputService::readingPageLineCount(int index) const
 {
     const auto it = readingRunPageLines_.constFind(index);
@@ -2034,14 +2151,42 @@ void LiveOutputService::reseadReadingWalk()
     if (lineSetRaw_.isEmpty() || lineSlideIndex_ < 0
             || lineSlideIndex_ >= lineSetRaw_.size())
         return;
+    // THE READING STAYS WHERE IT IS. A walk of one running text (Scripture and The Table in Scroll) counts its lines
+    // in the run, and the run is about to be dropped — so the line count read below came back 0 and the walk was put
+    // at the passage's START whenever the active output changed (an output switched off, another made active).
+    // The char the screens are at is kept instead, and found again in the new style's lines after the rebuild.
+    // WHERE THE WALK IS, READ IN THE STYLE IT WAS WALKED IN. This runs after the active output has already changed,
+    // so "the char at this line" read now uses the NEW style's table — the old line number in another wrap (twice
+    // the chars per line, or half). The style the walk was measured in is remembered (readingBasisStyle_), and its
+    // table — cached — says which char the line was showing.
+    const auto *basisModel = OutputListModel::instance();
+    const QString nowStyle = basisModel ? basisModel->activeStyleId() : QString();
+    int keepChar = -1;
+    if (lineSourceTextOnly_) {
+        if (!readingBasisStyle_.isEmpty() && readingBasisStyle_ != nowStyle) {
+            const QVector<int> &was = styleRunLinesForText(readingBasisStyle_, readingRunText_).charStarts;
+            if (!was.isEmpty()) {
+                const int line = qBound(0, static_cast<int>(std::floor(readingScroll_)), static_cast<int>(was.size()) - 1);
+                keepChar = readingTextWindowCharStart_ + was.at(line);
+            }
+        }
+        if (keepChar < 0)
+            keepChar = readingPassageChar();
+    }
+    readingBasisStyle_ = nowStyle;
     readingLinesCache_.clear();   // every count belongs to the OLD picture
     resetReadingRun();            // ...and so does the run built from them
     if (readingScrollAnim_)
         readingScrollAnim_->stop();
     readingRebaseSlide_ = -1;     // no page change owed by the old numbering
     const int ownLines = readingPageLineCount(lineSlideIndex_);
-    lineOffset_ = qBound(0, lineOffset_, qMax(0, ownLines - 1));
+    if (keepChar < 0)
+        lineOffset_ = qBound(0, lineOffset_, qMax(0, ownLines - 1));
     readingPickBase_ = 0;         // the walk's origin is the page it is reading
+    // (the kept char is the walk's target until the new style's table resolves it to a line — the same hand-off a
+    // fresh pick uses: the screens are told the char meanwhile, and the table's arrival places the line)
+    if (keepChar >= 0)
+        readingLayoutTargetChar_ = keepChar;
     applyReadingRestage();        // rebuild the run, re-stage, announce the page
     EngineBridge::write(QStringLiteral("info"), QStringLiteral("ReadReseat"),
                         QStringLiteral("set=%1 page=%2 lines=%3 offset=%4 scroll=%5 "
@@ -2301,12 +2446,8 @@ void LiveOutputService::animateReadingScroll(qreal from, qreal to)
     }
     // Per-tab reading step: Scripture and The Table each keep their own speed/motion, falling back to the shared
     // "reading.*" keys for anything staged before a tab was known.
-    const QString stepGroup = [] {
-        const QString src = LiveOutputService::instance().onAirSource();
-        return (src == QStringLiteral("scripture") || src == QStringLiteral("table")) ? src : QStringLiteral("reading");
-    }();
-    const QVariant speed = SettingsService::instance().value(stepGroup + QStringLiteral(".stepMs"));
-    const int ms = qBound(60, speed.isValid() ? speed.toInt() : 190, 600);
+    const QString stepGroup = readingStepGroup();
+    const int ms = readingStepMs();
     const QString curve = SettingsService::instance()
                               .value(stepGroup + QStringLiteral(".stepEasing"))
                               .toString();
@@ -2441,12 +2582,23 @@ void LiveOutputService::DeriveReadingScrollFromRun()
         readingFlowText_ = readingRunText_;
         return;
     }
-    const int passageChar = readingTextWindowCharStart_
-        + static_cast<int>(std::floor(readingCharForScroll(readingScroll_)));
-    if (!refreshReadingTextWindow(passageChar))
-        return;
+    // A char still waiting to be placed (a fresh pick, or the place kept across a change of style) is where the walk
+    // IS: the line number beside it belongs to a table that has not been measured yet, or to another style's.
+    const int passageChar = readingLayoutTargetChar_ >= 0
+        ? readingLayoutTargetChar_
+        : readingTextWindowCharStart_ + static_cast<int>(std::floor(readingCharForScroll(readingScroll_)));
     const auto *model = OutputListModel::instance();
     const QString ref = model ? model->activeStyleId() : QString();
+    if (!refreshReadingTextWindow(passageChar)) {
+        // The window already holds the char. A char still waiting is placed now if this style's table is there —
+        // else the table's arrival places it (the measuring worker) — so a cached table never leaves it waiting.
+        if (readingLayoutTargetChar_ >= 0 && !styleRunLinesForText(ref, readingRunText_).charStarts.isEmpty()) {
+            readingScroll_ = readingLineForStyle(ref, readingLayoutTargetChar_);
+            lineOffset_ = readingScroll_;
+            readingLayoutTargetChar_ = -1;
+        }
+        return;
+    }
     const QVector<int> starts = styleRunLinesForText(ref, readingRunText_).charStarts;
     readingRunPageLines_.insert(0, starts.size());
     readingScroll_ = readingLineForStyle(ref, passageChar);
@@ -2633,10 +2785,7 @@ bool LiveOutputService::lineStep(int direction)
     // CURSOR FREQUENCY (Reading options): one press may move several lines. The extra lines are only taken while the
     // walk stays on this page — a page turn has its own handling (the next page's window, the rebase) and is always
     // taken on its own, so a press that reaches the end of a page stops there and the next press turns it.
-    const QString stepGroup2 = [] {
-        const QString src = LiveOutputService::instance().onAirSource();
-        return (src == QStringLiteral("scripture") || src == QStringLiteral("table")) ? src : QStringLiteral("reading");
-    }();
+    const QString stepGroup2 = readingStepGroup();
     const int perPress = qBound(1, SettingsService::instance().value(stepGroup2 + QStringLiteral(".stepLines")).toInt(), 20);
     for (int extra = 1; extra < perPress && !step.crossedPage; ++extra) {
         pl::LineWalk probe = walk;

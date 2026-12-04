@@ -7,6 +7,8 @@ Item {
     id: root
 
     signal sectionRequested(string key)
+    // A style card was double-clicked (or "Edit" chosen): the host opens the Styles page with THIS style's editor.
+    signal styleEditRequested(string styleId)
 
     // ---- Rosters, with the revision bridge every settings screen uses: the
     // models' Q_INVOKABLE reads are not tracked by QML's binding system, so this
@@ -678,9 +680,14 @@ Item {
         const layer = root.columnOf(key)
         if (layer === 0)
             root.sectionRequested("av")
-        else if (layer === 1)
-            root.sectionRequested("styles")
-        else if (layer === 2 || layer === 3)
+        else if (layer === 1) {
+            // THE STYLE ITSELF: its Edit Style window opens on the Styles page, not just the page.
+            const styleId = String(StyleListModel.getStyle(root.styleRowOf(key)).id ?? "")
+            if (styleId !== "")
+                root.styleEditRequested(styleId)
+            else
+                root.sectionRequested("styles")
+        } else if (layer === 2 || layer === 3)
             root.openEditOutput(Number(key.substring(4)))
     }
 

@@ -97,6 +97,12 @@ public:
     static SlideComposition ComposeSlide(const Slide& slide, const OutputStyleSpec& style,
                                          bool applyGates = false);
 
+    // The style's per-category Shows template that owns this slide (Settings · Styles → a show category with a
+    // template picked), or nullptr. ComposeSlide draws it INSTEAD of the Shows family template, so the scene id
+    // carries it too: one rule, read by both.
+    static const OutputStyleSpec::ShowCategoryTemplate* ShowCategoryTemplateFor(const Slide& slide,
+                                                                               const OutputStyleSpec& style);
+
     // Deterministic scene id for a slide ("pres:<presentationId>:<slideId>").
     static std::string SceneIdFor(const Presentation& p, const Slide& s);
     static std::string StyledSceneIdFor(const Presentation& p, const Slide& s,

@@ -314,6 +314,12 @@ public:
     // Returns true when the words moved (a new offset, and the page re-staged or
     // live-committed where the step crossed into the next page).
     Q_INVOKABLE bool lineStep(int direction);
+    // The centre page's own scroll (DesignPreview's browse) laid out by the walk's OWN column rules, without touching the
+    // walk: the text size the budget's `words` from `pickChar` of `passage` fill in `block`'s text area (scrollColumnSize's
+    // solve), and the start character of every line `text` breaks into at `size` in that block (the walk's line table's
+    // breaker). Both are stateless apart from a small size cache; nothing is staged.
+    Q_INVOKABLE qreal browseColumnSize(const QVariantMap &block, const QString &passage, int pickChar, int words);
+    Q_INVOKABLE QVariantMap browseLines(const QVariantMap &block, qreal size, const QString &text) const;
     // ---- WHAT THE FLOW IS (the surfaces that DRAW it read these) -----------
     Q_PROPERTY(QString readingFlowText READ readingFlowText NOTIFY readingScrollChanged)
     // THE WORDS SCROLL MODE FITS (readingFitProbeText): the one rule for every surface — the picking tab's MAX
@@ -476,6 +482,15 @@ public:
     Q_INVOKABLE qreal readingRunSizeForStyle(const QString &styleId) const;
     Q_INVOKABLE int readingCharOffset() const;
     Q_INVOKABLE int readingPassageChar() const;
+    // WHERE THE WALK IS IN THE WHOLE PASSAGE (the centre page's position bar): { at: 0..1 — how far through,
+    // view: 0..1 — how much of it the screen holds, lines: the passage's length in lines of the active style }.
+    // Empty when nothing walks. Measured on the same tables the walk steps by, so a bar drawn from it and a
+    // number of ‹ › presses computed from it agree.
+    Q_INVOKABLE QVariantMap readingProgress() const;
+    // How long one line's glide takes on air (the on-air tab's Reading "step speed", ms): what the centre page's
+    // wheel paces its presses by, so a spin glides line after line instead of restarting each glide mid-way.
+    Q_INVOKABLE int readingStepMs() const;
+    QString readingStepGroup() const;   // "scripture" / "table" / "reading": whose step settings apply
     // Compose a staged slide with one output's own saved style, for its local
     // monitor tile (the tile must not borrow the currently active output style).
     Q_INVOKABLE QVariantMap previewWithStyle(const QVariantMap &slide, const QString &styleId) const;
@@ -656,7 +671,13 @@ private:
     // Q_PROPERTYs above (the surfaces' animation pulse).
     int lineStepSerial_ = 0;
     int lineStepDirection_ = 1;
+    QHash<QString, qreal> browseSizeBySig_;   // browseColumnSize's answers (the centre page's own scroll)
     int readingStageSerial_ = 0;
+    // readingProgress's passage length in chars, for the slide set it was counted on (a page walk counts them all).
+    mutable int passageCharsCache_ = -1;
+    mutable int passageCharsSerial_ = -1;
+    mutable int passageCharsPages_ = -1;
+    int readingPassageChars() const;
     int readingJumpSerial_ = 0;
     // "Max words per slide" for the tab that staged the pick (see readingWordBudget).
     int readingWordBudget_ = 40;
@@ -680,6 +701,9 @@ private:
     bool readingWindowRefreshPending_ = false;
     bool readingScrollPreparing_ = false;
     int readingLayoutTargetChar_ = -1;
+    // The output style the walk's line numbers are measured in (the active one when it was picked / last reseated):
+    // reseadReadingWalk reads the walk's place in THIS style's table after the active output has already changed.
+    QString readingBasisStyle_;
     int pendingReadingSteps_ = 0;
     qreal readingScroll_ = 0.0;
     // When the surfaces were last told the scroll moved, and what that tell cost

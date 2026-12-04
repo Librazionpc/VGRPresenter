@@ -705,9 +705,11 @@ SlideBuilder::ChapterKey ScriptureService::chapterKey(const QString &bibleId, co
 }
 
 std::optional<SlideBuilder::WarmSlides> ScriptureService::warmFor(const QString &bibleId, const QString &bookId,
-                                                                  int chapter, int number) const
+                                                                  int chapter, int number, bool forOutput) const
 {
-    const SlideBuilder::ChapterKey key = chapterKey(bibleId, bookId, chapter);
+    SlideBuilder::ChapterKey key = chapterKey(bibleId, bookId, chapter);
+    if (forOutput)
+        key.templateId = SlideBuilder::outputTemplateId(kProfile);
     SlideBuilder::WarmSlides warm = SlideBuilder::warmedItem(key, number);
     if (!warm.found || warm.slides.empty()) {
         // A MISREAD WARM IS REPORTED, not silently worked around: the split is cut
@@ -983,12 +985,13 @@ QVariantMap ScriptureService::preview(const QString &bibleId, const QString &boo
 QVariantList ScriptureService::slides(const QString &bibleId, const QString &bookId, int chapter, const QVariantList &verses) const
 {
     if (verses.size() == 1)
-        if (const auto warm = warmFor(bibleId, bookId, chapter, verses.constFirst().toInt()))
+        if (const auto warm = warmFor(bibleId, bookId, chapter, verses.constFirst().toInt(), true))
             return SlideBuilder::slidesOf(warm->slides, QStringLiteral("scripture"));
     pf::BookSource source;
     if (!EngineBridge::instance().booted() || verses.isEmpty() || !sourceFor(bibleId, bookId, chapter, verses, source))
         return {};
-    return SlideBuilder::slides(templateId(), source, SettingsService::instance().scriptureSettings(),
+    // The OUTPUT template, not the tab's pick (that one is the centre preview's alone).
+    return SlideBuilder::slides(SlideBuilder::outputTemplateId(kProfile), source, SettingsService::instance().scriptureSettings(),
                                 QStringLiteral("scripture"));
 }
 

@@ -32,6 +32,9 @@ QVariantList blocksToVariants(const std::vector<bps::presentation::ContentBlock>
 
 // The chosen template - or the default when nothing is chosen or the chosen one has been deleted.
 QString templateId(const Profile &profile);
+// What the slides SENT TO THE OUTPUTS are filled with: the output style's template for this tab, else the default —
+// never the tab's own pick, which is the centre preview's alone.
+QString outputTemplateId(const Profile &profile);
 QVariantList templates(const Profile &profile);          // [{ id, name, color }] of this tab's type only
 QString templateName(const QString &id);
 // false: the template names no placeholder of the ONE vocabulary the fill knows —

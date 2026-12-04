@@ -150,7 +150,7 @@ Item {
                 }
 
                 CardAction {
-                    icon: "penTool"
+                    icon: "edit"
                     tip: qsTr("Edit in the canvas")
                     objectName: "selfTestDesignEdit_" + root.design.name
                     onActivated: root.editRequested()

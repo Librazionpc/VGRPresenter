@@ -407,6 +407,7 @@ Result<void> PresentationEngine::SetActiveOutputStyle(const OutputStyleSpec& sty
             || activeStyle_.showScripture != style.showScripture
             || activeStyle_.showTable != style.showTable
             || activeStyle_.templateBlocks != style.templateBlocks
+            || activeStyle_.showCategoryTemplates != style.showCategoryTemplates
             || activeStyle_.gateVideoBuses != style.gateVideoBuses
             || activeStyle_.allowedVideoBuses != style.allowedVideoBuses
             || activeStyle_.templateBus != style.templateBus

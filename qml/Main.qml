@@ -176,6 +176,8 @@ ApplicationWindow {
     }
 
     property string settingsSection: "general"
+    // A style another page asked to edit (Settings · Routing's double-click): the Styles page opens its editor, then clears this.
+    property string pendingEditStyleId: ""
     // The Hotkeys scope Settings pushes while it is open (Esc closes it) — see
     // the settingsScrim's onVisibleChanged and qml/settings/Hotkeys.qml.
     property int settingsHotkeyScope: 0
@@ -738,7 +740,10 @@ ApplicationWindow {
 
     Component {
         id: stylesScreenComponent
-        StylesScreen {}
+        StylesScreen {
+            openStyleId: window.pendingEditStyleId
+            onOpenStyleHandled: window.pendingEditStyleId = ""
+        }
     }
 
     Component {
@@ -756,6 +761,10 @@ ApplicationWindow {
         RoutingScreen {
             objectName: "routingScreen"
             onSectionRequested: (key) => window.settingsSection = key
+            onStyleEditRequested: (styleId) => {
+                window.pendingEditStyleId = styleId   // (read by the Styles page the moment it exists)
+                window.settingsSection = "styles"
+            }
         }
     }
 
@@ -1059,6 +1068,20 @@ ApplicationWindow {
     // "~preview": a SINGLE click on a row (nothing staged) must size the pane's preview exactly as the
     // double-click does — logs `previewfit single=… double=…`.
     readonly property bool twPreview: window.twQueryFull.endsWith("~preview")
+    // "~modetag": the centre page's Slide/Scroll tag gets two real clicks; each must flip the mode.
+    readonly property bool twModeTag: window.twQueryFull.endsWith("~modetag")
+    // "~browse": the centre page's OWN scroll — nothing staged, picks the paragraph, opens the page in Scroll mode and
+    // scrolls it; the page must show the passage, follow it with the list and the label, and leave the walk alone.
+    readonly property bool twBrowse: window.twQueryFull.endsWith("~browse")
+    // "~checks": (1) a template picked in the pane changes the PREVIEW only — the slides sent to the outputs keep the
+    // output template; (2) the wall's pause / play round-trips the NDI row's state. Logs `checks …`.
+    readonly property bool twChecks: window.twQueryFull.endsWith("~checks")
+    // "~titlefix": real keystrokes into the tab search box: a misspelt sermon-title word is corrected in the box, typing on
+    // goes on the word, and Backspace is not re-corrected. Logs `titlefix <step> box='…' matches=n first='…'`.
+    readonly property bool twTitleFix: window.twQueryFull.endsWith("~titlefix")
+    // "~dynamic" (use bible:): the centre preview open over a Scripture pick, then Functions, a REAL click on the first
+    // dynamic show, and back to Scripture — the verse list must stay where it was. Logs `dynamic <step> …`.
+    readonly property bool twDynamic: window.twQueryFull.endsWith("~dynamic")
     // "~fit" (use live:): after the first double-click is on air, double-click ANOTHER row and photograph the tiles every
     // ~200 ms for ~1.4 s (tw_fit<N>_<tile>.png): the passage must never flash small or blank-then-jump — it is at its real
     // size from the first frame it appears.
@@ -1089,6 +1112,11 @@ ApplicationWindow {
                                         : window.twClick ? window.twQueryFull.slice(0, -6)
                                         : window.twSlideClick ? window.twQueryFull.slice(0, -11)
                                         : window.twPreview ? window.twQueryFull.slice(0, -8)
+                                        : window.twModeTag ? window.twQueryFull.slice(0, -8)
+                                        : window.twBrowse ? window.twQueryFull.slice(0, -7)
+                                        : window.twChecks ? window.twQueryFull.slice(0, -8)
+                                        : window.twTitleFix ? window.twQueryFull.slice(0, -9)
+                                        : window.twDynamic ? window.twQueryFull.slice(0, -8)
         : window.twFit ? window.twQueryFull.slice(0, -4) : window.twQueryFull
     readonly property bool twGoLive: window.twQueryRaw.indexOf("live:") === 0
     // "live:swap:<table query>" = after the Table pick is on air, change to a Bible pick, show it, and
@@ -6458,9 +6486,29 @@ ApplicationWindow {
                     }
                     if (!window.setReadingScrollMode(true, "tablewalk"))
                         console.log("[SELFTEST-TABLEWALK] FAIL not-scroll — the walk needs Scroll mode")
+                    if (window.twBrowse) {
+                        twBrowseCheck.restart()   // the centre page's own scroll: nothing is staged
+                        return
+                    }
+                    if (window.twChecks) {
+                        twChecksRun.restart()
+                        return
+                    }
+                    if (window.twTitleFix) {
+                        twTitleFixRun.restart()
+                        return
+                    }
+                    if (window.twDynamic) {
+                        twDynamicRun.restart()
+                        return
+                    }
                     pane.playPicked()
                     if (window.twPreview) {
                         twPreviewCheck.restart()   // single click vs double click: the pane preview's size (nothing live)
+                        return
+                    }
+                    if (window.twModeTag) {
+                        twModeTagCheck.restart()   // the centre page's Slide/Scroll tag, clicked for real
                         return
                     }
                     if (window.twGoLive)
@@ -6508,6 +6556,374 @@ ApplicationWindow {
                     console.log("[SELFTEST-TABLEWALK] previewfit double=" + dbl.toFixed(2) + " single=" + single.toFixed(2)
                                 + " same=" + (Math.abs(dbl - single) < 0.6) + " budgetFit=" + LiveOutputService.readingBudgetFitActive)
                     twPreviewCheck.stop()
+                    SelfTest.quit()
+                }
+            }
+
+            Timer {   // (the ‹ › presses of "~dynamic", a few per tick)
+                id: twDynamicSteps
+                interval: 45
+                repeat: true
+                property int pending: 0
+                onTriggered: {
+                    if (twDynamicSteps.pending <= 0) { twDynamicSteps.stop(); return }
+                    twDynamicRun.scripture.stepAndPlay(1)      // (the pane's own ‹ ›, so the list follows as in use)
+                    twDynamicSteps.pending -= 1
+                }
+            }
+
+            Timer {
+                id: twDynamicRun
+                interval: 3200
+                repeat: true
+                property int stage: 0
+                property var scripture: null
+                function report(tag) {
+                    const pane = twDynamicRun.scripture
+                    const list = SelfTest.findItem("selfTestVersesList-" + (pane ? pane.paneTag : ""))
+                    console.log("[SELFTEST-TABLEWALK] dynamic " + tag
+                                + " selected=" + (pane ? JSON.stringify(pane.selected) : "-")
+                                + " contentY=" + (list ? Math.round(list.contentY) : -1)
+                                + " originY=" + (list ? Math.round(list.originY) : -1)
+                                + " firstVisibleRow=" + (list ? list.indexAt(10, list.contentY + 10) : -1)
+                                + " height=" + (list ? Math.round(list.height) : -1)
+                                + " contentH=" + (list ? Math.round(list.contentHeight) : -1)
+                                + " paneVisible=" + (pane ? pane.visible : "-")
+                                + " scroll=" + LiveOutputService.scrollMode + " serial=" + LiveOutputService.readingStageSerial)
+                }
+                onTriggered: {
+                    if (stage === 0) {
+                        twDynamicRun.scripture = window.twPane()
+                        const pane = twDynamicRun.scripture
+                        if (!pane) { console.log("[SELFTEST-TABLEWALK] dynamic FAIL no-pane"); twDynamicRun.stop(); SelfTest.quit(); return }
+                        if (!pane.centerPreviewOpen)
+                            pane.toggleCenterPreview()
+                    } else if (stage === 1) {
+                        twDynamicRun.report("0-preview-open")
+                        // the passage LIVE in Scroll and walked down a good way, as in a service
+                        twDynamicRun.scripture.playPicked()
+                        LiveOutputService.goLive()
+                        twDynamicSteps.pending = 70
+                        twDynamicSteps.start()
+                    } else if (stage === 2) {
+                        twDynamicRun.report("0b-before-functions")
+                        SelfTest.activate()
+                        SelfTest.clickItem("selfTestTab_functions")
+                    } else if (stage === 3) {
+                        twDynamicRun.report("1-functions-tab")
+                        const list = SelfTest.findItem("selfTestDynamicShowsList")
+                        console.log("[SELFTEST-TABLEWALK] dynamic list=" + (list ? "count=" + list.count + " visible=" + list.visible : "none"))
+                        if (list) {
+                            const c = SelfTest.itemCenter("selfTestDynamicShowsList")
+                            SelfTest.click(c.x, c.y - list.height / 2 + 16)
+                        }
+                    } else if (stage === 4) {
+                        twDynamicRun.report("2-dynamic-clicked")
+                        SelfTest.clickItem("selfTestTab_scripture")   // (the operator is on Scripture, the show in the centre)
+                    } else if (stage === 5) {
+                        twDynamicRun.report("2b-on-scripture-before-take")
+                        // ...and its first slide, so the dynamic show goes ON AIR
+                        const show = SelfTest.findItem("selfTestShowCenter")
+                        if (show && show.playSlides && show.playSlides.length > 0) {
+                            console.log("[SELFTEST-TABLEWALK] dynamic taking show slide 0 of " + show.playSlides.length)
+                            show.takeSlideLive(0, show.playSlides[0], null)
+                        }
+                        if (!LiveOutputService.live) LiveOutputService.goLive()
+                        const centre = SelfTest.findItem("selfTestShowCenter")
+                        const c = SelfTest.itemCenter("selfTestShowCenter")
+                        if (centre) {
+                            const x = c.x - centre.width / 2 + 135, y = c.y - centre.height / 2 + 130
+                            console.log("[SELFTEST-TABLEWALK] dynamic clicking slide at " + Math.round(x) + "," + Math.round(y))
+                            SelfTest.click(x, y)
+                        }
+                    } else if (stage === 6) {
+                        console.log("[SELFTEST-TABLEWALK] dynamic onAir='" + LiveOutputService.onAirTitle + "' live=" + LiveOutputService.live
+                                    + " staged='" + LiveOutputService.readingSetName + "' stagedRev=" + LiveOutputService.stagedRev
+                                    + " onAirRev=" + LiveOutputService.onAirRev)
+                        SelfTest.grabWindow("", "tw_dynamic.png")
+                        twDynamicRun.report("3-slide-on-air")
+                    } else if (stage === 7) {
+                        SelfTest.clickItem("selfTestTab_scripture")
+                    } else if (stage === 8) {
+                        twDynamicRun.report("4-back-on-scripture")
+                    } else if (stage === 9) {
+                        twDynamicRun.report("5-settled")
+                        const list = SelfTest.findItem("selfTestVersesList-" + twDynamicRun.scripture.paneTag)
+                        const row = list ? list.itemAtIndex(0) : null
+                        console.log("[SELFTEST-TABLEWALK] dynamic paneTag=" + twDynamicRun.scripture.paneTag
+                                    + " row0y=" + (row ? Math.round(row.y) : "none") + " listVisible=" + (list ? list.visible : "-")
+                                    + " listWidth=" + (list ? Math.round(list.width) : -1))
+                        SelfTest.grabWindow("", "tw_dynamic_end.png")
+                        SelfTest.grabWindow("", "tw_dynamic.png")
+                        SelfTest.grab("selfTestVersesList-" + twDynamicRun.scripture.paneTag, "tw_dynamic_list.png")
+                    } else if (stage === 12) {
+                        LiveOutputService.stop()
+                        twDynamicRun.stop()
+                        SelfTest.quit()
+                    }
+                    stage += 1
+                }
+            }
+
+            Timer {
+                id: twTitleFixRun
+                interval: 900
+                repeat: true
+                property int stage: 0
+                function report(tag) {
+                    const pane = window.twPane()
+                    const box = SelfTest.findItem("selfTestSearchBox")
+                    const rows = pane ? pane.citationMatches : []
+                    console.log("[SELFTEST-TABLEWALK] titlefix " + tag + " box='" + (box ? box.text : "?") + "' matches=" + rows.length
+                                + " first='" + (rows.length > 0 ? String(rows[0].cite) : "") + "'")
+                }
+                onTriggered: {
+                    const box = SelfTest.findItem("selfTestSearchBox")
+                    if (!box) { console.log("[SELFTEST-TABLEWALK] titlefix FAIL no-box"); twTitleFixRun.stop(); SelfTest.quit(); return }
+                    if (stage === 0) {
+                        SelfTest.activate()
+                        SelfTest.focusItem("selfTestSearchInput")
+                    } else if (stage === 1) {
+                        box.resetText("x")
+                        SelfTest.type("\b")
+                    } else if (stage === 2) {
+                        twTitleFixRun.report("cleared")
+                        SelfTest.type("reva")
+                    } else if (stage === 3) {
+                        twTitleFixRun.report("typed-reva")
+                        SelfTest.type("l")
+                    } else if (stage === 4) {
+                        twTitleFixRun.report("typed-l")
+                        SelfTest.type("\b")
+                    } else if (stage === 5) {
+                        twTitleFixRun.report("backspace")
+                        box.resetText("x")
+                        SelfTest.type("\b")
+                    } else if (stage === 6) {
+                        SelfTest.type("faht")
+                    } else if (stage === 7) {
+                        twTitleFixRun.report("typed-faht")
+                        box.resetText("x")
+                        SelfTest.type("\b")
+                    } else if (stage === 8) {
+                        SelfTest.type("zzzzq")
+                    } else if (stage === 9) {
+                        twTitleFixRun.report("typed-nonsense")
+                        twTitleFixRun.stop()
+                        SelfTest.quit()
+                    }
+                    stage += 1
+                }
+            }
+
+            Timer {
+                id: twChecksRun
+                interval: 1500
+                repeat: true
+                property int stage: 0
+                property string sigPreviewBefore: ""
+                property string sigSlidesBefore: ""
+                property string pickedId: ""
+                function sig(blocks) {
+                    return JSON.stringify((blocks || []).map((b) => [b.kind, b.x, b.y, b.width, b.height, b.bind ?? ""]))
+                }
+                function previewSig(pane) { return twChecksRun.sig(pane.currentPreviewSlide ? pane.currentPreviewSlide.blocks : pane.preview.blocks) }
+                function slidesSig(pane) {
+                    const s = pane.adapter.slides(pane.sourceId, pane.book.id, pane.chapterNumber, pane.selected)
+                    return twChecksRun.sig(s.length > 0 ? s[0].blocks : [])
+                }
+                function ndiRow() {
+                    for (let i = 0; i < OutputListModel.rowCount(); ++i)
+                        if (String(OutputListModel.getOutput(i).kind) === "NDI") return i
+                    return -1
+                }
+                function rowState(i) {
+                    const o = OutputListModel.getOutput(i)
+                    return "enabled=" + o.isEnabled + " paused=" + o.isPaused
+                }
+                onTriggered: {
+                    const pane = window.twPane()
+                    if (!pane) { console.log("[SELFTEST-TABLEWALK] checks FAIL no-pane"); twChecksRun.stop(); SelfTest.quit(); return }
+                    if (stage === 0) {
+                        twChecksRun.sigPreviewBefore = twChecksRun.previewSig(pane)
+                        twChecksRun.sigSlidesBefore = twChecksRun.slidesSig(pane)
+                        console.log("[SELFTEST-TABLEWALK] checks before: template=" + pane.templateId
+                                    + " styleTemplate=" + pane.outputStyleTemplateId
+                                    + " previewEqSlides=" + (twChecksRun.sigPreviewBefore === twChecksRun.sigSlidesBefore))
+                        // another table template than the one showing
+                        const designs = TemplateLibraryService.designs()
+                        for (const d of designs) {
+                            if (String(d.contentType) === "table" && String(d.id) !== pane.templateId && twChecksRun.pickedId === "") {
+                                twChecksRun.pickedId = String(d.id)
+                            }
+                        }
+                        console.log("[SELFTEST-TABLEWALK] checks picking template id=" + twChecksRun.pickedId)
+                        if (twChecksRun.pickedId !== "")
+                            pane.chooseTemplate(twChecksRun.pickedId)
+                    } else if (stage === 1) {
+                        const prev = twChecksRun.previewSig(pane), sl = twChecksRun.slidesSig(pane)
+                        console.log("[SELFTEST-TABLEWALK] checks after pick: template=" + pane.templateId
+                                    + " previewChanged=" + (prev !== twChecksRun.sigPreviewBefore)
+                                    + " slidesUnchanged=" + (sl === twChecksRun.sigSlidesBefore)
+                                    + " styleTemplateStill=" + pane.outputStyleTemplateId)
+                        pane.chooseTemplate("")
+                    } else if (stage === 2) {
+                        const prev = twChecksRun.previewSig(pane)
+                        console.log("[SELFTEST-TABLEWALK] checks after reset: template=" + pane.templateId
+                                    + " previewBack=" + (prev === twChecksRun.sigPreviewBefore))
+                        const i = twChecksRun.ndiRow()
+                        console.log("[SELFTEST-TABLEWALK] checks ndi row=" + i + " " + (i >= 0 ? twChecksRun.rowState(i) : ""))
+                        if (i >= 0) console.log("[SELFTEST-TABLEWALK] checks setPaused(true)=" + OutputListModel.setPaused(i, true)
+                                                + " -> " + twChecksRun.rowState(i))
+                    } else if (stage === 3) {
+                        const i = twChecksRun.ndiRow()
+                        if (i >= 0) {
+                            console.log("[SELFTEST-TABLEWALK] checks paused state: " + twChecksRun.rowState(i))
+                            console.log("[SELFTEST-TABLEWALK] checks setPaused(false)=" + OutputListModel.setPaused(i, false)
+                                        + " -> " + twChecksRun.rowState(i))
+                        }
+                    } else if (stage === 4) {
+                        const i = twChecksRun.ndiRow()
+                        if (i >= 0) {
+                            console.log("[SELFTEST-TABLEWALK] checks resumed: " + twChecksRun.rowState(i))
+                            console.log("[SELFTEST-TABLEWALK] checks setEnabled(false)=" + OutputListModel.setEnabled(i, false)
+                                        + " -> " + twChecksRun.rowState(i))
+                            console.log("[SELFTEST-TABLEWALK] checks setEnabled(true)=" + OutputListModel.setEnabled(i, true)
+                                        + " -> " + twChecksRun.rowState(i))
+                        }
+                        twChecksRun.stop()
+                        SelfTest.quit()
+                    }
+                    stage += 1
+                }
+            }
+
+            // "~browse": the centre page scrolls the passage by itself. Logs `browse <tag> …` with what the page shows (active,
+            // window, lines, label), the walk's state (stage serial, staged flow, live) and the pane's followed row, and grabs
+            // the page to build/tw_browse<N>.png. The walk's serial must not move; the label must follow the top paragraph.
+            Timer {
+                id: twBrowseCheck
+                interval: 1800
+                repeat: true
+                property int stage: 0
+                property int serial0: -1
+                function dp() { return SelfTest.findItem("selfTestCenterPreview") }
+                function report(tag) {
+                    const d = twBrowseCheck.dp()
+                    const pane = window.twPane()
+                    console.log("[SELFTEST-TABLEWALK] browse " + tag
+                                + " active=" + (d ? d.browseActive : "no-page")
+                                + " total=" + (d ? d.browseTotal : -1) + " visible=" + (d ? d.browseVisible : -1)
+                                + " target=" + (d ? d.browseTarget : -1) + " winStart=" + (d ? d.browseWinStart : -1)
+                                + " label='" + (d ? d.browseLabel : "") + "'"
+                                + " at=" + (d ? Number(d.browseAt).toFixed(3) : "-")
+                                + " serial=" + LiveOutputService.readingStageSerial + " serial0=" + twBrowseCheck.serial0
+                                + " stagedFlow=" + LiveOutputService.stagedHasFlow + " live=" + LiveOutputService.live
+                                + " scroll=" + LiveOutputService.scrollMode
+                                + " followedRow=" + (pane ? pane.followedRowIndex : -1)
+                                + " selected=" + (pane ? JSON.stringify(pane.selected) : "[]")
+                                + " paneRef='" + (pane ? pane.referenceText : "") + "'"
+                                + " tileText='" + (pane && pane.currentPreviewSlide ? String((pane.currentPreviewSlide.parts || [{}])[0].number ?? "") : "") + "'")
+                    SelfTest.grab("selfTestCenterPreview", "tw_browse" + tag + ".png")
+                    // the pane's own preview tile: in Scroll mode it must show the same top line at the same size
+                    const name = "selfTestPanePreview" + (pane && pane.adapter ? pane.adapter.optionsPrefix : "")
+                    const t = SelfTest.findItem(name)
+                    console.log("[SELFTEST-TABLEWALK] browse tile " + tag + " active=" + (t ? t.browseActive : "no-tile")
+                                + " top=" + (t ? t.browseTopChar() : -1) + " pageTop=" + (d ? d.browseTopChar() : -1)
+                                + " size=" + (t ? Number(t.browseSize).toFixed(2) : -1)
+                                + " pageSize=" + (d ? Number(d.browseSize).toFixed(2) : -1)
+                                + " lines=" + (t ? t.browseTotal : -1) + "/" + (t ? t.browseVisible : -1)
+                                + " label='" + (t ? t.browseLabel : "") + "'")
+                    SelfTest.grab(name, "tw_tile" + tag + ".png")
+                }
+                onTriggered: {
+                    const pane = window.twPane()
+                    if (!pane) { console.log("[SELFTEST-TABLEWALK] browse FAIL no-pane"); twBrowseCheck.stop(); SelfTest.quit(); return }
+                    const d = twBrowseCheck.dp()
+                    if (stage === 0) {
+                        twBrowseCheck.serial0 = LiveOutputService.readingStageSerial
+                        if (!pane.centerPreviewOpen)
+                            pane.toggleCenterPreview()
+                    } else if (stage === 1) {
+                        twBrowseCheck.report("0-opened")
+                    } else if (stage === 2) {
+                        if (d) d.browseBy(14)
+                    } else if (stage === 3) {
+                        twBrowseCheck.report("1-down14")
+                    } else if (stage === 4) {
+                        if (d) d.browseBy(60)
+                    } else if (stage === 5) {
+                        twBrowseCheck.report("2-down60")
+                    } else if (stage === 6) {
+                        if (d) d.browseToFraction(0.5)
+                    } else if (stage === 7) {
+                        twBrowseCheck.report("3-half")
+                    } else if (stage === 8) {
+                        if (d) d.browseBy(-30)
+                    } else if (stage === 9) {
+                        twBrowseCheck.report("4-up30")
+                    } else if (stage === 10) {
+                        // THE BAR, WITH THE REAL MOUSE: press near its top, drag down, let go — the page must follow.
+                        const bar = SelfTest.findItem("selfTestCenterPreviewProgress")
+                        const c = SelfTest.itemCenter("selfTestCenterPreviewProgress")
+                        console.log("[SELFTEST-TABLEWALK] browse bar visible=" + SelfTest.itemVisible("selfTestCenterPreviewProgress")
+                                    + " h=" + (bar ? bar.height : -1) + " at=" + (bar ? Number(bar.at).toFixed(3) : "-"))
+                        if (bar) {
+                            SelfTest.activate()
+                            SelfTest.move(c.x, c.y - bar.height * 0.4)
+                            SelfTest.press(c.x, c.y - bar.height * 0.4)
+                            SelfTest.move(c.x, c.y)
+                            SelfTest.move(c.x, c.y + bar.height * 0.3)
+                        }
+                    } else if (stage === 11) {
+                        const held = SelfTest.findItem("selfTestCenterPreviewProgress")
+                        console.log("[SELFTEST-TABLEWALK] browse bar dragging=" + (held ? held.dragging : "-"))
+                        twBrowseCheck.report("5-bardrag-held")
+                        const bar = SelfTest.findItem("selfTestCenterPreviewProgress")
+                        const c = SelfTest.itemCenter("selfTestCenterPreviewProgress")
+                        if (bar) SelfTest.release(c.x, c.y + bar.height * 0.3)
+                    } else if (stage === 12) {
+                        twBrowseCheck.report("6-bardrag-released")
+                        twBrowseCheck.stop()
+                        SelfTest.quit()
+                    }
+                    stage += 1
+                }
+            }
+
+            // "~modetag": the centre page is opened over the pick and its Slide/Scroll tag gets two REAL clicks at its
+            // centre — each must flip the mode (and the tab's saved choice). Logs `modetag <n> scroll=… saved=…`.
+            Timer {
+                id: twModeTagCheck
+                interval: 1500
+                repeat: true
+                property int stage: 0
+                function report(tag) {
+                    const pane = window.twPane()
+                    const p = pane && pane.adapter ? String(pane.adapter.optionsPrefix || "") : ""
+                    console.log("[SELFTEST-TABLEWALK] modetag " + tag + " scroll=" + LiveOutputService.scrollMode
+                                + " saved=" + String(SettingsService.values[p + ".scrollWalk"] ?? "")
+                                + " tagVisible=" + SelfTest.itemVisible("selfTestCenterPreviewMode"))
+                }
+                onTriggered: {
+                    const pane = window.twPane()
+                    if (!pane) { console.log("[SELFTEST-TABLEWALK] modetag FAIL no-pane"); twModeTagCheck.stop(); SelfTest.quit(); return }
+                    if (stage === 0) {
+                        if (!pane.centerPreviewOpen)
+                            pane.toggleCenterPreview()
+                        stage = 1
+                        return
+                    }
+                    if (stage === 1 || stage === 2) {
+                        twModeTagCheck.report(stage === 1 ? "before" : "click1")
+                        const at = SelfTest.itemCenter("selfTestCenterPreviewMode")
+                        SelfTest.move(at.x, at.y)
+                        SelfTest.click(at.x, at.y)
+                        stage += 1
+                        return
+                    }
+                    twModeTagCheck.report("click2")
+                    twModeTagCheck.stop()
                     SelfTest.quit()
                 }
             }
@@ -10170,6 +10586,407 @@ ApplicationWindow {
                 id: selfTestTableFolderQuit
                 interval: 1500              // the log lines above, on their way to the log
                 onTriggered: SelfTest.quit()
+            }
+
+            // ---- A STYLE'S SHOWS TEMPLATE CHANGED REACHES THE NEXT SHOW SLIDE (VGR_SELFTEST=1 VGR_STYLESHOWS_TEST=1).
+            // Opens a normal show, takes slide 0, logs the template the Show page uses and the text box the monitor tile
+            // composes; switches the active style's Shows template (the Styles page's own call), takes slide 0 again and
+            // logs both again; then puts the style's template back.
+            Timer {
+                id: selfTestStyleShows
+                running: typeof SelfTestStyleShows !== "undefined" && String(SelfTestStyleShows) !== ""
+                interval: 1500
+                repeat: true
+                property int phase: 0
+                property int tries: 0
+                property int styleRow: -1
+                property string original: ""
+                property string styleId: ""
+                property var savedDesign: null
+                property var savedCategories: null
+                property string showCat: ""
+                function report(tag) {
+                    const center = SelfTest.findItem("selfTestShowCenter")
+                    const raw = LiveOutputService.stagedSlideRaw || ({})
+                    const tile = LiveOutputService.previewWithStyle(raw, selfTestStyleShows.styleId)
+                    const box = (tile.blocks || []).find((b) => String(b.kind) === "text")
+                    const pageView = center ? LiveOutputService.previewWithActiveStyle(center.renderSlide((center.slides || [])[0])) : ({})
+                    const pageBox = (pageView.blocks || []).find((b) => String(b.kind) === "text")
+                    const geom = (b) => b ? (Number(b.x).toFixed(0) + "," + Number(b.y).toFixed(0) + " " + Number(b.width).toFixed(0)
+                                             + "x" + Number(b.height).toFixed(0)) : "none"
+                    console.log("[SELFTEST-STYLESHOWS] " + tag + " styleShows=" + StyleListModel.getStyle(selfTestStyleShows.styleRow).familyTemplateShows
+                                + " showPageTemplate=" + (center ? center.showTemplateId : "-")
+                                + " tileBox=" + geom(box) + " pageBox=" + geom(pageBox)
+                                + " staged='" + String(raw.title ?? "") + "' engine=" + JSON.stringify(LiveOutputService.stagedSlideRaw ? "" : ""))
+                }
+                onTriggered: {
+                    const center = SelfTest.findItem("selfTestShowCenter")
+                    if (selfTestStyleShows.phase === 0) {
+                        const hit = ShowService.libraryShows.find((s) => {
+                            const c = String(s.category ?? "")
+                            return c !== "Dynamic shows" && c !== "Converted history"
+                        })
+                        if (!hit) {
+                            if (++selfTestStyleShows.tries < 30) return
+                            console.log("[SELFTEST-STYLESHOWS] result=no-show"); selfTestStyleShows.stop(); Qt.callLater(SelfTest.quit); return
+                        }
+                        showScreen.showShowOnCenterPage(String(hit.path), String(hit.name), String(hit.category ?? ""))
+                        selfTestStyleShows.showCat = String(hit.category ?? "")
+                        console.log("[SELFTEST-STYLESHOWS] opened '" + hit.name + "' category=" + hit.category)
+                        selfTestStyleShows.phase = 1
+                        return
+                    }
+                    if (selfTestStyleShows.phase === 1) {
+                        if (!center || !center.show || (center.slides || []).length === 0) return
+                        // (VGR_STYLESHOWS_TEST=ndi: the first NDI output's own style — the Lower Third — else the active one)
+                        let target = OutputListModel.activeIndex()
+                        if (String(SelfTestStyleShows).indexOf("ndi") === 0)
+                            for (let i = 0; i < OutputListModel.rowCount(); ++i)
+                                if (String(OutputListModel.getOutput(i).kind) === "NDI" && OutputListModel.getOutput(i).isEnabled === true) {
+                                    target = i
+                                    break
+                                }
+                        selfTestStyleShows.styleId = String(OutputListModel.getOutput(target).styleId ?? "")
+                        console.log("[SELFTEST-STYLESHOWS] output '" + OutputListModel.getOutput(target).name + "' style " + selfTestStyleShows.styleId)
+                        selfTestStyleShows.styleRow = StyleListModel.rowForId(selfTestStyleShows.styleId)
+                        selfTestStyleShows.original = String(StyleListModel.getStyle(selfTestStyleShows.styleRow).familyTemplateShows ?? "")
+                        center.takeSlideLive(0, (center.playSlides || [])[0], null)
+                        Qt.callLater(() => LiveOutputService.goLive())   // (on air: what NDI sends)
+                        selfTestStyleShows.phase = 2
+                        return
+                    }
+                    if (selfTestStyleShows.phase === 2) {
+                        selfTestStyleShows.report("before")
+                        console.log("[SELFTEST-STYLESHOWS] grab before")
+                        selfTestStyleShows.phase = 21   // (the grab gets its own beat before anything changes)
+                        return
+                    }
+                    if (selfTestStyleShows.phase === 21 && String(SelfTestStyleShows).indexOf("cat") >= 0) {
+                        // (VGR_STYLESHOWS_TEST=ndi-cat: the show's CATEGORY gets its own template on this style, override
+                        // on; phase 3 then swaps that category template while on air — the case whose scene id stood still)
+                        const entries = StyleListModel.getStyle(selfTestStyleShows.styleRow).showCategoryTemplates || []
+                        selfTestStyleShows.savedCategories = entries.map((e) => Object.assign({}, e))
+                        const mine = entries.filter((e) => String(e.category) !== selfTestStyleShows.showCat)
+                        mine.push({ category: selfTestStyleShows.showCat, templateKey: "tpl-lower_third", overrideEnabled: true })
+                        StyleListModel.setShowCategoryTemplates(selfTestStyleShows.styleRow, mine)
+                        console.log("[SELFTEST-STYLESHOWS] category '" + selfTestStyleShows.showCat + "' template -> tpl-lower_third (override on)")
+                        selfTestStyleShows.phase = 22
+                        return
+                    }
+                    if (selfTestStyleShows.phase === 3 && String(SelfTestStyleShows).indexOf("cat") >= 0) {
+                        const entries = (StyleListModel.getStyle(selfTestStyleShows.styleRow).showCategoryTemplates || [])
+                            .map((e) => String(e.category) === selfTestStyleShows.showCat
+                                 ? { category: e.category, templateKey: "tpl-lower_third_white", overrideEnabled: true } : e)
+                        StyleListModel.setShowCategoryTemplates(selfTestStyleShows.styleRow, entries)
+                        console.log("[SELFTEST-STYLESHOWS] category '" + selfTestStyleShows.showCat + "' template -> tpl-lower_third_white (no retake)")
+                        selfTestStyleShows.phase = 4
+                        return
+                    }
+                    if (selfTestStyleShows.phase === 21 && String(SelfTestStyleShows).indexOf("edit") >= 0) {
+                        // (VGR_STYLESHOWS_TEST=ndi-edit: the style keeps its template; the TEMPLATE'S OWN DESIGN is edited —
+                        // its text block lifted 400 px — through the call the Edit screen saves with)
+                        const d = TemplateLibraryService.design(selfTestStyleShows.original)
+                        selfTestStyleShows.savedDesign = d
+                        const blocks = (d.blocks || []).map((b) => {
+                            const c = Object.assign({}, b)
+                            if (String(c.kind) === "text")
+                                c.y = Number(c.y) - 400
+                            return c
+                        })
+                        const ok = TemplateLibraryService.setDesignBlocks(selfTestStyleShows.original, String(d.background ?? ""), blocks)
+                        console.log("[SELFTEST-STYLESHOWS] template " + selfTestStyleShows.original + " edited (text lifted 400) ok=" + ok
+                                    + " locked=" + d.locked + " isDefault=" + d.isDefault)
+                        selfTestStyleShows.phase = 22
+                        return
+                    }
+                    if (selfTestStyleShows.phase === 21) {
+                        const other = selfTestStyleShows.original === "tpl-lower_third" ? "tpl-big" : "tpl-lower_third"
+                        StyleListModel.setFamilyTemplateKey(selfTestStyleShows.styleRow, "shows", other)
+                        console.log("[SELFTEST-STYLESHOWS] style " + selfTestStyleShows.styleId + " Shows template -> " + other)
+                        selfTestStyleShows.phase = 22
+                        return
+                    }
+                    if (selfTestStyleShows.phase === 22) {   // (the change alone, nothing taken again)
+                        selfTestStyleShows.report("changed")
+                        console.log("[SELFTEST-STYLESHOWS] grab changed")
+                        selfTestStyleShows.phase = 3
+                        return
+                    }
+                    if (selfTestStyleShows.phase === 3) {
+                        // (VGR_STYLESHOWS_TEST=ndi-nogo: taken again while already on air, no Go Live press)
+                        center.takeSlideLive(0, (center.playSlides || [])[0], null)   // (taken again, as the operator did)
+                        if (String(SelfTestStyleShows).indexOf("nogo") < 0)
+                            Qt.callLater(() => LiveOutputService.goLive())
+                        selfTestStyleShows.phase = 4
+                        return
+                    }
+                    if (selfTestStyleShows.phase === 4) {
+                        selfTestStyleShows.report("after ")
+                        console.log("[SELFTEST-STYLESHOWS] grab after")
+                        selfTestStyleShows.phase = 5
+                        return
+                    }
+                    if (selfTestStyleShows.phase === 5) {   // (a beat for the NDI grab, then the style as it was)
+                        if (selfTestStyleShows.savedCategories !== null)
+                            StyleListModel.setShowCategoryTemplates(selfTestStyleShows.styleRow, selfTestStyleShows.savedCategories)
+                        const saved = selfTestStyleShows.savedDesign
+                        if (saved && saved.id)
+                            TemplateLibraryService.setDesignBlocks(String(saved.id), String(saved.background ?? ""), saved.blocks || [])
+                        StyleListModel.setFamilyTemplateKey(selfTestStyleShows.styleRow, "shows", selfTestStyleShows.original)
+                        selfTestStyleShows.phase = 6
+                        return
+                    }
+                    selfTestStyleShows.stop()
+                    Qt.callLater(SelfTest.quit)
+                }
+            }
+
+            // ---- THE TEMPLATE ROW'S PENCIL OPENS THE TEMPLATE THE ROW NAMES (VGR_SELFTEST=1 VGR_TEMPLATEEDIT_TEST=1).
+            // For The Table and Scripture: what the row shows and holds, then the pencil's own signal, then which design
+            // the Edit screen actually opened.
+            Timer {
+                id: selfTestTemplateEdit
+                running: typeof SelfTestTemplateEdit !== "undefined" && SelfTestTemplateEdit
+                interval: 1500
+                repeat: true
+                property int step: 0
+                readonly property var panes: ["selfTestTablePane", "selfTestScripturePane"]
+                onTriggered: {
+                    const which = Math.floor(selfTestTemplateEdit.step / 2)
+                    if (which >= selfTestTemplateEdit.panes.length) {
+                        selfTestTemplateEdit.stop()
+                        Qt.callLater(SelfTest.quit)
+                        return
+                    }
+                    const pane = SelfTest.findItem(selfTestTemplateEdit.panes[which])
+                    if (!pane || !pane.adapter)
+                        return
+                    if (selfTestTemplateEdit.step % 2 === 0) {
+                        console.log("[SELFTEST-TPLEDIT] " + selfTestTemplateEdit.panes[which]
+                                    + " row='" + pane.templateRowText + "' effective=" + pane.effectiveTemplateId
+                                    + " own=" + pane.templateId + " (" + pane.templateName + ")"
+                                    + " fromStyle=" + pane.outputStyleTemplateId + " styleWins=" + pane.templateFromOutputStyle)
+                        pane.templateEditRequested(pane.effectiveTemplateId)
+                    } else {
+                        const opened = editScreen.session.designId
+                        const d = opened !== "" ? TemplateLibraryService.design(opened) : ({})
+                        console.log("[SELFTEST-TPLEDIT]    -> editor opened designId=" + opened + " name='" + (d.name ?? "")
+                                    + "' view=" + window.currentView)
+                        editScreen.closeDesign()
+                        window.currentView = "show"
+                    }
+                    ++selfTestTemplateEdit.step
+                }
+            }
+
+            // ---- MAX WORDS RE-SPLITS THE TABLE AT ONCE (VGR_SELFTEST=1 VGR_MAXWORDS_TEST=1, with a table walk opening
+            // a sermon). Counts the open sermon's divided paragraphs, sets "Max words per slide" to 20 and then 120,
+            // counts again after each, and puts the operator's own number back. Each change must re-cut the rows
+            // without "Divide long paragraphs" being switched off and on.
+            Timer {
+                id: selfTestMaxWords
+                running: typeof SelfTestMaxWords !== "undefined" && String(SelfTestMaxWords) !== ""
+                interval: 1000
+                repeat: true
+                property int phase: 0
+                property double phaseAt: 0
+                property var original: undefined
+                function counts() {
+                    const pane = SelfTest.findItem("selfTestTablePane")
+                    const rows = pane ? (pane.chapterVerses || []) : []
+                    let divided = 0, pieces = 0
+                    for (const r of rows)
+                        if (r.split && r.split.length > 0) { ++divided; pieces += r.split.length }
+                    // (the slide ON AIR: its words must stay within the budget after every change)
+                    const air = LiveOutputService.onAirSlideRaw || ({})
+                    let airText = String(air.body ?? "")
+                    if (airText === "")
+                        for (const b of (air.blocks || []))
+                            if (String(b.kind ?? "") === "text" && String(b.bind ?? "") !== "ref")
+                                airText += " " + String(b.text ?? "")
+                    const airWords = (airText.match(/\S+/g) || []).length
+                    const previewSlide = pane && pane.currentPreviewSlide ? pane.currentPreviewSlide : null
+                    let previewText = previewSlide ? String(previewSlide.body ?? "") : ""
+                    if (previewText === "" && previewSlide)
+                        for (const b of (previewSlide.blocks || []))
+                            if (String(b.kind ?? "") === "text" && String(b.bind ?? "") !== "ref")
+                                previewText += " " + String(b.text ?? "")
+                    return "words=" + SettingsService.values["table.wordsPerSlide"]
+                           + " divide=" + SettingsService.values["table.splitLongVerses"]
+                           + " rows=" + rows.length + " dividedRows=" + divided + " pieces=" + pieces
+                           + " previewSlides=" + (pane ? (pane.previewSlides || []).length : -1)
+                           + " previewWords=" + (previewText.match(/\S+/g) || []).length
+                           + " live=" + LiveOutputService.live + " scroll=" + LiveOutputService.scrollMode
+                           + " onAirWords=" + airWords + " onAir='" + String(LiveOutputService.onAirTitle) + "'"
+                }
+                onTriggered: {
+                    const now = Date.now()
+                    const since = now - selfTestMaxWords.phaseAt
+                    const next = (p) => { selfTestMaxWords.phase = p; selfTestMaxWords.phaseAt = now }
+                    const pane = SelfTest.findItem("selfTestTablePane")
+                    if (selfTestMaxWords.phase === 0) {
+                        if (!(pane && pane.book && (pane.chapterVerses || []).length > 0))
+                            return
+                        selfTestMaxWords.original = SettingsService.values["table.wordsPerSlide"]
+                        if (SettingsService.values["table.splitLongVerses"] !== true)
+                            SettingsService.setValue("table.splitLongVerses", true)
+                        if (String(SelfTestMaxWords) === "live") {
+                            // On air in Slide mode with the sermon's longest paragraph (the one a budget divides most).
+                            let longest = null, most = 0
+                            for (const r of (pane.chapterVerses || [])) {
+                                const n = (String(r.text ?? "").match(/\S+/g) || []).length
+                                if (n > most) { most = n; longest = r }
+                            }
+                            LiveOutputService.scrollMode = false
+                            if (longest) {
+                                pane.selected = [Number(longest.number)]
+                                pane.playPicked()
+                                Qt.callLater(() => LiveOutputService.goLive())   // (▶ stages; Go Live puts it on air)
+                                console.log("[SELFTEST-MAXWORDS] live with paragraph " + longest.number + " (" + most + " words)")
+                            }
+                        }
+                        next(1)
+                        return
+                    }
+                    if (String(SelfTestMaxWords) === "live" && LiveOutputService.scrollMode)
+                        LiveOutputService.scrollMode = false   // (the soak flips it now and then: this probe is Slide mode)
+                    if (selfTestMaxWords.phase === 1 && since >= 4000) {
+                        console.log("[SELFTEST-MAXWORDS] start   " + selfTestMaxWords.counts())
+                        SettingsService.setValue("table.wordsPerSlide", 20)
+                        next(2)
+                        return
+                    }
+                    if (selfTestMaxWords.phase === 2 && since >= 4000) {
+                        console.log("[SELFTEST-MAXWORDS] at 20   " + selfTestMaxWords.counts())
+                        SettingsService.setValue("table.wordsPerSlide", 120)
+                        next(3)
+                        return
+                    }
+                    if (selfTestMaxWords.phase === 3 && since >= 4000) {
+                        console.log("[SELFTEST-MAXWORDS] at 120  " + selfTestMaxWords.counts())
+                        if (selfTestMaxWords.original !== undefined)
+                            SettingsService.setValue("table.wordsPerSlide", selfTestMaxWords.original)
+                        next(4)
+                        return
+                    }
+                    if (selfTestMaxWords.phase === 4 && since >= 4000) {
+                        console.log("[SELFTEST-MAXWORDS] back   " + selfTestMaxWords.counts())
+                        selfTestMaxWords.stop()
+                        Qt.callLater(SelfTest.quit)
+                    }
+                }
+            }
+
+            // (the char the reading is at, 400 ms after a switch — once the new style's table has placed the line —
+            // against the char just before it: a soak press may land in between, so within one line's chars is fine)
+            Timer {
+                id: ndiReCharLater
+                interval: 400
+                property string tag: ""
+                property int before: -1
+                function report(t, b) { ndiReCharLater.tag = t; ndiReCharLater.before = b; ndiReCharLater.restart() }
+                onTriggered: {
+                    const after = LiveOutputService.readingPassageChar()
+                    console.log("[SELFTEST-NDIRE] char " + ndiReCharLater.tag + ": " + ndiReCharLater.before + " -> "
+                                + after + " (moved " + (after - ndiReCharLater.before) + ")")
+                }
+            }
+
+            // ---- NDI OFF AND ON AGAIN WHILE A SCROLL WALK IS LIVE (VGR_SELFTEST=1 VGR_NDIREENABLE_TEST=1, with a
+            // ~soak table walk keeping it walking). Logs the NDI output's own Scroll column — its solved size, its
+            // line table and how many lines its box holds — and the active style's, before the switch-off and after
+            // the switch back on; "[SELFTEST-NDIRE] grab <phase>" tells tools/selftest/run_ndi_reenable.sh when to
+            // photograph the NDI picture. After the switch back on the NDI output must look and walk as before.
+            Timer {
+                id: selfTestNdiReenable
+                running: typeof SelfTestNdiReenable !== "undefined" && String(SelfTestNdiReenable) !== ""
+                interval: 1000
+                repeat: true
+                property int phase: 0
+                property double phaseAt: 0
+                property int ndiRow: -1
+                property int originalActive: -1
+                function note(tag) {
+                    const out = OutputListModel.getOutput(selfTestNdiReenable.ndiRow)
+                    const style = String(out.styleId ?? "")
+                    console.log("[SELFTEST-NDIRE] " + tag + " activeRow=" + OutputListModel.activeIndex()
+                                + " ndi='" + out.name + "' active=" + out.active + " enabled=" + out.isEnabled
+                                + " style=" + style + " (" + out.styleName + ")"
+                                + " columnPx=" + LiveOutputService.readingColumnPxFor(style)
+                                + " runLines=" + LiveOutputService.readingRunLineCount(style)
+                                + " boxLines=" + LiveOutputService.readingVisibleLinesFor(style)
+                                + " | active columnPx=" + LiveOutputService.readingColumnPxFor("")
+                                + " runLines=" + LiveOutputService.readingRunLineCount("")
+                                + " boxLines=" + LiveOutputService.readingVisibleLinesFor("")
+                                + " scroll=" + LiveOutputService.scrollMode + " live=" + LiveOutputService.live
+                                + " abs=" + LiveOutputService.readingAbsoluteLine.toFixed(2))
+                }
+                onTriggered: {
+                    const now = Date.now()
+                    const since = now - selfTestNdiReenable.phaseAt
+                    const next = (p) => { selfTestNdiReenable.phase = p; selfTestNdiReenable.phaseAt = now }
+                    if (selfTestNdiReenable.phase === 0) {
+                        // Wait for a live walk in Scroll mode.
+                        if (!(LiveOutputService.live && LiveOutputService.scrollMode
+                              && String(LiveOutputService.readingFlowText) !== ""))
+                            return
+                        for (let i = 0; i < OutputListModel.rowCount(); ++i)
+                            if (String(OutputListModel.getOutput(i).kind) === "NDI" && OutputListModel.getOutput(i).isEnabled === true)
+                                selfTestNdiReenable.ndiRow = i
+                        if (selfTestNdiReenable.ndiRow < 0) {
+                            console.log("[SELFTEST-NDIRE] result=no-ndi-output")
+                            selfTestNdiReenable.stop()
+                            Qt.callLater(SelfTest.quit)
+                            return
+                        }
+                        selfTestNdiReenable.originalActive = OutputListModel.activeIndex()
+                        if (String(SelfTestNdiReenable) === "active") {
+                            OutputListModel.setActive(selfTestNdiReenable.ndiRow)
+                            console.log("[SELFTEST-NDIRE] made the NDI output active (was row " + selfTestNdiReenable.originalActive + ")")
+                        }
+                        next(1)
+                        return
+                    }
+                    if (selfTestNdiReenable.phase === 1 && since >= 8000) {
+                        selfTestNdiReenable.note("before")
+                        console.log("[SELFTEST-NDIRE] grab before")
+                        next(2)
+                        return
+                    }
+                    if (selfTestNdiReenable.phase === 2 && since >= 4000) {
+                        // (the char the reading is at, the instant before and after: it must not move)
+                        const charBefore = LiveOutputService.readingPassageChar()
+                        const switched = OutputListModel.setEnabled(selfTestNdiReenable.ndiRow, false)
+                        console.log("[SELFTEST-NDIRE] switching off: " + switched + " char " + charBefore)
+                        ndiReCharLater.report("off", charBefore)
+                        selfTestNdiReenable.note("off")
+                        next(3)
+                        return
+                    }
+                    if (selfTestNdiReenable.phase === 3 && since >= 4000) {
+                        const charBefore = LiveOutputService.readingPassageChar()
+                        const switched = OutputListModel.setEnabled(selfTestNdiReenable.ndiRow, true)
+                        console.log("[SELFTEST-NDIRE] switching on: " + switched + " char " + charBefore)
+                        ndiReCharLater.report("on", charBefore)
+                        selfTestNdiReenable.note("on")
+                        next(4)
+                        return
+                    }
+                    if (selfTestNdiReenable.phase === 4 && since >= 8000) {
+                        selfTestNdiReenable.note("after")
+                        console.log("[SELFTEST-NDIRE] grab after")
+                        next(5)
+                        return
+                    }
+                    if (selfTestNdiReenable.phase === 5 && since >= 5000) {
+                        if (selfTestNdiReenable.originalActive >= 0
+                                && OutputListModel.activeIndex() !== selfTestNdiReenable.originalActive)
+                            OutputListModel.setActive(selfTestNdiReenable.originalActive)   // (the roster as it was)
+                        console.log("[SELFTEST-NDIRE] done")
+                        selfTestNdiReenable.stop()
+                        Qt.callLater(SelfTest.quit)
+                    }
+                }
             }
             }
         }

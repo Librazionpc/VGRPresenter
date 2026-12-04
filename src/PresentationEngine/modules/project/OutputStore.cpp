@@ -71,6 +71,8 @@ json::Value OutputStore::OutputToJson(const StoredOutput& o) {
     obj["fullscreenOutput"] = json::Value::Bool(o.fullscreenOutput);
     obj["active"] = json::Value::Bool(o.active);
     obj["enabled"] = json::Value::Bool(o.enabled);
+    if (o.paused)
+        obj["paused"] = json::Value::Bool(true);   // absent = not paused
     obj["styleId"] = json::Value::String(o.styleId);
     if (!o.mediaFit.empty())
         obj["mediaFit"] = json::Value::String(o.mediaFit);   // absent = "contain"
@@ -120,6 +122,7 @@ Result<StoredOutput> OutputStore::OutputFromJson(const json::Value& v) {
     out.fullscreenOutput = flag("fullscreenOutput", true);
     out.active = flag("active", false);
     out.enabled = flag("enabled", true);
+    out.paused = !out.enabled && flag("paused", false);
     out.styleId = str("styleId");
     out.mediaFit = str("mediaFit");
     out.audioDevice = str("audioDevice");

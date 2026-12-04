@@ -437,22 +437,11 @@ Item {
                                         Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
                                         Behavior on border.color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
-                                        // The Templates tab's own mark (the same icon the Media tab's Templates button wears),
-                                        // on the row's optical centre; the real preview is the pane on the left.
-                                        IconGlyph {
-                                            x: 12
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            anchors.verticalCenterOffset: 1
-                                            name: "template"
-                                            color: tplRow.selected ? Theme.accentLight : Theme.textMuted
-                                            width: 16; height: 16
-                                            fit: true
-                                        }
-
+                                        // (No icon on a row: the real preview is the pane on the left.)
                                         Text {
-                                            x: 38
+                                            x: 14
                                             anchors.verticalCenter: parent.verticalCenter
-                                            width: parent.width - 38 - 38
+                                            width: parent.width - 14 - 38
                                             text: tplRow.modelData.name
                                             color: Theme.textPrimary
                                             font.family: Theme.fontFamily

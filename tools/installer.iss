@@ -22,6 +22,8 @@
 ;     Both halves are REFRESHED BY THE BUILD (tools/make_installer.sh): the
 ;     design catalogs are generated from the engine (bps_cli --dump-catalogs)
 ;     and the configuration is snapshotted from the operator's live app.
+;   * AN UPDATE UNINSTALLS THE PREVIOUS VERSION FIRST (silently, data kept —
+;     see UninstallPreviousVersion in [Code]), then installs the new one.
 ;   * UPDATING WITHOUT RECONFIGURING: an upgrade keeps settings.json and
 ;     kernel.json. New defaults reach an install through the SHIPPED BASELINE
 ;     ({app}\assets\settings.shipped.json, replaced on every install), which the
@@ -240,10 +242,64 @@ begin
                      'Continue?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
 end;
 
+// ---- REMOVE THE PREVIOUS VERSION FIRST ----------------------------------------------------------
+// Every update starts from a clean slate: the installed VGRPresenter's own uninstaller runs (silently) before a
+// single new file is extracted, so nothing an older build shipped — a file this build no longer has, an old
+// shortcut, a registry entry — survives into the new one. The user's DATA is kept: a silent uninstall never asks
+// the "also erase settings?" question below, so settings, libraries, shows and recordings stay exactly as they were
+// (only the "Clean reinstall" task erases those). Runs at ssInstall, i.e. after the "Preparing to install" page
+// has closed a running copy of the app, so the old exe is not locked.
+//   * HKCU — a per-user install (what this installer makes): runs as the user, no prompt.
+//   * HKLM — an old "install for all users" one, from before that mode was removed: its uninstaller needs admin,
+//     so Windows asks once. Declining keeps it (and this install still goes ahead), as before this step existed.
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{C7B91E42-5D3A-4E9F-8A21-63F0B4D9E101}_is1';
+  UninstallArgs = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART';
+
+procedure UninstallPreviousAt(const RootKey: Integer; const Where: String; const NeedsAdmin: Boolean);
+var
+  Cmd: String;
+  Code: Integer;
+  Ok: Boolean;
+begin
+  if not RegQueryStringValue(RootKey, UninstallKey, 'UninstallString', Cmd) then
+    Exit;
+  Cmd := RemoveQuotes(Cmd);
+  if (Cmd = '') or (not FileExists(Cmd)) then
+  begin
+    Log('Previous install (' + Where + ') is registered but its uninstaller is missing: ' + Cmd);
+    Exit;
+  end;
+  WizardForm.StatusLabel.Caption := 'Removing the previous version of VGRPresenter...';
+  Log('Removing the previous install (' + Where + ') first: ' + Cmd);
+  // The uninstaller copies itself to %TEMP% and runs that copy; the process started here waits for it, so
+  // "until terminated" really is "until the old version is gone".
+  if NeedsAdmin then
+    Ok := ShellExec('runas', Cmd, UninstallArgs, '', SW_HIDE, ewWaitUntilTerminated, Code)
+  else
+    Ok := Exec(Cmd, UninstallArgs, '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if Ok then
+    Log('Previous install (' + Where + ') removed, exit code ' + IntToStr(Code))
+  else
+    Log('Previous install (' + Where + ') was not removed (' + SysErrorMessage(Code) + '); installing over it');
+end;
+
+procedure UninstallPreviousVersion;
+begin
+  UninstallPreviousAt(HKCU, 'this user', False);
+  UninstallPreviousAt(HKLM32, 'all users', True);
+  if IsWin64 then
+    UninstallPreviousAt(HKLM64, 'all users, 64-bit', True);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssInstall) and WantFreshStart then
-    WipeAppState;
+  if CurStep = ssInstall then
+  begin
+    UninstallPreviousVersion;   // first: the old version out (its data kept) ...
+    if WantFreshStart then
+      WipeAppState;             // ... then, only if asked, its data too
+  end;
 end;
 
 // ---- UNINSTALL: offer the same erase ---------------------------------------------------------

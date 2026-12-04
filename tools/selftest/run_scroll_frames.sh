@@ -38,7 +38,8 @@ mkdir -p "$OUT"
 GRAB="$OUT/ndigrab.exe"
 if [ ! -x "$GRAB" ]; then
     echo "== building ndigrab =="
-    g++ -O1 -o "$GRAB" "$HERE/ndigrab.cpp" || { echo "SCROLL_FRAMES: FAIL ndigrab-build"; exit 2; }
+    PATH="${MINGW_BIN:-/c/msys64/ucrt64/bin}:$PATH" g++ -O1 -o "$GRAB" "$HERE/ndigrab.cpp" \
+        || { echo "SCROLL_FRAMES: FAIL ndigrab-build"; exit 2; }
 fi
 
 BUILD_WIN="$(cygpath -w "$BUILD" 2>/dev/null || printf '%s' "$BUILD")"

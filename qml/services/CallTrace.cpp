@@ -9,6 +9,7 @@
 #include <QThread>
 #include <QTimer>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -185,38 +186,100 @@ void installHangWatchdog(int stallSeconds)
     // A raw std::thread, deliberately NOT a QThread: the whole point is to
     // observe a GUI thread that is no longer pumping its event loop.
     std::thread([threshold] {
+        using namespace std::chrono_literals;
+        // THE APP FROZE, OR THE PC DID? This thread sleeps 1 s and does almost nothing else, so when it wakes SECONDS
+        // late, Windows was not running this process at all — paging to a full disk with no free RAM, the machine
+        // asleep, or a driver holding every CPU. An interface stop that is mostly such time is the PC's, and is
+        // reported as that (a "PcFreeze" warning, with a plain notice), never as a hang to hunt in our code. Found on
+        // the field report of 2026-11-29: a "22.7 s hang" whose watchdog (5 s limit) and stall sampler (every 250 ms)
+        // had both gone silent for the same 22 s, at 98% memory — the dump and gdb then photographed a recovered app.
+        constexpr auto kStarvedWake = 2s;              // a 1 s sleep that came back this late (or more) is the PC
+        std::chrono::steady_clock::duration starvedInStall{};   // time Windows did not run us, during this stop
         bool reported = false;
+        bool pcReported = false;   // this stop's PcFreeze line is written (one per stop)
+        const auto reportPcFreeze = [](double starvedSecs, double stalledSecs) {
+            // The interface's own stop is only known while it lasts; once it ticks again, the lag tick has the number.
+            const QString stop = stalledSecs >= starvedSecs
+                ? QStringLiteral("; the interface had stopped for %1 s").arg(stalledSecs, 0, 'f', 1)
+                : QString();
+            EngineBridge::write(
+                QStringLiteral("warning"), QStringLiteral("PcFreeze"),
+                QStringLiteral("the PC froze, not the app: Windows did not run this app for %1 s (the watchdog's 1 s "
+                               "sleep came back that late%2) — the computer was out of memory and paging, asleep, or "
+                               "overloaded")
+                    .arg(starvedSecs, 0, 'f', 1)
+                    .arg(stop));
+            EventBus::instance().notify(
+                QStringLiteral("The computer stopped running VGRPresenter for %1 seconds — it is short of memory. "
+                               "Closing other programs will help.")
+                    .arg(starvedSecs, 0, 'f', 0),
+                QStringLiteral("warning"), QStringLiteral("The computer froze"),
+                QStringLiteral("app.pc.freeze"));
+        };
         while (!g_watchdogStop.load(std::memory_order_relaxed)) {
-            std::this_thread::sleep_for(std::chrono::seconds(1));
+            const auto sleptFrom = std::chrono::steady_clock::now();
+            std::this_thread::sleep_for(1s);
             if (g_watchdogStop.load(std::memory_order_relaxed)) return;
+            const auto now = std::chrono::steady_clock::now();
+            const auto wokeLate = now - sleptFrom - std::chrono::steady_clock::duration(1s);
+            if (wokeLate >= 250ms)
+                starvedInStall += wokeLate;
             const long long ticks = g_lastHeartbeat.load(std::memory_order_relaxed);
             // Not armed yet: the event loop has not ticked a few times, so a
             // quiet GUI thread is startup, not a stall.
-            if (g_heartbeatCount.load(std::memory_order_relaxed) < kTicksBeforeWatchdogArms)
+            if (g_heartbeatCount.load(std::memory_order_relaxed) < kTicksBeforeWatchdogArms) {
+                starvedInStall = {};
                 continue;
+            }
             const auto last = std::chrono::steady_clock::time_point(
                 std::chrono::steady_clock::duration(ticks));
-            const auto stalled = std::chrono::steady_clock::now() - last;
+            const auto stalled = std::max(now - last, std::chrono::steady_clock::duration{});
+            const auto inSecs = [](auto d) { return std::chrono::duration<double>(d).count(); };
             if (stalled < threshold) {
+                // A short interface stop (or none) — but if this very sleep came back seconds late, the PC still froze.
+                // Usual order when Windows runs us again: the interface thread (above normal) ticks FIRST, so the stop
+                // already reads as over here — report before the count below is cleared.
+                if (wokeLate >= kStarvedWake && !pcReported) {
+                    reportPcFreeze(inSecs(std::max(starvedInStall, wokeLate)), inSecs(stalled));
+                    pcReported = true;
+                }
                 reported = false;   // recovered; re-arm for the next one
+                if (stalled < 1s) {
+                    // The interface is ticking: this stop (if any) is over, so is its count of time the PC took.
+                    starvedInStall = {};
+                    pcReported = false;
+                }
                 continue;
             }
             if (reported) continue;   // one report per stall, not one per second
             reported = true;
+            // Most of this stop was time Windows did not run us: the PC's freeze. No dump and no gdb — they would only
+            // photograph an app that is running again, and starting gdb on a machine that is paging makes it worse.
+            if (starvedInStall >= kStarvedWake && starvedInStall * 2 >= stalled) {
+                if (!pcReported)
+                    reportPcFreeze(inSecs(starvedInStall), inSecs(stalled));
+                pcReported = true;
+                continue;
+            }
             const QString where = guiChain();
-            const double secs = std::chrono::duration<double>(stalled).count();
+            const double secs = inSecs(stalled);
+            // The app's own hang — and how much of it, if any, was the PC (under half, or it would be a PcFreeze).
+            const QString pcShare = starvedInStall >= 250ms
+                ? QStringLiteral(" (Windows did not run the app for %1 s of it)").arg(inSecs(starvedInStall), 0, 'f', 1)
+                : QString();
             {
-                const QByteArray reason = QStringLiteral("GUI thread has not ticked for %1 s")
-                                              .arg(secs, 0, 'f', 1).toUtf8();
+                const QByteArray reason = (QStringLiteral("GUI thread has not ticked for %1 s").arg(secs, 0, 'f', 1)
+                                           + pcShare).toUtf8();
                 WriteHangDump(reason.constData());
             }
             EngineBridge::write(
                 QStringLiteral("error"), QStringLiteral("HangWatchdog"),
-                QStringLiteral("GUI thread has not ticked for %1 s — it was inside: %2")
+                QStringLiteral("GUI thread has not ticked for %1 s%3 — it was inside: %2")
                     .arg(secs, 0, 'f', 1)
                     .arg(where.isEmpty()
                              ? QStringLiteral("(no instrumented call in flight — the stall is outside the traced entry points)")
-                             : where));
+                             : where)
+                    .arg(pcShare));
             EventBus::instance().notify(
                 QStringLiteral("The interface stopped responding for %1 s. It was inside: %2")
                     .arg(secs, 0, 'f', 1)

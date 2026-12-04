@@ -628,9 +628,12 @@ SlideBuilder::ChapterKey TheTableService::chapterKey(const QString &bookId, int 
     return key;
 }
 
-std::optional<SlideBuilder::WarmSlides> TheTableService::warmFor(const QString &bookId, int chapter, int number) const
+std::optional<SlideBuilder::WarmSlides> TheTableService::warmFor(const QString &bookId, int chapter, int number,
+                                                                 bool forOutput) const
 {
-    const SlideBuilder::ChapterKey key = chapterKey(bookId, chapter);
+    SlideBuilder::ChapterKey key = chapterKey(bookId, chapter);
+    if (forOutput)
+        key.templateId = SlideBuilder::outputTemplateId(kProfile);
     SlideBuilder::WarmSlides warm = SlideBuilder::warmedItem(key, number);
     if (!warm.found || warm.slides.empty()) {
         // "Is anything held for this tab": this chapter NOT being held is exactly what
@@ -1197,13 +1200,14 @@ QVariantMap TheTableService::preview(const QString &bookId, int chapter, const Q
 QVariantList TheTableService::slides(const QString &bookId, int chapter, const QVariantList &verses) const
 {
     if (verses.size() == 1)
-        if (const auto warm = warmFor(bookId, chapter, verses.constFirst().toInt()))
+        if (const auto warm = warmFor(bookId, chapter, verses.constFirst().toInt(), true))
             return SlideBuilder::slidesOf(warm->slides, QStringLiteral("table"));
     pf::BookSource source;
     if (!library_ || !EngineBridge::instance().booted() || verses.isEmpty() || !sourceFor(tableLibrary(library_), bookId, chapter, verses, source))
         return {};
     // (No `versionName` — see preview() above: a sermon has no Bible version.)
-    return SlideBuilder::slides(templateId(), source, SettingsService::instance().theTableSettings(),
+    // The OUTPUT template, not the tab's pick (that one is the centre preview's alone).
+    return SlideBuilder::slides(SlideBuilder::outputTemplateId(kProfile), source, SettingsService::instance().theTableSettings(),
                                 QStringLiteral("table"));
 }
 
@@ -1526,9 +1530,10 @@ void TheTableService::startIndexing()
             EngineBridge::write(QStringLiteral("info"), QStringLiteral("Table"),
                                 QStringLiteral("Sermons indexed for the app-wide search"));
         } while (indexReindex_.exchange(false, std::memory_order_relaxed));
-        // GUI-thread bookend: joins the exited thread and serves any request
-        // that landed after the loop's last check (a reindex between the final
-        // exchange() and the thread's last statement would otherwise be lost).
+        // GUI-thread bookend: lets this thread go (detach — never a join, see indexPassDone) and serves any
+        // request that landed after the loop's last check (a reindex between the final exchange() and the
+        // thread's last statement would otherwise be lost). This MUST stay the last statement: nothing after it
+        // may touch `this` or the engine.
         QMetaObject::invokeMethod(this, &TheTableService::indexPassDone,
                                   Qt::QueuedConnection);
     });
@@ -1536,8 +1541,14 @@ void TheTableService::startIndexing()
 
 void TheTableService::indexPassDone()
 {
+    // NEVER join here. Posting this call is the worker's last statement: our work is done, but the thread's EXIT is
+    // still the OS's (every loaded DLL's thread-detach under the loader lock), and the worker runs below normal
+    // priority. On a church laptop at 98% memory, paging to a near-full disk, that exit took 22.7 s — and the
+    // interface thread sat in join() the whole time (field report 2026-11-29: GuiStall named indexPassDone ->
+    // libstdc++ -> winpthread wait; the hang watchdog fired). Let it go: nothing after the post touches `this` or the
+    // engine, so shutdownIndexing() only needs to join a pass that is still RUNNING, which it still does.
     if (indexWorker_.joinable())
-        indexWorker_.join();   // the worker has run to completion; this only reaps it
+        indexWorker_.detach();
     if (indexReindex_.exchange(false, std::memory_order_relaxed))
         startIndexing();
 }

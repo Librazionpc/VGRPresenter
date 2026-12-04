@@ -77,9 +77,13 @@ Item {
             suppressing = false
             root.text = input.text
             root.edited(input.text)
-            root.frozenText = input.text
-            root.frozenSelTail = selectTail
-            freezeTimer.restart()
+            // A finished NAME holds the box against the rest of it still being typed; a corrected spelling mid-word
+            // does not (freeze: false) — the next letter belongs on the word.
+            if (res.freeze !== false) {
+                root.frozenText = input.text
+                root.frozenSelTail = selectTail
+                freezeTimer.restart()
+            }
             return
         }
         if (completion !== "" && completion.trim() !== "" && root.text !== "" &&

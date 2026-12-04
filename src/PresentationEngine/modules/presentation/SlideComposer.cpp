@@ -19,6 +19,24 @@
 #include <vector>
 
 namespace bps::presentation {
+const OutputStyleSpec::ShowCategoryTemplate* SceneBuilder::ShowCategoryTemplateFor(const Slide& slide,
+                                                                                   const OutputStyleSpec& style) {
+    if (style.showCategoryTemplates.empty())
+        return nullptr;
+    const std::string contentType = SlideRules::ContentType(slide);
+    if (!contentType.empty() && contentType != "shows")
+        return nullptr;
+    const std::string showCategory = MetaString(slide.metaJson, "showCategory");
+    if (showCategory.empty())
+        return nullptr;
+    // A category with a template picked uses it; one without uses the style's general Shows template. (The old
+    // "Override" switch is gone — picking the template IS the choice; overrideEnabled is still stored, never read.)
+    for (const auto& candidate : style.showCategoryTemplates)
+        if (candidate.category == showCategory && !candidate.blocks.empty())
+            return &candidate;
+    return nullptr;
+}
+
 SceneBuilder::SlideComposition SceneBuilder::ComposeSlide(const Slide& slide,
                                                          const OutputStyleSpec& style,
                                                          bool applyGates) {
@@ -85,17 +103,7 @@ SceneBuilder::SlideComposition SceneBuilder::ComposeSlide(const Slide& slide,
     const json::Value* templateOverride = slideMeta.ok()
         ? slideMeta.value().Find("templateOverride") : nullptr;
     const bool explicitSlideTemplate = templateOverride && templateOverride->asBool();
-    const std::string showCategory = MetaString(slide.metaJson, "showCategory");
-    const OutputStyleSpec::ShowCategoryTemplate* categoryTemplate = nullptr;
-    if (slideIsShowsContent && !showCategory.empty()) {
-        for (const auto& candidate : style.showCategoryTemplates) {
-            if (candidate.overrideEnabled && candidate.category == showCategory
-                && !candidate.blocks.empty()) {
-                categoryTemplate = &candidate;
-                break;
-            }
-        }
-    }
+    const OutputStyleSpec::ShowCategoryTemplate* categoryTemplate = ShowCategoryTemplateFor(slide, style);
     const bool stylePickedShowsLayout =
         categoryTemplate != nullptr
         || (!explicitSlideTemplate && comp.familyIdx < 4

@@ -42,7 +42,16 @@ Item {
     property string activePane: ""
     property string keyTab: ""
     readonly property var readingPanes: ["scripture", "table", "shows"]
-    onActivePaneChanged: if (root.readingPanes.indexOf(root.activePane) >= 0) root.keyTab = root.activePane
+    // BACK ON A READING TAB, ITS OWN CHOICE AGAIN. Leaving The Table for a page that is not a reading tab (Functions,
+    // say, to take a dynamic show) kept The Table as the last reading tab, so its key never changed — but the show's
+    // slide had switched the wall to Slide (shows are Slide-only), and coming back found nothing to re-adopt: the
+    // next pick went out in Slide although The Table was left in Scroll. Every return to a reading tab adopts.
+    onActivePaneChanged: {
+        if (root.readingPanes.indexOf(root.activePane) >= 0) {
+            root.keyTab = root.activePane
+            Qt.callLater(root.adoptMode)   // (after modeKey has followed)
+        }
+    }
     readonly property string modeTab: {
         if (root.readingPanes.indexOf(root.activePane) >= 0) return root.activePane
         if (root.keyTab !== "") return root.keyTab
@@ -67,7 +76,8 @@ Item {
         }
         const stored = String(SettingsService.values[root.modeKey] ?? "")
         const live = LiveOutputService.scrollMode ? "scroll" : "slide"
-        if (root.modeChosenKey === root.modeKey && (stored === "scroll" || stored === "slide")) {
+        // (kept only while the live mode IS that choice: a show's Slide-only take may have changed it since)
+        if (root.modeChosenKey === root.modeKey && live === stored) {
             EngineBridge.log("info", "ReadScrollMode",
                              "adopt kept tab=" + root.modeTab + " stored=" + stored + " live=" + live)
             return
@@ -104,15 +114,12 @@ Item {
     function goTo(page) {
         wall.goTo(page)
     }
-    // TURNING AN OUTPUT OFF TURNS IT OFF — it is not a mute. Its tile leaves the wall (the wall shows only the
-    // outputs that are on) and stops working; switched back on (here or in Settings · Routing) it comes back.
-    function setOutputEnabled(index, enabled) {
-        return root.commitOutputEnabled(index, enabled)
-    }
-    function commitOutputEnabled(index, enabled) {
-        if (OutputListModel.setEnabled(index, enabled))
+    // PAUSE / PLAY: the output stops (or starts sending again) and its tile STAYS on the wall — greyed while paused.
+    // Turning an output OFF, which takes its tile off the wall, is Settings · Routing's switch.
+    function setOutputPaused(index, pause) {
+        if (OutputListModel.setPaused(index, pause))
             return true
-        EventBus.notify(qsTr("At least one output card must remain enabled."),
+        EventBus.notify(qsTr("At least one output has to keep running."),
                         "warning", qsTr("Outputs"), "outputs.lastEnabled")
         return false
     }
@@ -134,16 +141,16 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 0
 
-        // ONLY THE OUTPUTS THAT ARE ON HAVE A TILE. An output switched off (Settings · Routing, or the
-        // switch on its name plate) leaves the wall and the rest close up; switched on, it comes back in
-        // its roster place. (It used to stay, dimmed on its last picture — which read as a mute.)
+        // ONLY THE OUTPUTS THAT ARE ON HAVE A TILE. An output switched OFF in Settings · Routing leaves the wall and
+        // the rest close up; switched on, it comes back in its roster place. One PAUSED from its name plate (⏸ / ▶)
+        // is not off: it stops sending but its tile stays, greyed on its last picture.
         readonly property var enabledRows: {
             Deps.on(root._wallRev)   // (a bare read is dropped when this compiles — Deps.qml)
             const rows = []
             const n = OutputListModel.rowCount()
             for (let i = 0; i < n; ++i) {
                 const output = OutputListModel.getOutput(i)
-                if (output && output.isEnabled === true)
+                if (output && (output.isEnabled === true || output.isPaused === true))
                     rows.push(i)
             }
             return rows
@@ -318,6 +325,7 @@ Item {
                 required property string kind
                 required property bool active
                 required property bool isEnabled
+                required property bool isPaused
                 readonly property int displayIndex: wall.enabledIndex(index)
                 visible: displayIndex >= 0
 
@@ -422,6 +430,21 @@ Item {
                     }
                 }
 
+                // The whole right-hand cluster — the transport tag and the ⏸ / ▶ — is ONE button (pauseZone below):
+                // this is its hover plate, so it reads as clickable anywhere on it.
+                Rectangle {
+                    id: pauseHighlight
+                    anchors.left: kindChip.visible ? kindChip.left : powerBtn.left
+                    anchors.leftMargin: -5
+                    anchors.right: parent.right
+                    anchors.rightMargin: 1
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 20
+                    radius: 5
+                    color: pauseArea.containsMouse ? Theme.hoverBg : "transparent"
+                    Behavior on color { ColorAnimation { duration: Theme.hoverFade } }
+                }
+
                 // The transport this output goes out on (HDMI / NDI / REC …), as a quiet tag.
                 Rectangle {
                     id: kindChip
@@ -432,12 +455,13 @@ Item {
                     height: 13
                     width: kindLabel.implicitWidth + 10
                     radius: 3.5
-                    color: Qt.alpha(Theme.chip, 0.75)
+                    color: nameCard.isPaused ? Qt.alpha(Theme.warning, 0.22) : Qt.alpha(Theme.chip, 0.75)
                     Text {
                         id: kindLabel
                         anchors.centerIn: parent
-                        text: nameCard.kind.toUpperCase()
-                        color: Theme.textMuted
+                        // A paused output says so where its transport (HDMI / NDI …) is named.
+                        text: nameCard.isPaused ? qsTr("PAUSED") : nameCard.kind.toUpperCase()
+                        color: nameCard.isPaused ? Theme.warning : Theme.textMuted
                         font.family: Theme.fontFamily
                         font.pixelSize: 8
                         font.weight: Font.Bold
@@ -445,7 +469,8 @@ Item {
                     }
                 }
 
-                // Stop / start this output. Dimmed glyph = the output is off.
+                // PAUSE / PLAY this output: it stops sending, and its tile stays here greyed on its last picture.
+                // (Turning it off — and taking the tile off the wall — is Settings · Routing's switch.)
                 Item {
                     id: powerBtn
                     anchors.right: parent.right
@@ -457,26 +482,34 @@ Item {
 
                     IconGlyph {
                         anchors.centerIn: parent
-                        name: nameCard.isEnabled ? "eye" : "eyeOff"
-                        color: powerArea.containsMouse ? Theme.textPrimary
-                             : nameCard.isEnabled ? Theme.textSecondary : Theme.textMuted
+                        name: nameCard.isEnabled ? "pause" : "play"
+                        color: pauseArea.containsMouse ? Theme.textPrimary
+                             : nameCard.isEnabled ? Theme.textSecondary : Theme.warning
                         width: 12; height: 12; fit: true
                         strokeWidth: root.toolIconStroke
                     }
+                }
+
+                // THE CLICK TARGET: from the left edge of the transport tag to the plate's right edge, full height of the plate.
+                Item {
+                    id: pauseZone
+                    anchors.left: pauseHighlight.left
+                    anchors.right: pauseHighlight.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
                     MouseArea {
-                        id: powerArea
+                        id: pauseArea
                         anchors.fill: parent
-                        anchors.margins: -2
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.setOutputEnabled(nameCard.index, !nameCard.isEnabled)
+                        onClicked: root.setOutputPaused(nameCard.index, nameCard.isEnabled)
                     }
                     HoverDetail {
                         anchors.fill: parent
-                        title: nameCard.isEnabled ? qsTr("Disable this output") : qsTr("Enable this output")
+                        title: nameCard.isEnabled ? qsTr("Pause this output") : qsTr("Play this output")
                         detail: nameCard.isEnabled
-                                ? qsTr("Stop sending to this output. Its tile keeps the last picture.")
-                                : qsTr("Send to this output again")
+                                ? qsTr("Stop sending to this output. Its tile stays here, greyed, on the last picture.")
+                                : qsTr("Send to this output again.")
                     }
                 }
             }

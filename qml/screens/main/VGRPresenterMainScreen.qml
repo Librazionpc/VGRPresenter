@@ -782,6 +782,7 @@ Rectangle {
                         onSuggestionChosen: (ref) => scripturePane.applySuggestion(ref)
                         // The preview tile's hover Play/Pause pushes/withdraws the big centre page.
                         onCenterPreviewRequested: (frame) => vGRPresenter_Main_Screen.setCenterPreview(scripturePane, frame)
+                        onCenterPreviewPlayed: vGRPresenter_Main_Screen.centerItem = null
                         Connections {
                             target: LiveOutputService
                             function onPassageStepRequested(direction) {
@@ -815,6 +816,7 @@ Rectangle {
                         onSuggestionChosen: (ref) => tablePane.applySuggestion(ref)
                         // The preview tile's hover Play/Pause pushes/withdraws the big centre page.
                         onCenterPreviewRequested: (frame) => vGRPresenter_Main_Screen.setCenterPreview(tablePane, frame)
+                        onCenterPreviewPlayed: vGRPresenter_Main_Screen.centerItem = null
                         // Same passage-step relay as Scripture (see there).
                         Connections {
                             target: LiveOutputService
@@ -2036,7 +2038,7 @@ Rectangle {
                                         // edit it on the Edit screen
                                         Rectangle {
                                             width: 46; height: 56; color: editHover.hovered ? Theme.hoverBg : Theme.windowBg
-                                            IconGlyph { anchors.centerIn: parent; name: "penTool"; color: Theme.textPrimary; width: 14; height: 14 }
+                                            IconGlyph { anchors.centerIn: parent; name: "edit"; color: Theme.textPrimary; width: 14; height: 14 }
                                             HoverHandler { id: editHover; cursorShape: Qt.PointingHandCursor }
                                             TapHandler {
                                                 onTapped: if (shows_template_sidebar.templateId !== "")

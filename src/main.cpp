@@ -1195,6 +1195,29 @@ int main(int argc, char *argv[])
         QStringLiteral("SelfTestSearchProbe"),
         qEnvironmentVariableIsSet("VGR_SEARCH_PROBE") && qEnvironmentVariableIsSet("VGR_SELFTEST")
             ? qEnvironmentVariable("VGR_SEARCH_PROBE") : QString());
+    // A style's Shows template changed must reach the next show slide (the Show page and the monitor tiles).
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestStyleShows"),
+        qEnvironmentVariableIsSet("VGR_STYLESHOWS_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")
+            ? qEnvironmentVariable("VGR_STYLESHOWS_TEST") : QString());
+    // The template row's pencil must open the template the row names (The Table and Scripture).
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestTemplateEdit"),
+        QVariant(qEnvironmentVariableIsSet("VGR_TEMPLATEEDIT_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // Max words per slide changed while a sermon is open: the rows must re-cut at once (no Divide off/on needed).
+    // ("1" = the list and preview only; "live" = also go live with the longest paragraph in Slide mode and watch the
+    // slide on air.)
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestMaxWords"),
+        qEnvironmentVariableIsSet("VGR_MAXWORDS_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")
+            ? qEnvironmentVariable("VGR_MAXWORDS_TEST") : QString());
+    // NDI switched off and on again while a Scroll walk is live: the NDI output's own Scroll column, before and after.
+    // ("1" = the NDI output as it is; "active" = make it the ACTIVE output first, the case where switching it off
+    // leaves no active output at all.)
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestNdiReenable"),
+        qEnvironmentVariableIsSet("VGR_NDIREENABLE_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")
+            ? qEnvironmentVariable("VGR_NDIREENABLE_TEST") : QString());
     // The Functions section probe: set:<key> saves the section, check logs the one reopened.
     engine.rootContext()->setContextProperty(
         QStringLiteral("SelfTestFuncSection"),

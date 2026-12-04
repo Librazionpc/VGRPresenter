@@ -13,6 +13,9 @@ import VGRPresenterUI
 //   readingStyleId  string  — the reading walk's surface key ("" = no walk)
 //   empty           bool    — true while nothing is picked (shows the hint instead of an empty frame)
 //   emptyText       string  — optional; the hint's wording (defaults to this page's `emptyText`)
+//   step(dir)       function — optional; the pusher's own ‹ › (+1 next, -1 previous): what the mouse wheel presses
+//   scrollMode      bool    — optional; the pusher's Slide (false) / Scroll (true) mode, shown as the page's mode tag
+//   toggleMode()    function — optional; what a click on the mode tag does
 Item {
     id: root
 
@@ -25,6 +28,85 @@ Item {
     signal closeRequested()
 
     readonly property bool empty: root.frame === null || root.frame.empty === true
+    // A Scroll walk on air: what the position bar shows and walks, and what paces the wheel line by line.
+    readonly property bool walking: !root.empty && LiveOutputService.scrollMode && LiveOutputService.wallSteppable
+
+    // THE PAGE'S OWN SCROLL. In Scroll mode the wheel and the position bar move THIS page only: it lays the passage out
+    // itself (DesignPreview's browse) and scrolls that, so no pick is staged, the walk is not moved, and no tile or output
+    // changes — on air or not. The ‹ › press, Play, another pick or leaving Scroll hands the page back to what the walk
+    // shows.
+    readonly property bool canBrowse: !root.empty && LiveOutputService.scrollMode && root.frame !== null
+                                      && typeof root.frame.browsePassage === "function"
+    readonly property bool browsing: designPreview.browseActive
+    // Starts the page's scroll at the picked paragraph when it has not started; false where there is no passage.
+    function startBrowse() {
+        if (designPreview.browseActive)
+            return true
+        const source = root.frame.browsePassage()
+        if (!source || String(source.text) === "")
+            return false
+        root.browseBlocks = root.frame.blocks ?? []
+        designPreview.beginBrowse(source.text, source.start, source.words)
+        return designPreview.browseActive
+    }
+    property var browseBlocks: null
+    function endBrowse() {
+        designPreview.endBrowse()
+        root.browseBlocks = null
+    }
+    // The selection is moved by the page itself (see the frame's browseFollow); what that sets going in the pane — the key,
+    // the preview's blocks — settles within a few frames and is not a reason to start over.
+    Timer { id: followGuard; interval: 300 }
+    // THE PAGE IN SCROLL MODE SHOWS THE PASSAGE, NOT THE PICK'S SLIDE. A pick that nothing walks yet (a single click, or
+    // another tab's walk on the screens) drew its first SLIDE — the paragraph alone, as in Slide mode — until the first
+    // turn of the wheel. In Scroll mode it opens the passage at the picked paragraph straight away (the page's own scroll),
+    // so what it shows is what Scroll reads like. When this tab's own walk is the shared one, the page shows that walk.
+    readonly property bool walkIsOurs: root.canBrowse && LiveOutputService.readingBudgetFitActive === true
+                                       && root.frame.walkOwner !== undefined && String(root.frame.walkOwner) !== ""
+                                       && String(LiveOutputService.readingSetName ?? "") === String(root.frame.walkOwner)
+    // (A page nobody can see — a show open over it — drives nothing: its follow moves the pane's selection and list.)
+    onVisibleChanged: if (root.visible) Qt.callLater(root.autoBrowse)
+    function autoBrowse() {
+        if (root.visible && root.canBrowse && !root.walkIsOurs && !designPreview.browseActive)
+            root.startBrowse()
+    }
+    // THE LIST AND THE LABEL FOLLOW THE PAGE. Once the page has settled on a place, the pane's list scrolls to the paragraph
+    // (verse) at the top of the view and the reference label names it ("Genesis 1:21"), as they do when a walk reads on.
+    // (The pick itself is NOT changed: that would start the page over.)
+    Timer { id: followTimer; interval: 90; onTriggered: root.followBrowse() }
+    function followBrowse() {
+        if (!root.visible || !designPreview.browseActive || !root.frame || typeof root.frame.browseFollow !== "function")
+            return
+        followGuard.restart()
+        designPreview.browseLabel = String(root.frame.browseFollow(designPreview.browseTopChar(),
+                                                                   designPreview.browseStartChar) ?? "")
+    }
+    Connections {
+        target: designPreview
+        function onBrowseTargetChanged() { followTimer.restart() }
+    }
+    // Starts over: the pick, the template, the mode or the walk changed under the page.
+    function restartBrowse(why) {
+        root.endBrowse()
+        Qt.callLater(root.autoBrowse)
+    }
+    onFrameChanged: root.restartBrowse("frame")
+    onCanBrowseChanged: root.restartBrowse("canBrowse")
+    onWalkIsOursChanged: root.restartBrowse("walkIsOurs")
+    Component.onCompleted: Qt.callLater(root.autoBrowse)
+    Connections {
+        target: root.frame
+        ignoreUnknownSignals: true
+        function onBrowseKeyChanged() { if (!followGuard.running) root.restartBrowse("browseKey") }
+        // A template or an option that decides how the text is laid out (not the paragraph the selection is on: the
+        // preview's blocks change with every paragraph the page follows, and are not a reason to start over).
+        function onLayoutKeyChanged() { root.restartBrowse("layout") }
+    }
+    Connections {
+        target: LiveOutputService
+        function onLineStepChanged() { root.restartBrowse("lineStep") }
+        function onReadingStageChanged() { root.restartBrowse("stage") }
+    }
 
     Rectangle {
         id: frameBox
@@ -41,13 +123,208 @@ Item {
         // frame is whole at every app scale and every window/column shape instead of losing its bottom to a
         // column narrower than the stage. The page is black, so the frame's spare edge reads as the page.
         DesignPreview {
+            id: designPreview
             anchors.fill: parent
-            blocks: root.frame ? (root.frame.blocks ?? []) : []
+            walkOwner: root.frame && root.frame.walkOwner !== undefined ? String(root.frame.walkOwner) : null
+            // While the page scrolls by itself it keeps the blocks it began with: the selection follows the paragraph in
+            // view, and the preview of THAT paragraph must not change the size and shape the text is laid out in.
+            blocks: (designPreview.browseActive && root.browseBlocks !== null)
+                    ? root.browseBlocks : (root.frame ? (root.frame.blocks ?? []) : [])
             background: root.frame ? (root.frame.background ?? "transparent") : "transparent"
             animateLineSteps: LiveOutputService.scrollMode
             // The pusher's own surface key: this page walks the very lines that tab's own preview walks.
             readingStyleId: root.frame ? String(root.frame.readingStyleId ?? "") : ""
             objectName: "selfTestCenterPreview"
+        }
+
+        // ---- THE MOUSE WHEEL ------------------------------------------------------------------------------------------
+        // A notch down is forward, up is back (frame.step): in the tab's Scroll walk on air that is the ‹ › line step,
+        // at the walk's own step speed, cursor speed and reading motion; otherwise it only BROWSES — the next slide of
+        // the preview, else the next paragraph or verse — and stages or sends nothing (the reader may just be looking).
+        // A touchpad's small deltas add up to a notch before anything moves.
+        WheelHandler {
+            id: lineWheel
+            objectName: "selfTestCenterPreviewWheel"
+            enabled: !root.empty && root.frame !== null && typeof root.frame.step === "function"
+            property real pending: 0
+            onEnabledChanged: { lineWheel.pending = 0; wheelPace.queued = 0 }
+            onWheel: (ev) => {
+                const d = ev.angleDelta.y !== 0 ? ev.angleDelta.y : ev.angleDelta.x
+                lineWheel.pending += d
+                while (Math.abs(lineWheel.pending) >= 120) {
+                    const direction = lineWheel.pending < 0 ? 1 : -1
+                    lineWheel.pending += direction * 120
+                    if (root.canBrowse && root.startBrowse())
+                        designPreview.browseBy(direction * 2)   // (the page's own scroll: two lines a notch)
+                    else
+                        wheelPace.add(direction)
+                }
+            }
+        }
+        // ONE PRESS PER GLIDE. Pressed at the wheel's own rate, a spin restarted each line's glide before it had
+        // finished — the reading jittered. The notches wait here instead and go out one ‹ › press at a time, a glide
+        // apart (the on-air tab's step speed), so the text rolls on smoothly. A long spin is held to a few lines
+        // ahead, and turning the wheel the other way drops what was still waiting the first way. Outside a Scroll walk
+        // a press is a whole paragraph or slide: one at a time, at most one waiting, so a spin cannot race through.
+        Timer {
+            id: wheelPace
+            property int queued: 0          // + forward, - back: presses still to make
+            readonly property int maxAhead: root.walking ? 4 : 1
+            repeat: true
+            function add(direction) {
+                if (wheelPace.queued !== 0 && Math.sign(wheelPace.queued) !== direction)
+                    wheelPace.queued = 0
+                wheelPace.queued = Math.max(-wheelPace.maxAhead, Math.min(wheelPace.maxAhead, wheelPace.queued + direction))
+                if (!wheelPace.running) {
+                    wheelPace.press()                         // the first notch moves at once
+                    wheelPace.interval = root.walking ? Math.max(60, LiveOutputService.readingStepMs()) : 260
+                    wheelPace.start()
+                }
+            }
+            function press() {
+                if (wheelPace.queued === 0 || !lineWheel.enabled) {
+                    wheelPace.queued = 0
+                    wheelPace.stop()
+                    return
+                }
+                const direction = wheelPace.queued > 0 ? 1 : -1
+                wheelPace.queued -= direction
+                root.frame.step(direction)   // (the tab's ‹ › press itself)
+            }
+            onTriggered: wheelPace.press()
+        }
+
+        // ---- WHERE YOU ARE IN THE PASSAGE (Scroll mode) -------------------------------------------------------------
+        // A slim bar down the right edge: the thumb is the part of the passage this page shows. Click or drag it and
+        // the PAGE goes there (its own scroll — see canBrowse); the walk, the tiles and the outputs are not touched.
+        // Until the page has scrolled by itself the thumb shows where the walk is (LiveOutputService.readingProgress).
+        Item {
+            id: progressBar
+            objectName: "selfTestCenterPreviewProgress"
+            // The page's own scroll when it has started (what the bar moves); else where the walk is, for looking at.
+            readonly property real at: root.browsing ? designPreview.browseAt : walkProgress.at
+            readonly property real view: root.browsing ? designPreview.browseView : walkProgress.view
+            readonly property real lines: root.browsing ? designPreview.browseLines : walkProgress.lines
+            readonly property var walkProgress: {
+                Deps.on(LiveOutputService.readingAbsoluteLine)
+                Deps.on(LiveOutputService.readingStageSerial)
+                const p = root.walking ? LiveOutputService.readingProgress() : ({})
+                return { at: Number(p.at ?? 0), view: Number(p.view ?? 0), lines: Number(p.lines ?? 0) }
+            }
+            readonly property bool shown: (root.browsing || root.walking) && progressBar.lines > 1
+            property bool dragging: false
+
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: 6
+            anchors.topMargin: 44        // (below the page's Close)
+            anchors.bottomMargin: 12
+            width: 8
+            visible: progressBar.shown
+            opacity: barHover.hovered || barPress.pressed ? 1 : 0.55
+            Behavior on opacity { NumberAnimation { duration: 140 } }
+
+            readonly property real thumbH: Math.max(24, height * Math.max(progressBar.view, 0.04))
+            function thumbYFor(fraction) {
+                // `at` is the top of the screen's part: the bottom of the track is reached at 1 - view.
+                const span = Math.max(1e-6, 1 - progressBar.view)
+                return Math.max(0, Math.min(height - thumbH, (height - thumbH) * fraction / span))
+            }
+            function fractionAt(y) {
+                const span = Math.max(1e-6, 1 - progressBar.view)
+                return Math.max(0, Math.min(1, (y - thumbH / 2) / Math.max(1, height - thumbH) * span))
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: width / 2
+                color: Theme.surface
+                opacity: 0.85
+            }
+            Rectangle {            // the thumb: the part of the passage this page shows now
+                width: parent.width
+                height: progressBar.thumbH
+                y: progressBar.thumbYFor(progressBar.at)
+                radius: width / 2
+                color: barHover.hovered || barPress.pressed ? Theme.accent : "#3a3f4d"
+                // (not while the pointer holds it: it must be under the pointer, not trailing it)
+                Behavior on y { enabled: !progressBar.dragging; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            }
+
+            PositionHoverArea {
+                id: barHover
+                anchors.fill: barPress
+                showCursor: true
+                clickEnabled: false
+            }
+            MouseArea {
+                id: barPress
+                // (a grab strip wider than the bar itself)
+                anchors.fill: parent
+                anchors.leftMargin: -8
+                anchors.rightMargin: -6
+                // THE PAGE FOLLOWS THE POINTER WHILE IT IS DRAGGED: the top of the view goes to the place under it, at
+                // once (the page's own scroll — nothing is staged and no tile or output moves).
+                onPressed: (mouse) => { progressBar.dragging = true; progressBar.seek(mouse.y) }
+                onPositionChanged: (mouse) => { if (pressed) progressBar.seek(mouse.y) }
+                onReleased: progressBar.dragging = false
+                onCanceled: progressBar.dragging = false
+            }
+            function seek(y) {
+                if (root.startBrowse())
+                    designPreview.browseToFraction(progressBar.fractionAt(y))
+            }
+        }
+
+        // ---- THE MODE TAG: SLIDE OR SCROLL, AT A GLANCE ------------------------------------------------------------
+        // Which mode the next pick (and the wheel, and ‹ ›) works in, top left of the page; lit in Scroll. A click
+        // switches it — the pushing tab's own choice (frame.toggleMode), the same as its toolbar's mode button.
+        Rectangle {
+            id: modeTag
+            objectName: "selfTestCenterPreviewMode"
+            readonly property bool scroll: root.frame !== null && root.frame.scrollMode === true
+            visible: !root.empty && root.frame !== null && root.frame.scrollMode !== undefined
+            anchors.left: parent.left; anchors.top: parent.top
+            anchors.leftMargin: 8; anchors.topMargin: 8
+            width: modeRow.implicitWidth + 16; height: 26
+            radius: height / 2
+            color: modeTag.scroll ? Qt.alpha(Theme.accent, 0.85) : Qt.rgba(0, 0, 0, 0.62)
+            border.width: 1
+            border.color: modeTag.scroll ? Theme.accentLight : Theme.border
+            opacity: tagHover.hovered || pageHover.hovered ? 1 : 0.8
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+            Row {
+                id: modeRow
+                anchors.centerIn: parent
+                spacing: 6
+                IconGlyph {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: modeTag.scroll ? "textLines" : "slide"
+                    color: Theme.controlInk
+                    width: 12; height: 12
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: modeTag.scroll ? qsTr("Scroll") : qsTr("Slide")
+                    color: Theme.controlInk
+                    font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.DemiBold
+                }
+            }
+            PositionHoverArea {
+                id: tagHover
+                anchors.fill: parent
+                showCursor: true
+                onClicked: if (root.frame && typeof root.frame.toggleMode === "function") root.frame.toggleMode()
+            }
+            // The tab's ONE Slide/Scroll switch (the toolbar button beside ‹ › is gone): say so on hover.
+            HoverDetail {
+                anchors.fill: parent
+                title: modeTag.scroll ? qsTr("Scroll mode") : qsTr("Slide mode")
+                detail: modeTag.scroll
+                        ? qsTr("The arrows scroll the passage. Click to switch to slides.")
+                        : qsTr("The arrows change slides. Click to scroll the passage instead.")
+            }
         }
 
         // Hover comes from the shared PositionHoverArea (the app's own pointer tracking), so the Close appears the

@@ -22,6 +22,9 @@ struct StoredOutput {
     bool fullscreenOutput = true;
     bool active = false;
     bool enabled = true;
+    // Paused from the monitor wall: stopped exactly like a switched-off output (enabled is false), but its tile stays
+    // on the wall, greyed on its last picture. Only Settings · Routing's switch takes the tile off the wall.
+    bool paused = false;
     std::string styleId;                       // "" = no style
     // "direct" shows this output's routed video bus full-frame; "compose"
     // renders the design and its independently assigned bus windows.

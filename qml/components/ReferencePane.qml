@@ -1384,11 +1384,6 @@ Item {
                 notes[key]()
         }
     }
-    // The sermon on screen, used (opened by a click, or put on air).
-    function noteChapterUsed() {
-        if (root.book)
-            root.noteSermonUsed(root.book.id, root.chapterNumber)
-    }
     // THE PARAGRAPHS READ: what has been picked on the open sermon is what the reader has
     // been through there — a single paragraph, a jumpy "1, 15, 16", or a stretch 23–30 (the
     // tab keeps them as runs, so a stretch is one entry; see readparts). Deferred like
@@ -1397,8 +1392,12 @@ Item {
     // typing "253" passes through 2 and 25 on the way — all of which used to be recorded. Only a
     // selection that is ON AIR (this tab's passage is the live one) is written; the on-air change below
     // calls this again, so a double-click or a single-click-live records the moment it lands.
+    // The sermon / chapter whose USE was noted for the current time on air ("<book>:<chapter>"; "" = off air).
+    property string usedOnAirKey: ""
     function notePartsRead() {
         const ad = root.adapter
+        if (!LiveOutputService.live)
+            root.usedOnAirKey = ""     // off air: the next go-live is a new use
         if (!(ad && ad.notePartsRead) || !root.book || root.selected.length === 0)
             return
         const ref = root.lineStepOwnerRef !== "" ? root.lineStepOwnerRef : root.referenceText
@@ -1408,6 +1407,17 @@ Item {
         const n = Number(root.chapterNumber)
         if (id === "" || !(n > 0))
             return
+        // ON AIR = USED (History, Frequently used). Noted HERE, where every way of going live meets — the ▶ button,
+        // Enter, a double-click on a paragraph, a single click with "click to go live", a ‹ › step into the next
+        // sermon. The double-click and single-click paths (pickRow → stageOutputPart) never called playPicked, so a
+        // service run that way recorded its reads and not one use: History and Frequently used stayed empty (the
+        // installed app's reader files: "read" filled, "usage":{} in both tabs). Once per sermon per time on air —
+        // a walk's every step lands here too, and must not count as forty uses.
+        const useKey = id + ":" + n
+        if (useKey !== root.usedOnAirKey) {
+            root.usedOnAirKey = useKey
+            root.noteSermonUsed(id, n)
+        }
         const numbers = root.selected.slice()
         // ONE NOTE PER SERMON, not one per selection: a walk's steps land inside the same 450 ms window, and a
         // note keyed by the selection made every step its own record write — a 30-step walk then ran 30
@@ -1629,11 +1639,19 @@ Item {
         return true
     }
 
+    // THE VERSE LIST'S TOP IS ITS originY, NOT 0. A ListView moves its origin as rows are measured (after a jump, or while
+    // hidden), and the top then sits at a negative position — a scroll clamped to "0 .. height" landed verse 1 on the END of
+    // the chapter (taking a show's slide, or the centre page following a pick, "scrolled Scripture to the end").
+    function listEndY() {
+        return versesFlick.originY + Math.max(0, versesFlick.contentHeight - versesFlick.height)
+    }
+    function clampListY(y) {
+        return Math.max(versesFlick.originY, Math.min(root.listEndY(), y))
+    }
     function revealRow(index) {
         if (index < 0 || index >= root.mainRows.length)
             return
         Qt.callLater(function () {
-            const maxY = Math.max(0, versesFlick.contentHeight - versesFlick.height)
             const row = versesFlick.itemAtIndex(index)
             const last = index === root.mainRows.length - 1
             // A ROW THAT IS ALREADY ON SCREEN IS NOT WORTH A JUMP — while there are rows BELOW it to fill the
@@ -1646,12 +1664,11 @@ Item {
             // occupied". The position is the row's own top, CLAMPED to the list's end, so the last rows come up
             // to the bottom edge and every row of the view is a row.
             if (row) {
-                versesFlick.contentY = (last ? Math.max(0, maxY)
-                                            : Math.min(Math.max(0, row.y), maxY))
+                versesFlick.contentY = last ? root.listEndY() : root.clampListY(row.y)
             } else {
                 versesFlick.positionViewAtIndex(index, ListView.Beginning)
                 Qt.callLater(function () {
-                    const endY = Math.max(0, versesFlick.contentHeight - versesFlick.height)
+                    const endY = root.listEndY()
                     if (versesFlick.contentY > endY)
                         versesFlick.contentY = endY
                 })
@@ -1693,9 +1710,7 @@ Item {
                     return
             }
             if (row) {
-                const targetY = Math.max(0, Math.min(
-                    versesFlick.contentHeight - versesFlick.height,
-                    row.y + row.height / 2 - versesFlick.height / 2))
+                const targetY = root.clampListY(row.y + row.height / 2 - versesFlick.height / 2)
                 centerRowScroll.to = targetY
                 centerRowScroll.restart()
                 root.followedRowIndex = index
@@ -1800,6 +1815,13 @@ Item {
         if (root.refillTriedFor === stamp)
             return
         root.refillTriedFor = stamp
+        // ON AIR IN SLIDE MODE, THE NEW CUT GOES OUT TOO. The list and the preview re-cut with a new "Max words per
+        // slide", but the part on air kept the old cut (30 words on air at a budget of 20) until something else
+        // re-sent it — switching "Divide" off and on looked like the fix. The paragraph is re-sent from its first part
+        // once the re-cut rows are in (see the restore below). Scroll mode needs nothing: the walk re-fits by itself.
+        const airRef = root.lineStepOwnerRef !== "" ? root.lineStepOwnerRef : root.referenceText
+        root.refillResendLive = LiveOutputService.live && !LiveOutputService.scrollMode
+            && !!(root.adapter.liveIsOurs && root.adapter.liveIsOurs(airRef))
         root.restorePicked = root.selected.slice()
         root.restoreRow = root.topRowIdentity()
         root.openChapter(root.chapterNumber, false)
@@ -1860,8 +1882,87 @@ Item {
         // per-tab knowledge; the pane's own tile hint reads the same property.
         readonly property string emptyText: (root.adapter && root.adapter.pickHint)
                                             ? String(root.adapter.pickHint) : qsTr("Pick a verse")
+        // THE WHEEL ON THE CENTRE PAGE, in Slide mode: it browses the preview's slides and paragraphs without staging or
+        // sending anything (browseStep).
+        function step(direction) { root.browseStep(direction) }
+        // ...and in Scroll mode the page scrolls the passage ITSELF — its own layout of these words, from the picked
+        // paragraph — so nothing is staged, nothing reaches a tile or an output. `browseKey` changes when the pick does:
+        // the page then starts over at the new one.
+        readonly property string browseKey: root.referenceText + "|" + root.selected.join(",")
+        // What decides how the page lays the passage out: the template shown and the fill options (not the selection).
+        readonly property string layoutKey: root.fillSignature + "|" + root.effectiveTemplateId
+        // The paragraph (verse) that begins at passage character `charOffset`: the selection moves to it (as it does when a
+        // walk reads on — so the list's highlight, this pane's own preview and its reference follow), the list scrolls to
+        // it, and its reference is returned for the page's label. The page ignores the change this makes to browseKey and
+        // to the preview's blocks (it holds its own copy while it scrolls), so it does not start over.
+        function browseFollow(charOffset, startChar) {
+            if (!root.book || !root.adapter)
+                return ""
+            const piece = root.pieceAtChapterOffset(Number(charOffset))
+            if (!piece)
+                return ""
+            // (first: the pane's own tile follows the same top line, at the same size — see syncTileScroll)
+            root.browseLook = { start: Number(startChar ?? charOffset), top: Number(charOffset), number: Number(piece.number) }
+            if (root.selected.length !== 1 || Number(root.selected[0]) !== Number(piece.number)) {
+                root.selected = [piece.number]
+                root.anchorVerse = piece.number
+            }
+            root.centerRow(piece.number, piece.partIndex ?? 0, true)
+            return String(root.adapter.reference(root.book.name, root.chapterNumber, [Number(piece.number)]) || "")
+        }
+        // The name this tab's own walk is staged under (its reference label is only drawn while THAT walk is the shared one).
+        readonly property string walkOwner: root.lineStepOwnerRef
+        function browsePassage() {
+            if (!root.book || root.selected.length === 0)
+                return null
+            const passage = root.chapterPassage()
+            const first = Math.min.apply(null, root.selected.map((n) => Number(n)))
+            const item = passage.items.find((it) => it.number === first && it.partIndex === 0)
+                         || passage.items.find((it) => it.number === first)
+            // `words`: the tab's Max words per slide — what the size is solved for, as for every Scroll surface
+            const prefix = root.adapter && root.adapter.optionsPrefix ? String(root.adapter.optionsPrefix) : ""
+            const words = Number(SettingsService.values[prefix + ".wordsPerSlide"] ?? 40)
+            return { text: passage.text, start: item ? item.start : 0, words: words > 0 ? words : 40 }
+        }
+        // The page's mode tag: Slide / Scroll, and a click switches it (this tab's own choice).
+        readonly property bool scrollMode: LiveOutputService.scrollMode
+        function toggleMode() { root.toggleScrollMode() }
     }
+    // ---- THE PANE'S PREVIEW TILE IN SCROLL MODE ---------------------------------------------------------------------
+    // It drew the picked paragraph as a SLIDE whatever the mode. In Scroll mode it shows what Scroll reads: the passage from
+    // the picked paragraph, laid out by the same own scroll as the centre page (DesignPreview's browse — nothing staged),
+    // and when the centre page is scrolling it sits on the same top line at the same size. When this tab's own walk is the
+    // shared one, the tile shows that walk, as before.
+    property var browseLook: null      // { start, top, number }: where the centre page's scroll is (see browseFollow)
+    readonly property bool tileWalkIsOurs: LiveOutputService.scrollMode && LiveOutputService.readingBudgetFitActive === true
+        && root.lineStepOwnerRef !== "" && String(LiveOutputService.readingSetName ?? "") === root.lineStepOwnerRef
+    function syncTileScroll() {
+        if (!root.visible)
+            return
+        const source = (LiveOutputService.scrollMode && !root.tileWalkIsOurs && root.selected.length > 0)
+            ? root.centerPreviewFrame.browsePassage() : null
+        if (!source || String(source.text) === "") {
+            paneScrollTile.endBrowse()
+            return
+        }
+        const look = root.browseLook
+        const followed = look !== null && root.selected.length === 1 && Number(root.selected[0]) === look.number
+        const start = followed ? look.start : source.start
+        const top = followed ? look.top : source.start
+        if (!paneScrollTile.browseActive || paneScrollTile.browseSource !== source.text
+                || paneScrollTile.browseStartChar !== start || paneScrollTile.browseWords !== source.words)
+            paneScrollTile.beginBrowse(source.text, start, source.words)
+        paneScrollTile.browseToChar(top)
+        const piece = root.pieceAtChapterOffset(paneScrollTile.browseTopChar())
+        paneScrollTile.browseLabel = piece
+            ? String(root.adapter.reference(root.book.name, root.chapterNumber, [Number(piece.number)]) || "") : ""
+    }
+
     signal centerPreviewRequested(var frame)   // the frame to show, or null to withdraw it
+    // The operator PRESSED Play on the preview tile: whatever show / template is open in the middle is closed so this page
+    // shows (the page was left behind it — remembered as open — and Play did nothing). Raising it on a tab switch does not
+    // close anything: that item was opened on purpose.
+    signal centerPreviewPlayed()
 
     // The page is a mode the operator leaves up, like the columns above: each tab keeps its own answer in the
     // settings store, so coming back to the tab - or restarting - puts the page back without re-picking anything.
@@ -1964,17 +2065,23 @@ Item {
     Connections {
         target: OutputListModel
         // Fires when the active output's style changes, when a style is saved, and
-        // when a template the style wears is edited.
-        function onActiveStyleChanged() { root.styleRevision++ }
+        // when a template the style wears is edited. The tab BUILDS its slides with the style's template when it
+        // names one (SlideBuilder::templateId), so the preview and the list are re-read with it too.
+        function onActiveStyleChanged() {
+            root.styleRevision++
+            root.engineRevision++
+            root.refillIfStale()
+        }
     }
     readonly property string outputStyleTemplateId: {
         root.styleRevision
         return (root.adapter && root.adapter.contentType)
             ? OutputListModel.activeStyleTemplateId(root.adapter.contentType) : ""
     }
+    // The tab's own pick (templateId) wins over the style's; "from style" only when it is the style's that is showing.
     readonly property bool templateFromOutputStyle: root.outputStyleTemplateId !== ""
-    // The template the pencil edits and the row names: the style's when it names
-    // one, else this tab's own pick (which is what reaches the output then).
+        && root.templateId === root.outputStyleTemplateId
+    // The template the pencil edits and the row names: the one the centre preview is drawn with.
     readonly property string effectiveTemplateId: root.templateFromOutputStyle ? root.outputStyleTemplateId : root.templateId
     readonly property string effectiveTemplateName: root.templateFromOutputStyle
         ? root.adapter.templateName(root.outputStyleTemplateId)
@@ -1996,6 +2103,7 @@ Item {
     // What the NEXT open puts back: the picked numbers, and the row that was on
     // screen (paragraph + piece — see topRowIdentity).
     property var restorePicked: []
+    property bool refillResendLive: false   // a re-cut started while this tab's paragraph was on air (Slide mode)
     property var restoreRow: null
     property bool rememberedSplit: false
     property bool hasRememberedSplit: false
@@ -2294,7 +2402,7 @@ Item {
             return
         }
         root.chapterLoading = true
-        versesFlick.contentY = 0
+        versesFlick.positionViewAtBeginning()   // (the top is originY, not 0 — see listEndY)
         root.followedRowIndex = -1
         if (root.adapter && root.adapter.chapterAsync) {
             root.adapter.chapterAsync(root.sourceId, bookId, number, token)
@@ -2340,6 +2448,13 @@ Item {
             const at = root.restoreRow
             root.restoreRow = null
             root.revealRemembered(at, picked)
+            if (root.refillResendLive) {
+                root.refillResendLive = false
+                if (picked.length > 0) {
+                    const first = Number(picked[0])
+                    Qt.callLater(() => root.stageOutputPart(first, 0))   // (once the preview holds the new parts)
+                }
+            }
         } else if (opened && root.chapterSelectLast && rows.length > 0) {
             const v = rows[rows.length - 1]
             root.selected = [v.number]
@@ -2843,6 +2958,91 @@ Item {
         return i === needle.length ? cite.slice(j) : ""
     }
 
+    // ---- THE TABLE'S TITLE SEARCH CORRECTS A MISSPELT WORD ---------------------------------------------------------
+    // The words of every sermon title, counted once per library listing.
+    property var titleWordCache: null
+    function titleWords() {
+        if (root.titleWordCache !== null && root.titleWordCache.books === root.books)
+            return root.titleWordCache.words
+        const words = {}
+        for (const b of root.books) {
+            for (const cite of (b.chapterTitles || [])) {
+                for (const w of (String(cite).toLowerCase().match(/[a-z]+/g) || []))
+                    words[w] = (words[w] || 0) + 1
+            }
+        }
+        root.titleWordCache = { books: root.books, words: words }
+        return words
+    }
+    // Edits between two short words (a swapped neighbouring pair counts as one).
+    function typoDistance(a, b) {
+        const d = []
+        for (let i = 0; i <= a.length; ++i) {
+            d.push([i])
+            for (let j = 1; j <= b.length; ++j) {
+                if (i === 0) {
+                    d[0].push(j)
+                    continue
+                }
+                let v = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+                if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1])
+                    v = Math.min(v, d[i - 2][j - 2] + 1)
+                d[i].push(v)
+            }
+        }
+        return d[a.length][b.length]
+    }
+    // The last word of `text` (still being typed, so a word's BEGINNING) put right: the nearest beginning of a title word
+    // that gives at least one title — fewest edits first; then a replaced or swapped letter over a missing or extra one;
+    // then the longer start in common with what was typed; then the most titles. Four letters or more (shorter ones are
+    // anyone's guess), letters only. Null when nothing near enough exists.
+    function correctTitleWord(text) {
+        const m = /([A-Za-z]{4,})$/.exec(text)
+        if (!m)
+            return null
+        const typed = m[1].toLowerCase()
+        const head = text.slice(0, text.length - m[1].length)
+        const allowed = typed.length <= 6 ? 1 : 2
+        const candidates = {}
+        for (const word in root.titleWords()) {
+            if (word[0] !== typed[0])
+                continue
+            for (const length of [typed.length, typed.length - 1, typed.length + 1]) {
+                const start = word.slice(0, length)
+                if (start.length < 3 || start === typed || candidates[start] !== undefined)
+                    continue
+                const edits = root.typoDistance(typed, start)
+                if (edits > allowed)
+                    continue
+                let common = 0
+                while (common < start.length && start[common] === typed[common])
+                    ++common
+                candidates[start] = { start: start, edits: edits, shape: start.length === typed.length ? 0 : 1, common: common }
+            }
+        }
+        const ranked = Object.keys(candidates).map((k) => candidates[k])
+            .sort((a, b) => (a.edits - b.edits) || (a.shape - b.shape) || (b.common - a.common))
+        let best = null
+        for (const c of ranked) {
+            if (best !== null && (c.edits !== best.edits || c.shape !== best.shape || c.common !== best.common))
+                break
+            const fixedText = head + c.start
+            const needle = fixedText.trim().toLowerCase()
+            const matches = []
+            for (const b of root.books) {
+                const titles = b.chapterTitles || []
+                for (let i = 0; i < b.chapters.length; i++) {
+                    const cite = String(titles[i] || "")
+                    if (cite !== "" && cite.toLowerCase().indexOf(needle) >= 0)
+                        matches.push({ book: b, index: i, cite: cite })
+                }
+            }
+            if (matches.length > 0 && (best === null || matches.length > best.matches.length))
+                best = { text: fixedText, matches: matches, edits: c.edits, shape: c.shape, common: c.common }
+        }
+        return best
+    }
+
     function suggest(text, sourceId) {
         const rows = []
         let completion = null
@@ -2908,6 +3108,12 @@ Item {
                 }
                 if (matches.length > 0)
                     return { rows: matches.map((m) => root.citeRow(m.book, m.index, m.cite)), complete: "" }
+                // NO TITLE HAS WHAT WAS TYPED: correct the word being typed to the nearest one the titles do have
+                // ("reva" -> "reve"), the box taking the correction as its text.
+                const fixed = root.correctTitleWord(String(text))
+                if (fixed)
+                    return { rows: fixed.matches.map((m) => root.citeRow(m.book, m.index, m.cite)), complete: "",
+                             replace: fixed.text, freeze: false }   // (not frozen: the next letter goes on the word)
             }
             return { rows: [], complete: "" }
         }
@@ -3148,7 +3354,7 @@ Item {
             root.chapterCursor = -1
             if (root.citationMatches.length > 0)
                 root.column = 2
-            return { rows: [], complete: res.complete || "" }
+            return { rows: [], complete: res.complete || "", replace: res.replace || "", freeze: res.freeze }
         }
         root.lastSuggestRows = []
         return { rows: [], complete: res.complete || "", replace: res.replace || "",
@@ -3502,8 +3708,13 @@ Item {
             const start = from === 0 ? 0 : matches[from].start
             const end = to < matches.length ? matches[to].start : text.length
             // A page that ends where a paragraph ends would carry that break as a
-            // trailing blank line; a space is the same one character and draws nothing.
-            pages.push({ body: text.slice(start, end).replace(/\n$/, " "), start: start })
+            // trailing blank line when drawn on its own; a space is the same one character and draws nothing.
+            // `paragraphEnd` remembers that it WAS a break: the pages are joined back into one passage
+            // (LiveOutputService::activatePendingTextSource), and there the break must be a break again — as a space
+            // the next paragraph's number ran on at the end of the line ("irregular. 4 Well, ...") instead of
+            // starting its own line at the left.
+            const body = text.slice(start, end)
+            pages.push({ body: body.replace(/\n$/, " "), start: start, paragraphEnd: body.endsWith("\n") })
         }
         const before = []
         for (let back = pivot; back > 0; ) {
@@ -3571,8 +3782,9 @@ Item {
     function playPicked() {
         if (!root.book || root.selected.length === 0)
             return
-        // A sermon that goes on air is used, whether or not it was clicked to get here.
-        root.noteChapterUsed()
+        root.adoptOwnScrollMode()
+        // (A sermon that goes on air is used — recorded when it LANDS on air, in notePartsRead, for this button
+        // and for every other way of going live alike; noting it here as well counted the ▶ button twice.)
         LiveOutputService.noteOperatorJump()
         const kind = root.adapter.contentType
         if (kind !== "" && !OutputListModel.activeStyleAllows(kind)) {
@@ -3609,13 +3821,52 @@ Item {
         root.refreshLiveFlowSlide()
     }
 
-    function stepAndPlay(direction) {
-        // SCROLL MODE: the arrows walk this pane's passage line by line. A boundary
-        // press stays in scroll mode instead of turning into a slide or passage jump.
+    // A PICK GOES OUT IN THIS TAB'S OWN MODE. Each reading tab keeps its Slide/Scroll choice ("<tab>.scrollWalk");
+    // a show's slide taken in between switches the wall to Slide (shows are Slide-only) without touching that
+    // choice — and the next pick here went out in Slide although the tab was left in Scroll. So the tab's own
+    // choice is put back right before it sends a pick (not saved: it IS the saved choice).
+    function adoptOwnScrollMode() {
+        const p = root.adapter ? String(root.adapter.optionsPrefix || "") : ""
+        const stored = p !== "" ? String(SettingsService.values[p + ".scrollWalk"] ?? "") : ""
+        if (stored === "scroll" || stored === "slide") {
+            const want = stored === "scroll"
+            if (LiveOutputService.scrollMode !== want) {
+                EngineBridge.log("info", "ReadScrollMode", "pick in " + p + ": its own mode back (" + stored + ")")
+                LiveOutputService.scrollMode = want
+            }
+        }
+    }
+    // SLIDE / SCROLL FROM THE TAB ITSELF (the centre page's mode tag): the wall's own
+    // toggle, saved as THIS tab's choice — the same key the wall adopts when the tab is shown.
+    function toggleScrollMode() {
+        const p = root.adapter ? String(root.adapter.optionsPrefix || "") : ""
+        const enabled = !LiveOutputService.scrollMode
+        LiveOutputService.scrollMode = enabled
+        if (p !== "")
+            SettingsService.setValue(p + ".scrollWalk", enabled ? "scroll" : "slide")
+        EventBus.notify(enabled
+            ? qsTr("Scroll mode on — the arrows move through the reading text.")
+            : qsTr("Slide mode on — the arrows change slides."),
+            "info", qsTr("Monitor"), "ui.monitor.mode")
+    }
+    // This tab's Scroll walk is the one on air (or staged): a ‹ › press there is a line of it.
+    function scrollWalkIsOurs() {
         const owned = LiveOutputService.live
             ? LiveOutputService.onAirTitle === root.lineStepOwnerRef
             : LiveOutputService.stagedIsOurs(root.lineStepOwnerRef)
-        if (LiveOutputService.scrollMode && root.scrollPiece && owned) {
+        return LiveOutputService.scrollMode && !!root.scrollPiece && owned
+    }
+    // THE CENTRE PAGE'S WHEEL IN SLIDE MODE: it only BROWSES — the preview's next slide, else the next paragraph or verse —
+    // and stages or sends nothing: the reader may just be looking for something. (In Scroll mode the page scrolls the
+    // passage itself: see the frame's browsePassage. It never moves the walk, the tiles or the outputs.)
+    function browseStep(direction) {
+        if (!root.stepSlide(direction, false))
+            root.step(direction)
+    }
+    function stepAndPlay(direction) {
+        // SCROLL MODE: the arrows walk this pane's passage line by line. A boundary
+        // press stays in scroll mode instead of turning into a slide or passage jump.
+        if (root.scrollWalkIsOurs()) {
             LiveOutputService.lineStep(direction)
             return
         }
@@ -3840,6 +4091,11 @@ Item {
     function followScrollWalkInner() {
         if (!root.scrollSourced || root.scrollPages.length === 0 || !root.followSelectorMoves)
             return
+        // ONLY THIS TAB'S OWN WALK MOVES ITS LIST. Another thing taken since (a show's slide, the other tab's passage) is
+        // the shared reading state now, and its character position means nothing in this chapter — read against it, the
+        // list ran off to the far end.
+        if (String(LiveOutputService.readingSetName ?? "") !== root.lineStepOwnerRef)
+            return
         const probe = EngineBridge.perfProbe
         const tp = probe ? EngineBridge.perfNow() : 0
         const passage = LiveOutputService.readingPassageChar()
@@ -3919,6 +4175,7 @@ Item {
     function stageOutputPart(number, partIndex) {
         if (!root.book || !root.adapter)
             return false
+        root.adoptOwnScrollMode()
         const pickT0 = Date.now()
         const kind = root.adapter.contentType
         if (kind !== "" && !OutputListModel.activeStyleAllows(kind)) {
@@ -5131,14 +5388,20 @@ Item {
                         glowColor: Theme.hoverBg
                     }
                 }
+                // A ROW SCROLLED OUT OF THE LIST IS NOT UNDER THE POINTER: the position-based hover knows nothing of the list's
+                // clip, so a row far above the list lit its tooltip over the centre page.
+                readonly property bool inView: verseRow.y + verseRow.height > versesFlick.contentY
+                                               && verseRow.y < versesFlick.contentY + versesFlick.height
                 PositionHoverArea {
                     id: verseHover
                     anchors.fill: parent
+                    visible: verseRow.inView
                     checkAncestors: false   // (rows inside a Flickable; no hover-gated visibility in the chain)
                     clickEnabled: false     // the DragSource below owns verse clicks and drags
                 }
                 HoverDetail {
                     anchors.fill: parent
+                    visible: verseRow.inView
                     alwaysDelay: true
                     title: verseRow.continuation
                            ? qsTr("%1-%2").arg(verseRow.verseNumber).arg(verseRow.partIndex)
@@ -6039,10 +6302,19 @@ Item {
                         color: "#000000"
                         clip: true
                         DesignPreview {
+                            id: paneScrollTile
                             anchors.fill: parent
+                            // Everything that decides what the Scroll tile shows (see syncTileScroll).
+                            readonly property string scrollSyncKey: [root.visible, LiveOutputService.scrollMode,
+                                root.tileWalkIsOurs, root.selected.join(","), root.referenceText, root.chapterNumber,
+                                root.chapterVerses.length, root.centerPreviewFrame.layoutKey,
+                                root.browseLook ? root.browseLook.top : -1].join("|")
+                            onScrollSyncKeyChanged: Qt.callLater(root.syncTileScroll)
+                            Component.onCompleted: Qt.callLater(root.syncTileScroll)
                             blocks: root.currentPreviewSlide ? root.currentPreviewSlide.blocks : root.preview.blocks
                             background: root.preview.background ?? "transparent"
                             animateLineSteps: LiveOutputService.scrollMode
+                            walkOwner: root.lineStepOwnerRef
                             // ITS OWN SURFACE, like every output tile: it measures its own column and
                             // wrap, and turns the shared character position into ITS line the way the
                             // outputs and the engine do (flowscroll::LineForChar). Unnamed, it borrowed
@@ -6103,7 +6375,11 @@ Item {
                                 }
                                 PositionHoverArea {
                                     anchors.fill: parent
-                                    onClicked: if (!root.centerPreviewOpen) root.toggleCenterPreview()
+                                    onClicked: {
+                                        if (!root.centerPreviewOpen)
+                                            root.toggleCenterPreview()
+                                        root.centerPreviewPlayed()   // a show / template covering the middle is closed first
+                                    }
                                 }
                             }
 
@@ -6163,13 +6439,13 @@ Item {
                             anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                             spacing: 0
 
-                            // back to the default (only when another one is chosen)
+                            // back to the default / the style's (only when this tab's own pick is showing)
                             Item {
-                                visible: !root.usingDefaultTemplate
+                                visible: !root.usingDefaultTemplate && !root.templateFromOutputStyle
                                 width: 36; height: 56
                                 IconGlyph { anchors.centerIn: parent; name: "close"; color: clearHover.hovered ? Theme.textPrimary : Theme.textSecondary; width: 10; height: 10 }
                                 HoverHandler { id: clearHover; cursorShape: Qt.PointingHandCursor }
-                                TapHandler { onTapped: root.adapter.setTemplate("") }
+                                TapHandler { onTapped: root.chooseTemplate("") }
                             }
                             // choose another scripture template
                             Item {
@@ -6182,7 +6458,7 @@ Item {
                             // edit it on the Edit screen
                             Rectangle {
                                 width: 46; height: 56; color: editHover.hovered ? Theme.hoverBg : Theme.windowBg
-                                IconGlyph { anchors.centerIn: parent; name: "penTool"; color: Theme.textPrimary; width: 14; height: 14 }
+                                IconGlyph { anchors.centerIn: parent; name: "edit"; color: Theme.textPrimary; width: 14; height: 14 }
                             HoverHandler { id: editHover; cursorShape: Qt.PointingHandCursor }
                             // Edits the template the OUTPUT is rendering this tab's content with —
                             // the style's family template when it has one, else this tab's own pick.
@@ -6203,7 +6479,7 @@ Item {
                     PanelButton {
                         visible: root.showUseDefaultTemplateButton && !root.usingDefaultTemplate && root.selected.length > 0 && !root.preview.hasValues
                         text: qsTr("Use default template")
-                        onClicked: root.adapter.setTemplate("")
+                        onClicked: root.chooseTemplate("")
                     }
                 }
 
@@ -6406,6 +6682,12 @@ Item {
     }
 
     // ---- the template chooser ------------------------------------------------------------------------------------------------------
+    // A PICK (or "" = back to following the output style's template) changes the CENTRE PREVIEW only: it is the tab's own
+    // setting, which SlideBuilder::templateId reads before the style's. The outputs draw with their style's template and
+    // never see it.
+    function chooseTemplate(key) {
+        root.adapter.setTemplate(key)
+    }
     function openTemplateMenu() {
         const categoryNames = {}
         for (const c of TemplateLibraryService.categories) categoryNames[c.id] = c.name
@@ -6425,7 +6707,7 @@ Item {
         contentTypeLabel: qsTr("All")
         onApplied: (tpl) => {
             templatePicker.open = false
-            root.adapter.setTemplate(tpl.key === root.adapter.defaultTemplateId() ? "" : tpl.key)
+            root.chooseTemplate(tpl.key === root.adapter.defaultTemplateId() ? "" : tpl.key)
         }
         onCancelled: templatePicker.open = false
     }

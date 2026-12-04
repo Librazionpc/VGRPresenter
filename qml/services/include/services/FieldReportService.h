@@ -88,6 +88,7 @@ public:
         // WHAT WENT WRONG since the last row, counted from the log before its level floor (see LogTap.hpp): so the
         // shipped app's quiet log still counts what it does not keep. Each line counts once, in the first that fits:
         int hangs = 0;              // the hang watchdog fired (the interface stopped for seconds)
+        int pcFreezes = 0;          // the PC froze, not the app: Windows did not run the process for seconds (PcFreeze)
         int scrollIssues = 0;       // a reading step held (no line table yet) or refused for a reason other than the end
         int outputIssues = 0;       // an NDI send too slow, an output well short of its rate, a live feed that stalled
         int errors = 0;             // any other error line
@@ -127,7 +128,7 @@ private:
     int freezes_ = 0;
     int stalls_ = 0;
     // This session's problem totals (interface thread; summed from the rows) — what the summary's table leads with.
-    struct Totals { int stalls = 0, freezes = 0, hangs = 0, scroll = 0, output = 0, errors = 0, warnings = 0; };
+    struct Totals { int stalls = 0, freezes = 0, hangs = 0, pcFreezes = 0, scroll = 0, output = 0, errors = 0, warnings = 0; };
     Totals totals_;
     QStringList pendingEvents_;
     bool lastLive_ = false;

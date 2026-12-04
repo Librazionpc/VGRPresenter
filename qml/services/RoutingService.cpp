@@ -279,8 +279,11 @@ void RoutingService::rebuildRows()
             entry.insert(QStringLiteral("res"), outputs->data(index, OutputListModel::ResRole).toString());
             entry.insert(QStringLiteral("styleId"),
                          outputs->data(index, OutputListModel::StyleIdRole).toString());
+            // ON here means "has a tile on the wall": a PAUSED output (stopped from the wall, tile kept) is still on —
+            // this switch is the one that takes the tile off (OutputListModel::setEnabled).
             entry.insert(QStringLiteral("enabled"),
-                         outputs->data(index, OutputListModel::EnabledRole).toBool());
+                         outputs->data(index, OutputListModel::EnabledRole).toBool()
+                             || outputs->data(index, OutputListModel::PausedRole).toBool());
             entry.insert(QStringLiteral("screen"), screen);
             entry.insert(QStringLiteral("system"), false);
             const auto caps = CapsFor(kind).caps;

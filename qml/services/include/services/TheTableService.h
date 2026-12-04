@@ -194,7 +194,8 @@ private:
     explicit TheTableService(QObject *parent = nullptr);
 
     SlideBuilder::ChapterKey chapterKey(const QString &bookId, int chapter) const;
-    std::optional<SlideBuilder::WarmSlides> warmFor(const QString &bookId, int chapter, int number) const;
+    // `forOutput`: see ScriptureService::warmFor.
+    std::optional<SlideBuilder::WarmSlides> warmFor(const QString &bookId, int chapter, int number, bool forOutput = false) const;
     mutable bool warmServeLogged_ = false;
     mutable bool warmMissLogged_ = false;
 

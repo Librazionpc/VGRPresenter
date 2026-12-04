@@ -139,9 +139,15 @@ std::string SceneBuilder::StyledSceneIdFor(const Presentation& p, const Slide& s
                                            const OutputStyleSpec& style,
                                            rendering::Size sceneSize) {
     size_t familyIdx = SlideRules::FamilyTemplateSlot(SlideRules::ContentType(s));
-    const std::string &famKey = familyIdx < 4 ? style.familyTemplateKeys[familyIdx]
-                                              : std::string();
-    const uint64_t famHash = familyIdx < 4 && !style.familyTemplateBlocks[familyIdx].empty()
+    // A SHOW CATEGORY'S OWN TEMPLATE DRAWS INSTEAD OF THE FAMILY'S (ComposeSlide), so it is what names the scene:
+    // without this, changing that template — or editing its design — kept the id, and every output with its own
+    // pass (the Lower Third NDI) went on drawing the cached old picture while the monitor tiles recomposed.
+    const OutputStyleSpec::ShowCategoryTemplate* category = ShowCategoryTemplateFor(s, style);
+    const std::string famKey = category ? "cat:" + category->templateKey
+                             : familyIdx < 4 ? style.familyTemplateKeys[familyIdx]
+                                             : std::string();
+    const uint64_t famHash = category ? HashBlocks(category->blocks)
+                           : familyIdx < 4 && !style.familyTemplateBlocks[familyIdx].empty()
                                  ? HashBlocks(style.familyTemplateBlocks[familyIdx])
                                  : 0;
     std::string id = SceneIdFor(p, s) + std::format("@s:{}_{}_{}_{}_{:016x}_{}_{:016x}",
