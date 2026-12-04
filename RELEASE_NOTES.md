@@ -4,10 +4,6 @@
 
 ## What Is New
 
-- **A cleaner Edit screen.** The editing panels now look like the right-click menu: the same typeface at a size that is
-  easy to read, roomier rows and buttons, rounded cards and a colour for each kind of icon. **Items**, **Text**,
-  **Media** and **Slide** are tabs with icons, and the **+** button opens a list you read from top to bottom, with
-  **Media** opening Picture, Video and Audio.
 - **Search the Bible from The Table, and The Table from Scripture.** When the preacher moves from a sermon to a verse,
   stay where you are and type. In The Table, type a passage — "mark 4 35", no colon needed — and a **Scripture** line
   appears: press Enter to open it in Scripture with the verse selected, and Enter again to put it on screen. In
@@ -60,11 +56,14 @@
 
 ## Improvements
 
+- **A cleaner Edit screen.** The editing panels now look like the right-click menu: the same typeface at a size that is
+  easy to read, roomier rows and buttons, rounded cards and a colour for each kind of icon. **Items**, **Text**,
+  **Media** and **Slide** are tabs with icons, and the **+** button opens a list you read from top to bottom, with
+  **Media** opening Picture, Video and Audio.
 - **Icons sit straight.** Many icons across the app were drawn a little low and to the right of the words beside
   them — the **T** of the Text tab, the alignment buttons, the menus. They are now centred, the Edit tabs' icons are
   one size, the side panel's tabs and cards share the same margins, and two icons that were broken are back:
   **Paste** in the right-click menu and the **Transform** card's.
-
 - **The window keeps answering on a busy laptop.** With several outputs live and other programs running, the window
   used to freeze for one to three seconds at a time. Those long freezes are gone: the app's own window now gets the
   computer's attention first, outputs that have no screen of their own no longer redraw an invisible picture on every
