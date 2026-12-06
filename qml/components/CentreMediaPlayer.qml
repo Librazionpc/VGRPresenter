@@ -10,8 +10,9 @@ import VGRPresenterUI
 // page shows its Close: only under the pointer. The button plays (takes it on air) or, while a video
 // plays, pauses. Seeking, mute and Clear belong to the monitor wall's transport and buttons.
 //
-// Wide media is shown whole; upright media fills the page (cropped to its shape). A fit the operator
-// chose for the file wins, and the outputs keep their own fit. On air it shows the program's own
+// Media is shown whole, wide or upright (a portrait picture stands in the middle of the page with the
+// page's colour at its sides, never cropped to fill it). A fit the operator chose for the file wins, and
+// the outputs keep their own fit. On air it shows the program's own
 // picture through the shared live surfaces, so nothing is decoded twice.
 Item {
     id: root
@@ -87,17 +88,7 @@ Item {
             root.take()
     }
 
-    // How the picture lies on this page: whole when it is wide, filling it when it is upright, unless
-    // the operator chose a fit for this file. The shape is read from the file's small picture, which
-    // stays loaded while the file is on air.
-    Image {
-        id: shape
-        visible: false
-        asynchronous: true
-        source: (root.isVideo || root.isPicture) && root.path !== ""
-                ? "image://mediathumb/250/-1/" + encodeURIComponent(root.path) : ""
-    }
-    readonly property bool upright: shape.status === Image.Ready && shape.implicitHeight > shape.implicitWidth
+    // How the picture lies on this page: whole, unless the operator chose a fit for this file.
     property int fitPulse: 0
     Connections {
         target: MediaLibraryService
@@ -107,14 +98,14 @@ Item {
         Deps.on(root.fitPulse)
         return !root.isFile || root.path === "" ? "" : MediaLibraryService.itemFit(root.path)
     }
-    readonly property string pageFit: root.storedFit !== "" ? root.storedFit : root.upright ? "cover" : "contain"
+    readonly property string pageFit: root.storedFit !== "" ? root.storedFit : "contain"
 
     // A sound's level, 0-100: the playing file's own, or the loudest of the bus's metered inputs.
     function soundPeak(channel) {
         let labels = []
         if (root.isBus)
             labels = root.audioLabels
-        else if (root.onAir && root.isAudio)
+        else if (root.onAir && root.isAudio && root.playing)   // a paused file has no level
             labels = [LiveOutputService.mediaMeterLabel]
         if (labels.length === 0)
             return 0
@@ -132,12 +123,18 @@ Item {
 
     // ---- the page and its picture -------------------------------------------
     // (a plain black frame: nothing is composed here, the surfaces below are the picture)
-    readonly property var stageFrame: ({ blocks: [], background: "#000000", empty: false })
+    // A sound, a bus, a file that is gone, a feed that is not previewing: nothing to letterbox, so the page
+    // wears the app's own pane colour; a picture or a video keeps its black.
+    readonly property bool plainPage: isBus || isAudio || missing || (isFeed && !onAir && !feedPreviewing)
+    // (the centre's own colour: the one the home page behind it wears — see VGRPresenterMainScreen)
+    readonly property color pageColor: plainPage ? Theme.windowBg : "#000000"
+    readonly property var stageFrame: ({ blocks: [], background: String(pageColor), empty: false })
 
     CenterPreviewPage {
         id: page
         anchors.fill: parent
         frame: root.stageFrame
+        pageColor: root.pageColor
         edgeToEdge: true
         previewName: "selfTestCentreMediaPreview"
         onCloseRequested: root.closeRequested()
@@ -204,9 +201,8 @@ Item {
                     visible: !root.missing
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: Math.max(44, Math.min(92, stage.height * 0.3)); height: width; radius: width / 2
-                    color: Qt.alpha(Theme.accent, artPress.hovered ? 0.32 : 0.18)
-                    border.width: 1
-                    border.color: Theme.accent
+                    // No circle around it: the glyph is the button.
+                    color: "transparent"
                     // What can be played from here: anything off air, and a sound file on air (pause).
                     readonly property bool pressable: !root.isBus && (!root.onAir || root.isAudio)
                     IconGlyph {
@@ -214,9 +210,10 @@ Item {
                         name: root.isBus ? "volume2"
                               : art.pressable && page.pageHovered ? (root.playing ? "pause" : "play")
                               : root.isFeed ? "camera" : "music"
-                        color: Theme.controlInk
+                        color: Theme.textPrimary
+                        opacity: art.pressable && !artPress.hovered ? 0.8 : 1
                         fit: true
-                        width: art.width * 0.36; height: width
+                        width: art.width * 0.55; height: width
                     }
                     PositionHoverArea {
                         id: artPress
@@ -241,13 +238,61 @@ Item {
                     wrapMode: Text.WordWrap
                     font.family: Theme.fontFamily; font.pixelSize: Theme.textSm
                 }
+                // A bus's sound (it has no file of its own playing here): its inputs' level.
                 Column {
-                    visible: ((root.onAir && root.isAudio) || root.audioLabels.length > 0) && stage.height > 200
+                    visible: root.isBus && root.audioLabels.length > 0 && stage.height > 200
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: Math.min(parent.width, 280)
                     spacing: 5
                     LevelTrack { width: parent.width; height: 5; value: root.soundPeak(0) }
                     LevelTrack { width: parent.width; height: 5; value: root.soundPeak(1) }
+                }
+            }
+
+            // ---- A SOUND FILE'S WAVE: the spectrum of what the player is playing right now, one bar per pitch
+            // band, magenta (low) to blue (high), along the whole bottom edge of the page. It is as tall as a
+            // quarter of the page, so it grows with the app's scale like the page does, and it falls to the
+            // floor when the file is paused. ----
+            Item {
+                id: wave
+                objectName: "selfTestCentreWave"
+                visible: root.isAudio && !root.missing
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: Math.max(40, stage.height * 0.26)
+                readonly property int bands: 48
+                readonly property real gap: Math.max(2, width / 480)
+                readonly property real barW: (width - (bands - 1) * gap) / bands
+                property var levels: []
+                Timer {
+                    interval: 33
+                    repeat: true
+                    running: wave.visible && root.onAir
+                    onTriggered: {
+                        const raw = root.playing ? LiveOutputService.mediaSpectrum() : []
+                        const old = wave.levels
+                        const next = []
+                        for (let i = 0; i < wave.bands; ++i) {
+                            const v = i < raw.length ? Number(raw[i]) : 0
+                            const fall = (old[i] || 0) * 0.84 - 0.004
+                            next.push(Math.max(v, fall, 0))
+                        }
+                        wave.levels = next
+                    }
+                }
+                Repeater {
+                    model: wave.bands
+                    Rectangle {
+                        required property int index
+                        readonly property real t: index / (wave.bands - 1)
+                        x: index * (wave.barW + wave.gap)
+                        width: wave.barW
+                        height: Math.max(2, (wave.levels[index] || 0) * wave.height)
+                        y: wave.height - height
+                        radius: 1
+                        color: Qt.rgba(0.92 - 0.78 * t, 0.0, 0.58 + 0.2 * t, 1)
+                    }
                 }
             }
 

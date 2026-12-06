@@ -59,6 +59,7 @@ Column {
     readonly property real letterSpacing: MetadataFields.letterSpacing(root.meta)
     readonly property real wordSpacing: MetadataFields.wordSpacing(root.meta)
     readonly property bool oneLine: MetadataFields.oneLine(root.meta)
+    readonly property bool scrollFill: MetadataFields.scrollFill(root.meta)
 
     readonly property color sectionHue: "#e490c9"
 
@@ -446,8 +447,8 @@ Column {
         iconColor: "#8ee59a"
         hasChanges: Math.abs(root.lineHeight - 1) > 0.001
                   || Math.abs(root.lineSpacing) > 0.001
-                  || root.hasLineBg || root.lineRadius > 0
-        onResetRequested: root.resetMeta({ lineHeight: 0, lineSpacing: 0, lineBg: "", lineRadius: 0 })
+                  || root.hasLineBg || root.lineRadius > 0 || !root.scrollFill
+        onResetRequested: root.resetMeta({ lineHeight: 0, lineSpacing: 0, lineBg: "", lineRadius: 0, scrollFill: true })
 
         Row {
             width: parent.width
@@ -474,6 +475,46 @@ Column {
                 maxValue: 500
                 showSlider: true
                 onMoved: (v) => root.setMetaDiscrete("lineSpacing", v)
+            }
+        }
+
+        Item {
+            id: scrollFillRow
+            width: parent.width
+            height: 24
+
+            Rectangle {
+                id: scrollFillBox
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: 18; height: 18; radius: 5
+                color: root.scrollFill ? Theme.accent : (scrollFillArea.hovered ? Theme.hoverBg : Theme.inset)
+                border.width: 1
+                border.color: root.scrollFill ? Theme.accent : Theme.border
+                Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
+
+                IconGlyph {
+                    anchors.centerIn: parent
+                    visible: root.scrollFill
+                    name: "check"
+                    color: Theme.controlInk
+                    width: 12; height: 12
+                }
+            }
+            Text {
+                anchors.left: scrollFillBox.right
+                anchors.leftMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Scroll fills the box")
+                color: Theme.textPrimary
+                font.family: Theme.editFont
+                font.pixelSize: 14
+            }
+            PositionHoverArea {
+                id: scrollFillArea
+                anchors.fill: parent
+                checkAncestors: false
+                onClicked: root.setMetaDiscrete("scrollFill", !root.scrollFill)
             }
         }
 

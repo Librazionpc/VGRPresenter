@@ -313,6 +313,8 @@ void RoutingService::rebuildRows()
             entry.insert(QStringLiteral("showMedia"),
                          outputs->data(index, OutputListModel::MediaGateRole).toBool());
             entry.insert(QStringLiteral("audioBuses"), audioList);
+            // The wire from this output to the Speakers card: its sound is heard on them.
+            entry.insert(QStringLiteral("onSpeakers"), speakerLinks_.value(node, false));
             QVariantList feeds;
             for (const QString &screenNode : screenFeeds_.value(node)) {
                 const int screenRow = rowOfNode.value(screenNode, -1);
@@ -511,6 +513,72 @@ bool RoutingService::mediaCanReachAnyOutput() const
     return false;
 }
 
+QStringList RoutingService::mediaAudioOutputsWithoutSpeakerRoute() const
+{
+    // The media outputs whose wire to the Speakers is not drawn: a file playing there is not heard here.
+    QStringList missing;
+    for (const QVariant &value : rows_) {
+        const QVariantMap row = value.toMap();
+        if (row.value(QStringLiteral("system")).toBool()
+            || !row.value(QStringLiteral("enabled")).toBool()
+            || !row.value(QStringLiteral("acceptsVideo")).toBool()
+            || !row.value(QStringLiteral("showMedia")).toBool()
+            || row.value(QStringLiteral("onSpeakers")).toBool())
+            continue;
+        const QString name = row.value(QStringLiteral("name")).toString();
+        if (!name.isEmpty())
+            missing.append(name);
+    }
+    return missing;
+}
+
+bool RoutingService::mediaAudioRoutedToSpeakers() const
+{
+    // A played file is heard on the speakers only while an output that carries it is wired to them.
+    for (const QVariant &value : rows_) {
+        const QVariantMap row = value.toMap();
+        if (!row.value(QStringLiteral("system")).toBool()
+            && row.value(QStringLiteral("enabled")).toBool()
+            && row.value(QStringLiteral("showMedia")).toBool()
+            && row.value(QStringLiteral("onSpeakers")).toBool())
+            return true;
+    }
+    return false;
+}
+
+void RoutingService::setOutputOnSpeakers(int outputRow, bool linked)
+{
+    auto *outputs = OutputListModel::instance();
+    if (!outputs || outputRow < 0 || outputRow >= outputs->rowCount()) {
+        reportRefused(QStringLiteral("that output is not on the board"));
+        return;
+    }
+    const QModelIndex index = outputs->index(outputRow);
+    const QString node = nodeIdFor(outputs->data(index, OutputListModel::IdRole).toString(),
+                                   outputs->data(index, OutputListModel::KindRole).toString());
+    if (speakerLinks_.value(node, false) == linked)
+        return;
+    speakerLinks_.insert(node, linked);   // the card follows the click; the graph confirms below
+    rebuildRows();
+    ++revision_;
+    emit routingChanged();
+
+    vgr::EngineWorker::instance().runOffThread([this, node, linked] {
+        auto &graph = bps::production::ProductionEngine::Instance().Graph();
+        const std::string id = node.toStdString();
+        if (!graph.HasNode(id)) {
+            reportRefused(QStringLiteral("that output is not ready yet"));
+            vgr::EngineWorker::onInterfaceThread(this, [this] { refresh(); });
+            return;
+        }
+        const auto result = graph.SetMeta(id, bps::production::kOnSpeakersMeta, linked ? "1" : "0");
+        if (!result.ok())
+            reportRefused(QStringLiteral("could not change the speaker link: %1")
+                              .arg(QString::fromStdString(result.error().message)));
+        vgr::EngineWorker::onInterfaceThread(this, [this] { refresh(); });
+    });
+}
+
 bool RoutingService::acceptsSignal(int outputRow, const QString &kind) const
 {
     const QString k = kind.trimmed().toLower();
@@ -552,6 +620,7 @@ void RoutingService::refresh()
     vgr::EngineWorker::instance().runOffThread([this, specs, fallbackSpeakerEnabled] {
         using namespace bps::production;
         QHash<QString, QPair<QString, QString>> found;
+        QHash<QString, bool> onSpeakers;   // output node → its sound is wired to the Speakers
         auto &graph = ProductionEngine::Instance().Graph();
 
         QStringList wanted;
@@ -647,6 +716,14 @@ void RoutingService::refresh()
                 const auto media = nodeInfo.value().meta.find(kMediaOutputMeta);
                 if (media == nodeInfo.value().meta.end() || media->second != wantMedia)
                     (void)graph.SetMeta(nodeId, kMediaOutputMeta, wantMedia);
+                // THE WIRE TO THE SPEAKERS: the choice the operator made (kOnSpeakersMeta), else the
+                // default — a screen with no audio device of its own is heard there, nothing else is.
+                const auto link = nodeInfo.value().meta.find(kOnSpeakersMeta);
+                if (link != nodeInfo.value().meta.end()
+                    && (link->second == "1" || link->second == "0"))
+                    onSpeakers.insert(spec.nodeId, link->second == "1");
+                else
+                    onSpeakers.insert(spec.nodeId, wantLocal == "1");
             }
 
             auto cfg = graph.GetOutputConfig(nodeId);
@@ -765,7 +842,8 @@ void RoutingService::refresh()
         if (const auto speaker = graph.GetNode(kSpeakersNodeId); speaker.ok())
             speakerEnabled = speaker.value().enabled;
 
-        vgr::EngineWorker::onInterfaceThread(this, [this, found, specs, wiredVideo, wiredAudio, feeds, speakerEnabled] {
+        vgr::EngineWorker::onInterfaceThread(this, [this, found, specs, wiredVideo, wiredAudio, feeds, speakerEnabled, onSpeakers] {
+            speakerLinks_ = onSpeakers;
             assignments_ = found;
             videoBuses_ = wiredVideo;
             audioBuses_ = wiredAudio;

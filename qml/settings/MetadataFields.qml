@@ -457,4 +457,9 @@ QtObject {
     function oneLine(meta) {
         return meta ? meta.oneLine === true : false
     }
+    // SCROLL FILLS THE BOX (default on): a scrolling page shares the slack below its last whole line out between the lines,
+    // so the text uses the whole text box the template defines. A template turns it off to keep its line spacing exactly.
+    function scrollFill(meta) {
+        return meta ? meta.scrollFill !== false : true
+    }
 }

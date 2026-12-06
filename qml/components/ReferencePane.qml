@@ -1630,6 +1630,16 @@ Item {
         return true
     }
 
+    // select a row the way a click does, without staging it (Enter then plays the selection).
+    function selfTestSelectRow(index) {
+        const row = versesFlick.itemAtIndex(index)
+        if (!row)
+            return false
+        const n = Number(row.verseNumber)
+        root.selectVerse(n, false, false)
+        return true
+    }
+
     // HARNESS: a real single click on a row (the click only — what a finger does while something is on air).
     function selfTestClickRow(index) {
         const row = versesFlick.itemAtIndex(index)
@@ -3849,30 +3859,24 @@ Item {
                             "warning", qsTr("On air"), "live.style.gate")
             return
         }
+        // ONE PICK ROUTE. Enter / Play picks the piece the pane is showing (else the selection's first) and hands it to
+        // stageOutputPart — the same function a click and a double-click use — so the slide set, the passage's start and
+        // the reference the outputs are told are built in one place. (This used to send the whole chapter's set with its
+        // own start piece, and the outputs then sat differently from a click's pick.)
         const previewed = root.previewSlides[root.previewSlideIndex]
         const shownParts = (previewed && previewed.parts) || []
         const inPick = shownParts.length > 0
             && shownParts.every((p) => root.selected.indexOf(Number(p.number)) >= 0)
-        if (inPick && root.playSlideAt(root.previewSlideIndex))
-            return
         const slides = root.buildSlides()
         if (slides.length === 0)
             return
-        const first = ((slides[0] && slides[0].parts) || [])[0]
-        if (first)
-            root.operatorPiece = { number: Number(first.number),
-                                   part: Number(first.partIndex ?? 0) }
-        root.lineStepOwnerRef = root.referenceText
-        if (first && root.sendScrollPick(root.referenceText, slides, 0, slides, 0,
-                                         first.number, first.partIndex ?? 0)) {
-            root.refreshLiveFlowSlide()
+        const first = inPick ? shownParts[0] : ((slides[0] && slides[0].parts) || [])[0]
+        if (first && root.stageOutputPart(Number(first.number), Number(first.partIndex ?? 0)))
             return
-        }
+        // Nothing here can be read as a passage piece (content without parts): the plain go-live of the whole selection.
+        root.lineStepOwnerRef = root.referenceText
         root.goLiveRequested(root.referenceText, slides)
-        if (first)
-            root.rememberPick(slides, 0, first.number, first.partIndex ?? 0)
-        else
-            root.scrollPiece = null
+        root.scrollPiece = null
         if (LiveOutputService.scrollMode)
             root.ensureScrollSource()
         root.refreshLiveFlowSlide()
@@ -4211,7 +4215,7 @@ Item {
             return
         const ref = String(root.adapter.reference(root.book.name, root.chapterNumber, [Number(number)]) || "")
         if (ref !== "")
-            LiveOutputService.setWalkReference(ref)
+            LiveOutputService.setWalkReference(ref, String(number))
     }
 
     function playSlideAt(index) {

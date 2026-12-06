@@ -45,8 +45,8 @@ Item {
         onExited: TipService.hide(root)
     }
 
-    onTitleChanged: refreshTip()
-    onDetailChanged: refreshTip()
+    // (the joined text, not title and detail: their handlers can run before it has followed them)
+    onTipTextChanged: refreshTip()
     onTipEnabledChanged: refreshTip()
     function refreshTip() {
         if (!tipArea.hovered)

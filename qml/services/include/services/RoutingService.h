@@ -70,6 +70,15 @@ public:
     // Can the media layer reach ANY enabled video output right now? Asked BEFORE a take: a file nothing
     // can receive is refused up front instead of being started and pulled back down.
     Q_INVOKABLE bool mediaCanReachAnyOutput() const;
+    // THE WIRE FROM AN OUTPUT TO THE SPEAKERS (Settings · Routing): the sound that output carries — its
+    // audio buses, and the played file when it carries media — is heard on the speakers only while this
+    // is on. Stored on the output's graph node (kOnSpeakersMeta), so it is saved with the routing.
+    Q_INVOKABLE void setOutputOnSpeakers(int outputRow, bool linked);
+    // A played file is heard on the speakers only while an enabled output that carries media is wired to
+    // them; leave every such wire off and the speakers stay silent for media.
+    Q_INVOKABLE bool mediaAudioRoutedToSpeakers() const;
+    // The enabled media outputs that are not wired to the speakers (for the notice).
+    Q_INVOKABLE QStringList mediaAudioOutputsWithoutSpeakerRoute() const;
 
     Q_INVOKABLE void refresh();
 
@@ -149,6 +158,8 @@ private:
     QHash<QString, QVector<int>> videoBuses_;
     QHash<QString, QVector<int>> audioBuses_;
     QHash<QString, QString> audioTrouble_;
+    // output nodeId → wired to the Speakers (the node's kOnSpeakersMeta, or its default), published by the worker.
+    QHash<QString, bool> speakerLinks_;
     QVariantList rows_;
     int revision_ = 0;
     bool loggedFirstSync_ = false;

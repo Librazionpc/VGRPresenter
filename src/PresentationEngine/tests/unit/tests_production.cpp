@@ -1111,7 +1111,8 @@ void TestProductionOutputSignalEdges() {
 namespace {
 class DisplayAudioFixture {
 public:
-    DisplayAudioFixture(bool onSpeakers, bool onDisplay, bool displayPlaysLocally) : g()
+    DisplayAudioFixture(bool onSpeakers, bool onDisplay, bool displayPlaysLocally,
+                        const char *speakerLink = nullptr) : g()
     {
         (void)g.AddBus("bus:3#a", "Program", pr::BusRole::Custom, pr::SignalType::Audio);
         // -6 dB, so a bus summed TWICE is visibly louder instead of being hidden by
@@ -1135,6 +1136,8 @@ public:
         (void)g.AddOutput("out:hdmi", "Main Output", pr::SignalType::Video, hdmi);
         if (displayPlaysLocally)
             (void)g.SetMeta("out:hdmi", "playsLocally", "1");
+        if (speakerLink != nullptr)
+            (void)g.SetMeta("out:hdmi", pr::kOnSpeakersMeta, speakerLink);
         if (onDisplay)
             (void)g.AssignOutputBuses("out:hdmi", "", "bus:3#a");
 
@@ -1174,6 +1177,37 @@ void TestProductionDisplayOutputAudioPlays() {
 
     DisplayAudioFixture unflagged(false, true, false);
     CHECK(unflagged.renderPeak() == 0.0);
+
+    // THE ROUTING SCREEN'S WIRE FROM AN OUTPUT TO THE SPEAKERS decides it, either way.
+    // Wired: an output that does not play locally (a stream, a recording, NDI) is heard too.
+    DisplayAudioFixture wired(false, true, false, "1");
+    CHECK(wired.renderPeak() > 0.3);
+    // ...and only once: on the speakers as well, it is not summed on top of itself.
+    DisplayAudioFixture wiredAndOnSpeakers(true, true, false, "1");
+    CHECK(std::abs(wiredAndOnSpeakers.renderPeak() - speakersOnly.renderPeak()) < 0.01);
+    // Cut: a screen that would play there by default is silent on the speakers.
+    DisplayAudioFixture cut(false, true, true, "0");
+    CHECK(cut.renderPeak() == 0.0);
+    // Cutting it does not touch a bus wired straight to the speakers.
+    DisplayAudioFixture cutButOnSpeakers(true, true, true, "0");
+    CHECK(std::abs(cutButOnSpeakers.renderPeak() - speakersOnly.renderPeak()) < 0.01);
+    // A value that is neither "1" nor "0" is no choice at all: the default applies.
+    DisplayAudioFixture nonsense(false, true, true, "maybe");
+    CHECK(nonsense.renderPeak() > 0.3);
+    // An output switched off is not heard, wired or not.
+    DisplayAudioFixture off(false, true, true, "1");
+    CHECK(off.g.SetEnabled("out:hdmi", false).ok());
+    CHECK(off.renderPeak() == 0.0);
+
+    // The same answer, asked of the node itself.
+    const auto node = wired.g.GetNode("out:hdmi");
+    CHECK(node.ok() && pr::OutputOnSpeakers(node.value()));
+    const auto plain = unflagged.g.GetNode("out:hdmi");
+    CHECK(plain.ok() && !pr::OutputOnSpeakers(plain.value()));
+    // And the speaker feedback warning reads the same wire.
+    const auto heard = pr::AudioMixer::SourcesOnSpeakers(*wired.g.PublishedSnapshot());
+    CHECK(heard.size() == 1 && heard[0] == "asrc:3");
+    CHECK(pr::AudioMixer::SourcesOnSpeakers(*cut.g.PublishedSnapshot()).empty());
 }
 
 // ---------------------------------------------------------------------------

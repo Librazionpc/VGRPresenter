@@ -786,16 +786,26 @@ void RenderEngine::DrawTextObject(TextObject* obj, std::vector<DrawCommand>& cmd
         cache_.NoteAtlasTexture(&entry, atlasName);   // the texture leaves with the atlas (Trim)
 
     const auto& result = layoutRes.value();
-    const float lineHeight = result.lineStep > 0.0f ? result.lineStep
-                                                    : style.size + style.lineSpacing + style.lineGap;
+    const float naturalLineHeight = result.lineStep > 0.0f ? result.lineStep
+                                                           : style.size + style.lineSpacing + style.lineGap;
     const Rect bounds = obj->Bounds();
 
     const bool flowing = obj->HasReadingFlow();
     // A BOOK PAGE SHOWS WHOLE LINES. Scroll's column fills its text area, but only down to the last line
     // that fits entirely: the next line peeking in half-cut at the bottom made a tall box (Main Output)
     // show the next paragraph's first words while a shorter one (the Lower Third) did not.
-    const float wholeLinesHeight = lineHeight > 0.0f
-        ? std::max(lineHeight, std::floor(bounds.height / lineHeight + 0.02f) * lineHeight)
+    const int wholeLines = naturalLineHeight > 0.0f
+        ? std::max(1, static_cast<int>(std::floor(bounds.height / naturalLineHeight + 0.02f))) : 0;
+    // ...AND THE PAGE FILLS ITS BOX. The slack below the last whole line (up to a line of the text area) is shared out
+    // between the lines instead of left empty: the first line stays on the top edge and the last ends on the bottom
+    // one, by at most half a line more each. The monitors (DesignPreview.stretchedPitch) do the same sum.
+    float lineHeight = naturalLineHeight;
+    if (flowing && obj->FlowFillsBox() && obj->FlowSpreadLines() && wholeLines >= 2 && bounds.height > naturalLineHeight)
+        lineHeight = std::min(std::max((bounds.height - naturalLineHeight) / static_cast<float>(wholeLines - 1),
+                                       naturalLineHeight),
+                              naturalLineHeight * 1.5f);
+    const float wholeLinesHeight = wholeLines > 0
+        ? static_cast<float>(wholeLines - 1) * lineHeight + naturalLineHeight
         : bounds.height;
     const float alignHeight = flowing
         ? (obj->FlowFillsBox() ? wholeLinesHeight
@@ -824,18 +834,46 @@ void RenderEngine::DrawTextObject(TextObject* obj, std::vector<DrawCommand>& cmd
         ? Rect(bounds.x, pageTop, bounds.width, alignHeight)
         : bounds;
 
-    const auto justifiedExtraPerSpace = [&style](const LineLayout& line) {
-        if (style.align != TextAlign::Justify || line.paragraphEnd
-            || style.wrapWidth <= line.width)
+    // THE WIDTH A LINE IS REALLY PAINTED AT, before any justification: the glyph pass below advances by each glyph's own
+    // advance + letter spacing (+ word spacing at a space), with no kerning. The layout's `line.width` is measured by the
+    // text engine, which can come out narrower; a justified line padded from THAT width ended past the box and the clip
+    // took its last letters off on every output ("except i", "adultery" without its mark).
+    const auto naturalLineWidth = [&](const LineLayout& line) {
+        float w = 0.0f;
+        for (char ch : line.text) {
+            const auto gIt = entry.glyphs.find(static_cast<uint8_t>(ch));
+            if (gIt == entry.glyphs.end()) {
+                if (ch == '\r') continue;
+                w += (ch == '\t') ? style.size * 1.2f : style.size * 0.25f;
+                continue;
+            }
+            w += gIt->second.advance + style.letterSpacing;
+            if (ch == ' ')
+                w += style.wordSpacing;
+        }
+        return w;
+    };
+    const auto justifiedExtraPerSpace = [&](const LineLayout& line) {
+        if (style.wrapWidth <= 0.0f)
+            return 0.0f;
+        const bool justified = style.align == TextAlign::Justify && !line.paragraphEnd;
+        // A reading line wider than its box is squeezed back into it (at most a fifth of the text size per space, so a real
+        // overflow still shows rather than being crushed); a justified line is spread out to it.
+        if (!justified && !flowing)
+            return 0.0f;
+        const float width = flowing ? naturalLineWidth(line) : line.width;
+        if (width <= style.wrapWidth ? !justified : !flowing)
             return 0.0f;
         const auto spaces = std::count(line.text.begin(), line.text.end(), ' ');
-        return spaces > 0
-            ? (style.wrapWidth - line.width) / static_cast<float>(spaces)
-            : 0.0f;
+        if (spaces <= 0)
+            return 0.0f;
+        const float extra = (style.wrapWidth - width) / static_cast<float>(spaces);
+        return std::max(extra, -style.size * 0.2f);
     };
-    const auto paintedLineWidth = [&justifiedExtraPerSpace](const LineLayout& line) {
+    const auto paintedLineWidth = [&](const LineLayout& line) {
         const auto spaces = std::count(line.text.begin(), line.text.end(), ' ');
-        return line.width + justifiedExtraPerSpace(line) * static_cast<float>(spaces);
+        const float base = flowing ? naturalLineWidth(line) : line.width;
+        return base + justifiedExtraPerSpace(line) * static_cast<float>(spaces);
     };
 
     // Vertical alignment offset.

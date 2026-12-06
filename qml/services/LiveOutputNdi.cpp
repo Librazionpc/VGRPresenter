@@ -1477,8 +1477,12 @@ void LiveOutputService::connectToNdiOutputRoster()
     }, Qt::DirectConnection);
     qInfo("LiveOutputService: connected output roster signal model=%p ok=%d rows=%d",
           static_cast<void *>(model), bool(rosterConnection), model->rowCount());
+    // SWITCHING OFF drops the sender (and its state). SWITCHING ON restarts nothing: the roster signal above has already
+    // recheck-ed, which made a fresh provider for the output (the off dropped the old one). Restarting it again here threw
+    // that fresh provider away while the plan probe it started still held it, so two providers fought over the sender's
+    // name — one frame went out, then every send failed until the app went off air.
     connect(model, &OutputListModel::ndiOutputToggled, this,
-            [this](const QString &name, bool) { restartNdiOutput(name); });
+            [this](const QString &name, bool on) { if (!on) restartNdiOutput(name); });
 }
 
 void LiveOutputService::restartNdiOutput(const QString &name)

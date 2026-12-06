@@ -15,6 +15,7 @@
 #include <QtQml/qqmlregistration.h>
 #include <QVariantMap>
 #include <QVector>
+#include <array>
 #include <atomic>
 #include <deque>
 #include <memory>
@@ -182,6 +183,13 @@ public:
     // (DesignPreview.walkLabel); the engine's own outputs still get the new label through the cheap engine hand-off.
     Q_PROPERTY(QString walkReference READ walkReference NOTIFY walkReferenceChanged)
     QString walkReference() const { return walkReference_; }
+    // THE SAME FOR A LABEL MADE OF THE CITATION'S PARTS ("{table_code_paragraphs}" = "47-1100X 3", the lower third's own):
+    // its composed text holds the pick's paragraph number, and the walk moves it too. A surface swaps `walkSwapFrom` for
+    // `walkSwapTo` in a block's composed text (both empty when the walk has nothing to swap).
+    Q_PROPERTY(QString walkSwapFrom READ walkSwapFrom NOTIFY walkReferenceChanged)
+    Q_PROPERTY(QString walkSwapTo READ walkSwapTo NOTIFY walkReferenceChanged)
+    QString walkSwapFrom() const { return walkReference_.isEmpty() ? QString() : walkSwapFrom_; }
+    QString walkSwapTo() const { return walkReference_.isEmpty() ? QString() : walkSwapTo_; }
     // A walk over ONE text (Bible chapter, sermon): its "pages" are only positions in that text, so the composition
     // does not change when the page does — the tile must not recompose (and rebuild every block delegate) per page.
     Q_PROPERTY(bool readingTextOnly READ readingTextOnly NOTIFY readingStageChanged)
@@ -287,6 +295,10 @@ public:
     Q_INVOKABLE void mediaTogglePlay();
     Q_INVOKABLE void mediaSeek(qreal fraction);
     Q_INVOKABLE void mediaToggleMuted();
+    // The playing file's sound as an animated spectrum: kSpectrumBands levels, 0..1, low pitch first,
+    // taken from the sound the player is playing right now (so it follows pause, seek and mute-less
+    // playback exactly). Lock-free: atomics written by the decoder thread, read here.
+    Q_INVOKABLE QVariantList mediaSpectrum() const;
     // ms → "m:ss" for the transport readout.
     Q_INVOKABLE QString formatMediaTime(qlonglong ms) const;
 
@@ -384,7 +396,8 @@ public:
     // reference, fixed when the pick was made — so it stayed "Genesis 1:1" while the passage scrolled on to verse 5 and 6.
     // The pane that owns the pick tells the service which piece the walk is on; the on-air (or staged) slide's reference
     // moves with it, on every output, without being a new pick. A new pick starts again from its own label.
-    Q_INVOKABLE void setWalkReference(const QString &reference);
+    // `number`: the piece's own number (a sermon paragraph), for the labels that carry it (walkSwapFrom / walkSwapTo).
+    Q_INVOKABLE void setWalkReference(const QString &reference, const QString &number = QString());
     int lineStepSerial() const { return lineStepSerial_; }
     int lineStepDirection() const { return lineStepDirection_; }
     Q_INVOKABLE void clearStaged();
@@ -828,6 +841,8 @@ private:
     QElapsedTimer readingPrewarmClock_;
     bool readingPrewarmed_ = false;
     QString walkReference_;   // setWalkReference: the label the walk last moved the pick's reference to
+    QString walkSwapFrom_;    // the pick's own "code numbers" text, and what the walk has made of it (see walkSwapFrom)
+    QString walkSwapTo_;
     QSet<QString> inlineSlowStyles_;   // styles whose inline column-size solve was slow: they solve on a worker
     bool unnamedSeatOpen_ = false;    // the grace period for an unnamed ask to seat a vacant column is over
     bool unnamedSeatArmed_ = false;   // ...and its timer is running (see scrollColumnSize)
@@ -1150,6 +1165,13 @@ private:
     QAudioOutput *mediaAudio_ = nullptr;
     QAudioBufferOutput *mediaTap_ = nullptr;      // the decoded sound again, for the mixer
     std::atomic<float> mediaFeedGain_{-1.0f};     // the file's own level into the mix; < 0 until set
+    // ---- the spectrum (see mediaSpectrum) ----
+    static constexpr int kSpectrumBands = 48;
+    static constexpr int kSpectrumWindow = 1024;
+    std::array<std::atomic<float>, kSpectrumBands> mediaSpectrum_{};
+    std::vector<float> spectrumSamples_;          // decoder thread only: mono, waiting for a full window
+    void feedSpectrum(const float *stereo, size_t frames);
+    void clearSpectrum();
     QVideoSink *mediaSink_ = nullptr;
     QImage lastMediaFrame_;
     std::atomic<std::shared_ptr<const QImage>> mediaFrameShared_;

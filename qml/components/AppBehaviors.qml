@@ -171,6 +171,51 @@ Item {
             LiveOutputService.clearMedia()
     }
 
+    // Media sound follows the existing audio-bus wires. The picture can be
+    // routed to a monitor while its audio bus is not connected to Speakers;
+    // in that case LiveOutputService keeps the file audio muted and this gives
+    // the operator the exact connection to make.
+    property string mediaAudioRoutingKey: ""
+    Connections {
+        target: LiveOutputService
+        function onMediaChanged() { root.checkMediaAudioRouting() }
+    }
+    Connections {
+        target: RoutingService
+        function onRoutingChanged() { root.checkMediaAudioRouting() }
+    }
+    function checkMediaAudioRouting() {
+        if (!LiveOutputService.mediaOnAir || !RoutingService.hasEnabledVideoOutput()) {
+            root.mediaAudioRoutingKey = ""
+            return
+        }
+        const ext = String(LiveOutputService.mediaPath || "").split(/[?#]/)[0].split(".").pop().toLowerCase()
+        const audio = ["mp3", "wav", "wave", "flac", "aac", "m4a", "m4b", "ogg", "oga", "opus",
+                       "wma", "aif", "aiff", "aifc", "mka", "amr", "ac3", "weba"]
+        const video = ["mp4", "mov", "mkv", "avi", "webm", "m4v", "wmv"]
+        if (!audio.includes(ext) && !video.includes(ext)) {
+            root.mediaAudioRoutingKey = ""
+            return
+        }
+        if (RoutingService.mediaAudioRoutedToSpeakers()) {
+            root.mediaAudioRoutingKey = ""
+            return
+        }
+        const missing = RoutingService.mediaAudioOutputsWithoutSpeakerRoute()
+        if (missing.length === 0) {
+            root.mediaAudioRoutingKey = ""
+            return
+        }
+        const key = String(LiveOutputService.mediaPath) + "\u001f" + missing.join("\u001f")
+        if (key === root.mediaAudioRoutingKey)
+            return
+        root.mediaAudioRoutingKey = key
+        EventBus.notify(qsTr("This media is not heard on the speakers: %1 is not connected to them. Connect it in Settings · Routing if you want to hear it.")
+                            .arg(missing.map((n) => "“" + n + "”").join(qsTr(", "))),
+                        "info", qsTr("Media audio not routed"), "routing.media.audio.unrouted",
+                        missing, { id: "routing.open", label: qsTr("Open Routing") })
+    }
+
     Timer {
         id: startTimer
         interval: 700       // the screens are up (the STORE is what we wait for)

@@ -170,6 +170,9 @@ public:
     }
     bool HasReadingFlow() const { return flowPageLines_ > 0; }
     void SetFlowFillsBox(bool on) { flowFillsBox_ = on; }
+    // The template's "Scroll fills the box" (default on): share the slack below the last whole line out between the lines.
+    void SetFlowSpreadLines(bool on) { flowSpreadLines_ = on; }
+    bool FlowSpreadLines() const { return flowSpreadLines_; }
     // The output style whose line table this reading block draws (see Slide::flowBreaks).
     void SetReadingStyleKey(std::string key) { readingStyleKey_ = std::move(key); }
     const std::string& ReadingStyleKey() const { return readingStyleKey_; }
@@ -190,6 +193,7 @@ private:
     std::string pageText_;
     int flowPageLines_ = 0;
     bool flowFillsBox_ = false;
+    bool flowSpreadLines_ = true;
     std::string readingStyleKey_;
     float flowCharAt_ = 0.0f;
     std::vector<int> flowCharStarts_;

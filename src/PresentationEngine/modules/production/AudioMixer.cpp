@@ -151,6 +151,16 @@ bool CarriesMedia(const GraphSnapshot &snap, std::string_view nodeId)
 }
 } // namespace
 
+bool OutputOnSpeakers(const NodeInfo &node)
+{
+    if (!node.enabled)
+        return false;
+    const auto link = node.meta.find(kOnSpeakersMeta);
+    if (link != node.meta.end() && (link->second == "1" || link->second == "0"))
+        return link->second == "1";
+    return PlaysLocally(node);
+}
+
 void AudioMixer::ApplyProcessing(const NodeInfo &node, SourceDspState &state,
                                  float &l, float &r, uint32_t outRateHz)
 {
@@ -457,7 +467,7 @@ std::vector<std::string> AudioMixer::SourcesOnSpeakers(const GraphSnapshot &snap
                     return true;
                 const auto target = snap.nodes.find(to);
                 return target != snap.nodes.end() && target->second.kind == NodeKind::Output
-                    && PlaysLocally(target->second);
+                    && OutputOnSpeakers(target->second);
             });
         if (!heard)
             continue;
@@ -764,7 +774,7 @@ bool AudioMixer::MixInto(const GraphSnapshot &snap, float *out, uint32_t frameCo
             }
             const auto target = snap.nodes.find(to);
             if (target != snap.nodes.end() && target->second.kind == NodeKind::Output &&
-                PlaysLocally(target->second))
+                OutputOnSpeakers(target->second))
                 onLocalOutput = true;
         }
         if (onSpeakers || !onLocalOutput)

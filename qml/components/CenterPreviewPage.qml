@@ -27,6 +27,9 @@ Item {
     default property alias stageContent: stageSlot.data
     // A host whose picture covers the page itself (media, feeds), not the fitted stage.
     property bool edgeToEdge: false
+    // The page's own colour: black for a picture (it is the letterbox), the app's pane colour for a page
+    // that shows no picture at all (a sound, a bus).
+    property color pageColor: "#000000"
     // The pointer is on the page: what shows the page's Close, for a host's own controls to show with it.
     readonly property alias pageHovered: pageHover.hovered
     property string previewName: "selfTestCenterPreview"
@@ -41,10 +44,11 @@ Item {
     // A Scroll walk on air: what the position bar shows and walks, and what paces the wheel line by line.
     readonly property bool walking: !root.empty && LiveOutputService.scrollMode && LiveOutputService.wallSteppable
 
-    // THE PAGE'S OWN SCROLL. In Scroll mode the wheel and the position bar move THIS page only: it lays the passage out
-    // itself (DesignPreview's browse) and scrolls that, so no pick is staged, the walk is not moved, and no tile or output
-    // changes — on air or not. The ‹ › press, Play, another pick or leaving Scroll hands the page back to what the walk
-    // shows.
+    // THE PAGE'S OWN SCROLL. In Scroll mode, while this passage is NOT the one on air, the wheel and the position bar move
+    // THIS page only: it lays the passage out itself (DesignPreview's browse) and scrolls that, so no pick is staged, the
+    // walk is not moved, and no tile or output changes. The ‹ › press, Play, another pick or leaving Scroll hands the page
+    // back to what the walk shows. While it IS the one on air (walkIsOurs) the page shows the walk, and the wheel and the
+    // bar move the walk itself — the tiles and outputs with it, as ‹ › does.
     readonly property bool canBrowse: !root.empty && LiveOutputService.scrollMode && root.frame !== null
                                       && typeof root.frame.browsePassage === "function"
     readonly property bool browsing: designPreview.browseActive
@@ -124,7 +128,7 @@ Item {
         // The frame IS the centre page's whole surface: the page is black, so whatever the column's shape the
         // frame reads as the page (see the stage fit below).
         anchors.fill: parent
-        color: "#000000"
+        color: root.pageColor
         clip: true
 
         // ---- THE FRAME FITS THE PAGE AT ANY APP SCALE ----------------------------------------------
@@ -174,7 +178,9 @@ Item {
                 while (Math.abs(lineWheel.pending) >= 120) {
                     const direction = lineWheel.pending < 0 ? 1 : -1
                     lineWheel.pending += direction * 120
-                    if (root.canBrowse && root.startBrowse())
+                    if (root.walkIsOurs)
+                        wheelPace.add(direction)                // (this passage is on air: the wheel is its ‹ ›)
+                    else if (root.canBrowse && root.startBrowse())
                         designPreview.browseBy(direction * 2)   // (the page's own scroll: two lines a notch)
                     else
                         wheelPace.add(direction)
@@ -189,7 +195,7 @@ Item {
         Timer {
             id: wheelPace
             property int queued: 0          // + forward, - back: presses still to make
-            readonly property int maxAhead: root.walking ? 4 : 1
+            readonly property int maxAhead: (root.walking || root.walkIsOurs) ? 4 : 1
             repeat: true
             function add(direction) {
                 if (wheelPace.queued !== 0 && Math.sign(wheelPace.queued) !== direction)
@@ -197,7 +203,7 @@ Item {
                 wheelPace.queued = Math.max(-wheelPace.maxAhead, Math.min(wheelPace.maxAhead, wheelPace.queued + direction))
                 if (!wheelPace.running) {
                     wheelPace.press()                         // the first notch moves at once
-                    wheelPace.interval = root.walking ? Math.max(60, LiveOutputService.readingStepMs()) : 260
+                    wheelPace.interval = (root.walking || root.walkIsOurs) ? Math.max(60, LiveOutputService.readingStepMs()) : 260
                     wheelPace.start()
                 }
             }
@@ -209,14 +215,17 @@ Item {
                 }
                 const direction = wheelPace.queued > 0 ? 1 : -1
                 wheelPace.queued -= direction
-                root.frame.step(direction)   // (the tab's ‹ › press itself)
+                if (root.walkIsOurs)
+                    LiveOutputService.lineStep(direction)   // (the passage on air: a line of it, as the tab's ‹ ›)
+                else
+                    root.frame.step(direction)              // (the tab's ‹ › press itself)
             }
             onTriggered: wheelPace.press()
         }
 
         // ---- WHERE YOU ARE IN THE PASSAGE (Scroll mode) -------------------------------------------------------------
         // A slim bar down the right edge: the thumb is the part of the passage this page shows. Click or drag it and
-        // the PAGE goes there (its own scroll — see canBrowse); the walk, the tiles and the outputs are not touched.
+        // the PAGE goes there (its own scroll — see canBrowse), or, for the passage on air, the walk does.
         // Until the page has scrolled by itself the thumb shows where the walk is (LiveOutputService.readingProgress).
         Item {
             id: progressBar
@@ -291,9 +300,42 @@ Item {
                 onReleased: progressBar.dragging = false
                 onCanceled: progressBar.dragging = false
             }
+            // THE PASSAGE ON AIR: the bar moves the walk itself, the tiles and outputs with it. There is no jump in the
+            // walk, so ‹ › presses (one glide apart, as the wheel's) go the way the pointer is until the walk's place
+            // reaches it; a drag only changes where they are heading.
+            property real walkTarget: -1
+            Timer {
+                id: barWalk
+                repeat: true
+                interval: Math.max(60, LiveOutputService.readingStepMs())
+                onTriggered: {
+                    const p = LiveOutputService.readingProgress()
+                    const at = Number(p.at ?? -1)
+                    const lines = Number(p.lines ?? 0)
+                    if (!root.walkIsOurs || progressBar.walkTarget < 0 || at < 0 || lines < 1) {
+                        barWalk.stop()
+                        return
+                    }
+                    // (within one line of the target: arrived)
+                    const gap = progressBar.walkTarget - at
+                    if (Math.abs(gap) * lines < 1) {
+                        barWalk.stop()
+                        return
+                    }
+                    if (!LiveOutputService.lineStep(gap > 0 ? 1 : -1))
+                        barWalk.stop()
+                }
+            }
             function seek(y) {
-                if (root.startBrowse())
+                if (root.walkIsOurs) {
+                    progressBar.walkTarget = progressBar.fractionAt(y)
+                    if (!barWalk.running) {
+                        barWalk.triggered()
+                        barWalk.start()
+                    }
+                } else if (root.startBrowse()) {
                     designPreview.browseToFraction(progressBar.fractionAt(y))
+                }
             }
         }
 

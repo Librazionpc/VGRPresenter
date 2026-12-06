@@ -57,6 +57,10 @@ service.
 
 ## Fixes
 
+- **Outputs can be wired to the Speakers.** In Settings · Routing, drag from any output (screen, NDI, recording or
+  stream) to the Speakers card to hear what that output carries — its audio, and the played media file — on the
+  speakers; right-click the wire (or the card) to take it off. Screens with no sound device of their own are wired by
+  default; recordings, streams and NDI are not. With no media output wired, the speakers stay silent for media.
 - **No more crash when the computer wakes from sleep.** Left open while the computer slept, the app tried on waking to
   catch up on every routine check it had missed, thousands at once, and could crash.
 - **No more crash just after the app starts.** A moment after opening, part of the app could crash in the background,
@@ -86,6 +90,23 @@ service.
 - **Clocks and timers show on NDI, recordings and streams.** A clock or timer you put in a template was missing there.
 - **Clocks and timers keep running on screens.** On screen outputs and monitor tiles they could stay at the time they
   were first drawn.
+- **The centre preview scrolls what is on air.** In Scroll mode, when the passage in the centre preview is the one on
+  air, the mouse wheel and the position bar move it on the tiles and outputs too, like the ‹ › buttons. A passage that
+  is not on air still scrolls by itself, and nothing else moves.
+- **A lower third's sermon label follows the paragraph.** While a sermon scrolled, a label made of the sermon code and
+  paragraph number (such as "47-1100X 3") stayed on the paragraph you picked. It now shows the paragraph you are on.
+- **Enter and a click put a passage on air the same way.** Picking a verse or paragraph with Enter or Play could leave the
+  outputs at a different place from a click or double-click. They now take the same route.
+- **A narrow output keeps up with the main one while scrolling.** In Scroll mode a Lower Third could rest up to a whole
+  line behind Main Output. It now rests on the line nearest the text.
+- **Scrolling text fills the whole text box.** A scrolling page used to leave up to a line of empty space under its last
+  line. The space is now shared between the lines, so the first line sits on the top edge of the template's text box and
+  the last on the bottom one, on the monitors, the centre preview and every output. A template can turn this off with
+  "Scroll fills the box" under Lines on a text item, to keep its line spacing exactly.
+- **No more cut-off letters on NDI, recordings and streams.** A full line of scrolling text could run a few pixels past
+  the edge, so its last letters were clipped ("except it" shown as "except i"). Lines now end inside the box.
+- **An NDI output keeps sending after you switch it off and on while live.** It sent one frame and then nothing, and
+  only Stop on air brought it back.
 - **An item's Opacity setting is kept.** The value you set on a template item was lost when it was saved and never
   reached the screens.
 - **The screen shows your words after Go Live.** With a template that has a single text box, an HDMI screen could show a

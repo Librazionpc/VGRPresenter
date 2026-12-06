@@ -66,8 +66,19 @@ inline double SnappedLineForChar(const Starts& starts, double charAt, double fro
     const double hi = std::max(fromChar, toChar);
     if (charAt < lo - 0.5 || charAt > hi + 0.5)
         return LineForChar(starts, charAt);
-    const double fromLine = static_cast<double>(LineIndexOf(starts, static_cast<int>(std::floor(fromChar))));
-    const double toLine = static_cast<double>(LineIndexOf(starts, static_cast<int>(std::floor(toChar))));
+    // THE LINE A SCREEN RESTS ON IS THE ONE WHOSE START IS NEAREST THE CHARACTER, not the one that holds it. A narrower
+    // box (the Lower Third's long lines) rested on the line holding the character, which starts BEFORE it: on most
+    // presses that screen showed text up to a whole of its own lines behind Main. Nearest keeps it within half a line of
+    // the walk, ahead or behind; a table whose lines start on the walk's own characters is unaffected.
+    const auto restLine = [&starts](double ch) {
+        const int index = LineIndexOf(starts, static_cast<int>(std::floor(ch)));
+        if (index + 1 < static_cast<int>(starts.size())
+                && static_cast<double>(starts[index + 1]) - ch < ch - static_cast<double>(starts[index]))
+            return static_cast<double>(index + 1);
+        return static_cast<double>(index);
+    };
+    const double fromLine = restLine(fromChar);
+    const double toLine = restLine(toChar);
     if (toChar == fromChar)
         return std::min(toLine, last);
     const double progress = std::clamp((charAt - fromChar) / (toChar - fromChar), 0.0, 1.0);

@@ -680,6 +680,11 @@ Item {
             items.push({ id: "unwireVideo", label: qsTr("Unwire video") })
         if (o && Number(o.audioBus) >= 0)
             items.push({ id: "unwireAudio", label: qsTr("Unwire audio") })
+        // The wire to the Speakers card, as a menu item for anyone who would rather not drag.
+        if (o)
+            items.push({ id: "toggleOutputSpeakers", label: o.onSpeakers === true
+                ? qsTr("Stop hearing this output on the speakers")
+                : qsTr("Hear this output on the speakers") })
         if (gateItems.length > 0) {
             items.push({ divider: true })
             for (let i = 0; i < gateItems.length; ++i) items.push(gateItems[i])
@@ -792,6 +797,10 @@ Item {
         else if (id === "editRecording") root.sectionRequested("recording")
         else if (id === "unwireVideo") RoutingService.assignBus(rosterRow, "video", -1)
         else if (id === "unwireAudio") RoutingService.assignBus(rosterRow, "audio", -1)
+        else if (id === "toggleOutputSpeakers") {
+            const o = root.outputByRow(rosterRow)
+            RoutingService.setOutputOnSpeakers(rosterRow, !(o && o.onSpeakers === true))
+        }
         else if (id === "toggleOverlay") {
             const o = root.outputByRow(rosterRow)
             OutputListModel.setShowOverlay(rosterRow, !(o && o.showOverlay !== false))
@@ -918,7 +927,8 @@ Item {
         const top = root.cardTopOf(key)
         if (c < 0 || top < 0) return null
         return {
-            x: side === "out" ? root.columnX(c) + root.colW : root.columnX(c),
+            // The speaker dots sit on the RIGHT edge of both cards (the wire loops outside the column).
+            x: (side === "out" || kind === "speaker") ? root.columnX(c) + root.colW : root.columnX(c),
             y: top + root.cardH / 2 + root.portOffset(key, kind)
         }
     }
@@ -997,7 +1007,7 @@ Item {
     }
 
     function wireColor(kind) {
-        if (kind === "audio") return Theme.wireAudio
+        if (kind === "audio" || kind === "speaker") return Theme.wireAudio
         // A gate wire is a LOOK decision (may this output paint the overlay /
         // media layer), so it wears the style colour rather than a signal's.
         if (kind === "style" || kind === "gate") return Theme.wireStyle
@@ -1206,14 +1216,58 @@ Item {
                            y2: b.y + (gate === "overlay" ? -6 : 6) })
             }
         }
+
+        // output → Speakers: the sound that output carries is heard on the speakers. Both ends are on
+        // the Outputs column's right edge, so the wire loops out and back (see wireControls).
+        const speakers = root.speakersKey
+        const speakerEnd = speakers.length > 0 ? root.portPoint(speakers, "speaker", "in") : null
+        if (speakerEnd !== null) {
+            for (let i = 0; i < rows.length; ++i) {
+                const o = rows[i]
+                if (o.system || o.onSpeakers !== true) continue
+                const from = root.keyForOutput(Number(o.row))
+                const a = root.portPoint(from, "speaker", "out")
+                if (a === null) continue
+                out.push({ from: from, to: speakers, kind: "speaker",
+                           onAir: o.enabled !== false,
+                           x1: a.x, y1: a.y, x2: speakerEnd.x, y2: speakerEnd.y })
+            }
+        }
         return out
     }
 
+    // The Speakers card's key ("" while the roster has no speaker row yet).
+    readonly property string speakersKey: {
+        root.modelsRev
+        const rows = root.outputRows
+        for (let i = 0; i < rows.length; ++i)
+            if (rows[i].system) return root.keyForOutput(Number(rows[i].row))
+        return ""
+    }
+    // How far a speaker wire bows out to the right of the column it joins.
+    readonly property real speakerLoop: 26
+    // A wire's cubic as {x1,y1,c1x,c1y,c2x,c2y,x2,y2}: left to right like every other wire, except the
+    // speaker wire, whose two ends share an x and so bows out to the right.
+    function wireControls(w) {
+        if (w.kind === "speaker")
+            return { x1: w.x1, y1: w.y1, c1x: w.x1 + root.speakerLoop, c1y: w.y1,
+                     c2x: w.x2 + root.speakerLoop, c2y: w.y2, x2: w.x2, y2: w.y2 }
+        const reversed = w.x2 < w.x1
+        const x1 = reversed ? w.x2 : w.x1
+        const x2 = reversed ? w.x1 : w.x2
+        const y1 = reversed ? w.y2 : w.y1
+        const y2 = reversed ? w.y1 : w.y2
+        const dx = Math.max(24, Math.abs(x2 - x1) * 0.5)
+        return { x1: x1, y1: y1, c1x: x1 + dx, c1y: y1, c2x: x2 - dx, c2y: y2, x2: x2, y2: y2 }
+    }
+
+    // The speaker wires are the Speakers card's own business: a card's audio / video dots read only the
+    // signal wires (no kind asked), the speaker dots ask for "speaker" by name.
     function wiresFrom(key, kind) {
         const out = []
         for (let i = 0; i < root.wires.length; ++i) {
             const w = root.wires[i]
-            if (w.from === key && (kind === undefined || w.kind === kind)) out.push(w)
+            if (w.from === key && (kind === undefined ? w.kind !== "speaker" : w.kind === kind)) out.push(w)
         }
         return out
     }
@@ -1221,7 +1275,7 @@ Item {
         const out = []
         for (let i = 0; i < root.wires.length; ++i) {
             const w = root.wires[i]
-            if (w.to === key && (kind === undefined || w.kind === kind)) out.push(w)
+            if (w.to === key && (kind === undefined ? w.kind !== "speaker" : w.kind === kind)) out.push(w)
         }
         return out
     }
@@ -1280,7 +1334,10 @@ Item {
                 color: root.wireColor(kind),
                 // A dot lights once its own half is wired — which is what makes
                 // "the video arrives but the audio does not" visible at a glance.
-                connected: root.portConnected(key, side)
+                connected: kind === "speaker"
+                           ? (side === "out" ? root.wiresFrom(key, "speaker").length > 0
+                                             : root.wiresInto(key, "speaker").length > 0)
+                           : root.portConnected(key, side)
             })
         }
 
@@ -1300,6 +1357,9 @@ Item {
             const key = root.keyForOutput(Number(o.row))
             if (o.acceptsVideo) add(key, "video", "in")
             if (o.acceptsAudio) add(key, "audio", "in")
+            // The speaker dot, on the right edge: an output's sound can be wired to the Speakers card,
+            // whose own dot is the other end.
+            add(key, "speaker", o.system ? "in" : "out")
         }
         // A style SENDS its look out of its right edge, into the screen beside it.
         for (let i = 0; i < root.styleRoster.length; ++i)
@@ -1449,6 +1509,13 @@ Item {
     function pairOk(aKey, aKind, bKey) {
         const ca = root.columnOf(aKey)
         const cb = root.columnOf(bKey)
+        // An output's sound to the Speakers card (either end may be where the drag began): both are in
+        // the Outputs column, so this is the one wire that joins a column to itself.
+        if (aKind === "speaker") {
+            if (ca < 0 || cb < 0 || aKey === bKey) return false
+            if (aKey.indexOf("out:") !== 0 || bKey.indexOf("out:") !== 0) return false
+            return root.isSystem(aKey) !== root.isSystem(bKey)
+        }
         if (ca < 0 || cb < 0 || ca === cb) return false
         const fromCol = Math.min(ca, cb)
         const toCol = Math.max(ca, cb)
@@ -1571,6 +1638,15 @@ Item {
     }
 
     function toggleWire(a, b, kind) {
+        if (kind === "speaker") {
+            // Whichever end is not the Speakers card is the output whose sound is being wired.
+            const outKey = root.isSystem(a) ? b : a
+            const row = Number(outKey.substring(4))
+            const o = root.outputByRow(row)
+            if (o === null) return false
+            RoutingService.setOutputOnSpeakers(row, o.onSpeakers !== true)
+            return true
+        }
         const ca = root.columnOf(a)
         const cb = root.columnOf(b)
         const fromKey = ca < cb ? a : b
@@ -1631,17 +1707,11 @@ Item {
     function wireAt(x, y) {
         const list = root.wires
         for (let i = 0; i < list.length; ++i) {
-            const w = list[i]
-            const reversed = w.x2 < w.x1
-            const x1 = reversed ? w.x2 : w.x1
-            const x2 = reversed ? w.x1 : w.x2
-            const y1 = reversed ? w.y2 : w.y1
-            const y2 = reversed ? w.y1 : w.y2
-            const dx = Math.max(24, Math.abs(x2 - x1) * 0.5)
+            const c = root.wireControls(list[i])
             for (let s = 0; s <= 24; ++s) {
                 const t = s / 24
-                const px = root.cubicAt(x1, x1 + dx, x2 - dx, x2, t)
-                const py = root.cubicAt(y1, y1, y2, y2, t)
+                const px = root.cubicAt(c.x1, c.c1x, c.c2x, c.x2, t)
+                const py = root.cubicAt(c.y1, c.c1y, c.c2y, c.y2, t)
                 if (Math.abs(px - x) <= 7 && Math.abs(py - y) <= 7) return i
             }
         }
@@ -1661,7 +1731,10 @@ Item {
         const w = root.wires[at]
         // One wire = one side of one assignment. The other half of a both-bus
         // pair stays exactly as it was.
-        if (w.kind === "gate") {
+        if (w.kind === "speaker") {
+            // Cutting it silences that output on the speakers; its other wires are untouched.
+            RoutingService.setOutputOnSpeakers(Number(w.from.substring(4)), false)
+        } else if (w.kind === "gate") {
             // Cutting a gate wire takes the permission away for that output alone.
             const gate = w.from.substring(5)
             const row = Number(w.to.substring(4))
@@ -2290,7 +2363,11 @@ Item {
                         readonly property real fromY: reversed ? modelData.y2 : modelData.y1
                         readonly property real toX: reversed ? modelData.x1 : modelData.x2
                         readonly property real toY: reversed ? modelData.y1 : modelData.y2
-                        readonly property real bend: Math.max(24, Math.abs(toX - fromX) * 0.5)
+                        // A speaker wire joins two cards of one column: it bows out to the right and back.
+                        readonly property bool loop: modelData.kind === "speaker"
+                        readonly property real bend: loop ? root.speakerLoop
+                                                          : Math.max(24, Math.abs(toX - fromX) * 0.5)
+                        readonly property real endBend: loop ? bend : -bend
                         readonly property bool offAir: modelData.onAir === false
                         // THE OUTPUT THIS WIRE ENDS AT, and whether it is really receiving: a disabled
                         // output passes nothing on, and a video (or style) wire is only "streaming" when
@@ -2367,7 +2444,7 @@ Item {
                                 y: wireShape.toY
                                 control1X: wireShape.fromX + wireShape.bend
                                 control1Y: wireShape.fromY
-                                control2X: wireShape.toX - wireShape.bend
+                                control2X: wireShape.toX + wireShape.endBend
                                 control2Y: wireShape.toY
                             }
                         }
@@ -2443,7 +2520,7 @@ Item {
                                 y: wireShape.toY
                                 control1X: wireShape.fromX + wireShape.bend
                                 control1Y: wireShape.fromY
-                                control2X: wireShape.toX - wireShape.bend
+                                control2X: wireShape.toX + wireShape.endBend
                                 control2Y: wireShape.toY
                             }
                         }

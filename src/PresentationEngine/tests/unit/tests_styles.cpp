@@ -3877,6 +3877,12 @@ void TestFlowScrollMath() {
     CHECK(std::abs(fs::SnappedLineForChar(narrow, 60.0, 40.0, 80.0) - 3.0) < 1e-9);
     // ...the same going back (to < from), landing on whole lines again.
     CHECK(fs::SnappedLineForChar(narrow, 40.0, 80.0, 40.0) == 2.0);
+    // IT RESTS ON THE LINE WHOSE START IS NEAREST, so a narrow wrap is never a whole line behind Main: char 85 sits
+    // 6 into the line starting at 79 and 15 short of the one at 100 (rests on 79's line, 4); char 90 is 11 in and
+    // 10 short (rests on the next, 5); char 95 likewise.
+    CHECK(fs::SnappedLineForChar(narrow, 85.0, 85.0, 85.0) == 4.0);
+    CHECK(fs::SnappedLineForChar(narrow, 90.0, 90.0, 90.0) == 5.0);
+    CHECK(fs::SnappedLineForChar(narrow, 95.0, 85.0, 95.0) == 5.0);
     // Outside a step (no span, or a character beyond it) it is the plain fractional line, as before.
     CHECK(fs::SnappedLineForChar(narrow, 45.0, -1.0, -1.0) == fs::LineForChar(narrow, 45.0));
     CHECK(fs::SnappedLineForChar(narrow, 150.0, 40.0, 80.0) == fs::LineForChar(narrow, 150.0));

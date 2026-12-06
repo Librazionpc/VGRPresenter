@@ -189,6 +189,7 @@ int AddStageBlocks(rendering::RenderEngine& engine, const std::string& sceneId,
             text->SetOpacity(blockOpacity);
             // Scroll's max-words column fills the text area with no vertical alignment.
             text->SetFlowFillsBox(isFlowBlock && readingFontPx > 0.0f);
+            text->SetFlowSpreadLines(MetaBoolToken(block.metaJson, "scrollFill") != "false");
             // Whose line breaks this block draws: a later refresh of the same scene hands it a new table.
             if (isFlowBlock)
                 text->SetReadingStyleKey(readingStyleKey);

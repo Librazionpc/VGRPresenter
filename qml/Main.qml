@@ -1114,7 +1114,9 @@ ApplicationWindow {
     // "~fit" (use live:): after the first double-click is on air, double-click ANOTHER row and photograph the tiles every
     // ~200 ms for ~1.4 s (tw_fit<N>_<tile>.png): the passage must never flash small or blank-then-jump — it is at its real
     // size from the first frame it appears.
-    readonly property bool twFit: window.twQueryFull.endsWith("~fit")
+    readonly property bool twFitSlide: window.twQueryFull.endsWith("~fitslide")   // probe: Slide-mode fit (see AGENTS.md, ~fitslide)
+    property var twFitSaved: null   // probe: Slide-mode fit (see AGENTS.md, ~fitslide)
+    readonly property bool twFit: window.twQueryFull.endsWith("~fit") || window.twFitSlide
     // "~soak<minutes>" (use live:): the LONG-RUN LOAD TEST (tools/selftest/run_soak_test.sh). After the first pick it keeps
     // working like a busy Sunday for <minutes> — a ‹ › press every 700 ms, a new pick every ~14 s, Slide/Scroll flips,
     // blackout on/off, clear and go-live again — while a 25 ms timer measures how late the interface thread runs it.
@@ -1133,7 +1135,8 @@ ApplicationWindow {
     // "~pickrow<N>" (use live:): the double-click pick lands on row N instead of row 0 (the passage start). With row 0 a
     // report of "the outputs were told the passage start" is the right answer, so run_scroll_frames.sh uses a row further
     // in to prove a pick is not reset to the start.
-    readonly property var twPickRowMatch: /~pickrow([0-9]+)$/.exec(window.twQueryFull)
+    readonly property var twPickRowMatch: /~pickrow([0-9]+)(enter)?$/.exec(window.twQueryFull)   // "~pickrow<N>enter": select the row and press Enter instead of a double-click
+    readonly property bool twPickEnter: window.twPickRowMatch !== null && window.twPickRowMatch[2] === "enter"   // probe: Slide-mode fit (see AGENTS.md, ~fitslide)
     readonly property int twPickRow: window.twPickRowMatch !== null ? parseInt(window.twPickRowMatch[1]) : 0
     readonly property string twQueryRaw: window.twPickRowMatch !== null ? window.twQueryFull.slice(0, window.twQueryFull.length - window.twPickRowMatch[0].length)
                                         : window.twSoak ? window.twQueryFull.slice(0, window.twQueryFull.length - window.twSoakMatch[0].length)
@@ -1151,7 +1154,7 @@ ApplicationWindow {
                                         : window.twBlur ? window.twQueryFull.slice(0, -5)
                                         : window.twDynDouble ? window.twQueryFull.slice(0, -7)
                                         : window.twEditUi ? window.twQueryFull.slice(0, -7)
-        : window.twFit ? window.twQueryFull.slice(0, -4) : window.twQueryFull
+        : window.twFit ? window.twQueryFull.slice(0, window.twFitSlide ? -9 : -4) : window.twQueryFull
     readonly property bool twGoLive: window.twQueryRaw.indexOf("live:") === 0
     // "live:swap:<table query>" = after the Table pick is on air, change to a Bible pick, show it, and
     // go off air (the user's stall report), timing every step with a GUI-gap heartbeat.
@@ -1303,10 +1306,21 @@ ApplicationWindow {
             // ON AIR (a "live:" query): do what a double-click on paragraph/verse 3 does, and let the
             // walk stay still while the output settles — the report was that NDI kept showing the
             // OLD start until the first step. TWGRAB phase=pick3 marks it in engine.log.
+            if (window.twFitSlide && window.twFitSaved === null) {   // Slide mode BEFORE the first pick, so the fit pick is slide to slide (restored at the end)
+                window.twFitSaved = { t: SettingsService.values["table.scrollWalk"], s: SettingsService.values["scripture.scrollWalk"] }
+                SettingsService.setValue("table.scrollWalk", "slide"); SettingsService.setValue("scripture.scrollWalk", "slide")
+                window.setReadingScrollMode(false, "fitslide")
+            }
             if (window.twGoLive) {
                 const pane = window.twPane()
                 if (pane) {
                     EngineBridge.log("info", "TWGRAB", "phase=pick3")
+                    if (window.twPickEnter) {   // select the row, then press Enter (playPicked)
+                        const rowItem = pane.selfTestSelectRow ? pane.selfTestSelectRow(window.twPickRow) : false
+                        console.log("[SELFTEST-TABLEWALK] enterpick row=" + window.twPickRow + " selected=" + rowItem
+                                    + " sel=" + JSON.stringify(pane.selected))
+                        pane.playPicked()
+                    } else
                     if (!pane.selfTestDoubleClickRow(window.twPickRow))   // a row's real click + double-click
                         pane.stageSubpart(1, 0)
                     twAfterPick.restart()
@@ -1323,7 +1337,14 @@ ApplicationWindow {
         property int n: 0
         onTriggered: {
             window.twGrab("fit" + n)
-            if (++n >= 8) { twFitShots.stop(); SelfTest.quit() }
+            if (++n >= 8) {
+                twFitShots.stop()
+                if (window.twFitSlide && window.twFitSaved) {   // put the dev profile back
+                    SettingsService.setValue("table.scrollWalk", String(window.twFitSaved.t ?? "scroll"))
+                    SettingsService.setValue("scripture.scrollWalk", String(window.twFitSaved.s ?? "scroll"))
+                }
+                SelfTest.quit()
+            }
         }
     }
     Timer {
@@ -11381,107 +11402,6 @@ ApplicationWindow {
                     }
                 }
             }
-            }
-        }
-    }
-    // TEMP-CENTREPROBE (remove): hidden-window check of the centre preview and a Media tile with a pretended pointer.
-    Timer {
-        id: tempCentreProbe
-        readonly property string dir: window.twQueryFull.startsWith("centreprobe:") ? window.twQueryFull.substring(12) : ""
-        property int step: 0
-        running: dir !== ""
-        interval: 2500
-        repeat: true
-        function say(t) { console.log("[CENTREPROBE] " + t) }
-        function find(n) { return SelfTest.findItem(n) }
-        property var held: null
-        property Timer holder: Timer {
-            interval: 40; repeat: true; running: tempCentreProbe.running
-            onTriggered: tempCentreProbe.repoint()
-        }
-        function repoint() {
-            if (!held) { AppCursor.setPointerPos(Qt.point(1, 1)); return }
-            const p = held.mapToItem(null, held.width / 2, held.height / 2)
-            AppCursor.setPointerPos(Qt.point(p.x, p.y))
-        }
-        function point(item) {
-            held = item
-            repoint()
-        }
-        function within(item, n) {
-            if (!item) return null
-            if (item.objectName === n) return item
-            for (let i = 0; i < item.children.length; ++i) { const r = within(item.children[i], n); if (r) return r }
-            return null
-        }
-        function diag(t) {
-            const pl = find("selfTestCentrePlayer"), st = within(pl, "selfTestCentreStage")
-            const pg = st ? st.parent.parent.parent : null
-            const c = within(pl, "selfTestCenterPreviewPageClose"), b = within(pl, "selfTestCentrePlayButton")
-            const q = AppCursor.point
-            say(t + " | pt=" + (q ? Math.round(q.x) + "," + Math.round(q.y) : "none") + " win=" + AppCursor.windowHovered
-                + " blockers=" + AppCursor._blockers.length + " overStage=" + (st ? AppCursor.hovered(st) : "-")
-                + " blocked=" + (st ? AppCursor.blocked(st) : "-") + " pageHovered=" + (pg ? pg.pageHovered : "-")
-                + " close=" + (c ? c.opacity.toFixed(2) : "-") + " button=" + (b ? b.offered + "/" + b.opacity.toFixed(2) : "-"))
-        }
-        function shot(name) {
-            diag("before " + name)
-            const p = find("selfTestCentrePlayer"), b = find("selfTestCentrePlayButton")
-            say(name + " grab=" + SelfTest.grabWindow("", dir + "/" + name + ".png")
-                + (p ? " fit=" + p.pageFit + " upright=" + p.upright + " onAir=" + p.onAir + " playing=" + p.playing : " no player")
-                + " button=" + (b ? b.visible + "/" + b.opacity.toFixed(2) : "hidden"))
-        }
-        onTriggered: {
-            const s = step++
-            if (s === 0) {
-                window.width = 1500; window.height = 900
-                const bar = find("selfTestLibraryTabBar")
-                const tabs = bar && bar.tabs ? bar.tabs : []
-                for (let i = 0; i < tabs.length; ++i)
-                    if (tabs[i].pane === "media") { bar.currentTab = i; break }
-                MediaLibraryService.addFolderPath(dir + "/media")
-                for (let i = 0; i < OutputListModel.rowCount(); ++i)
-                    OutputListModel.setShowMedia(i, true)
-                showScreen.centerItem = { type: "image", ref: dir + "/media/first.png", name: "Wide" }
-            } else if (s === 2) {
-                point(null)
-            } else if (s === 3) {
-                shot("a_wide_nohover")
-                point(find("selfTestCentreStage"))
-            } else if (s === 4) {
-                shot("b_wide_hover")
-                showScreen.centerItem = { type: "image", ref: dir + "/media/sub/second.png", name: "Upright" }
-            } else if (s === 6) {
-                point(find("selfTestCentreStage"))
-            } else if (s === 7) {
-                shot("c_upright_hover")
-                showScreen.centerItem = { type: "video", ref: dir + "/media/clip.avi", name: "Clip" }
-            } else if (s === 9) {
-                find("selfTestCentrePlayer").take()
-            } else if (s === 10) {
-                point(find("selfTestCentreStage"))
-            } else if (s === 11) {
-                shot("d_playing_hover")
-                point(null)
-            } else if (s === 12) {
-                shot("e_playing_nohover")
-                find("selfTestMediaPane").selection = MediaLibraryService.folderTree[0].path
-            } else if (s === 13) {
-                const tile = find("selfTestMediaTile:" + find("selfTestMediaPane").gridItems.filter((i) => i.name === "clip")[0].path)
-                say("tile found=" + (tile !== null) + " onAir=" + (tile ? tile.onAir : "-"))
-                point(tile)
-            } else if (s === 14) {
-                shot("f_tile_hover_playing")
-                LiveOutputService.mediaTogglePlay()
-            } else if (s === 15) {
-                shot("g_tile_hover_paused")
-                point(find("selfTestCentreStage"))
-            } else if (s === 16) {
-                shot("h_centre_hover_paused")
-            } else if (s >= 17) {
-                running = false
-                say("done")
-                SelfTest.quit()
             }
         }
     }

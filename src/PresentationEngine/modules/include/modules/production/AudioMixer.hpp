@@ -32,6 +32,14 @@ inline constexpr const char kDelayMeta[] = "delayMs";
 // Node meta of an output: "1" while that output carries media (Routing's media layer), so
 // a played file's sound is part of its mix — what its recording, stream or NDI feed hears.
 inline constexpr const char kMediaOutputMeta[] = "playsMedia";
+// Node meta of an output: "1" = the sound that output carries (its audio buses, and a played file
+// when it carries media) is also heard on the speakers, "0" = it is not. Missing = the default: a
+// screen with no audio device of its own is heard there (as it always was), anything else is not.
+// The Routing screen's wire from an output to the Speakers writes this.
+inline constexpr const char kOnSpeakersMeta[] = "onSpeakers";
+
+// Is this output's sound heard on the speakers? An output that is switched off is not.
+bool OutputOnSpeakers(const NodeInfo &node);
 
 class AudioMixer final {
 public:

@@ -626,7 +626,7 @@ void LiveOutputService::noteOperatorJump()
 
 // The slide's reference label: the meta "ref" the style's label block binds to, plus the text of the block bound to "ref"
 // the slide itself carries. True when anything changed.
-static bool setReferenceLabel(QVariantMap &slide, const QString &reference)
+static bool setReferenceLabel(QVariantMap &slide, const QString &reference, const QString &number = QString())
 {
     bool changed = false;
     QVariantList blocks = slide.value(QStringLiteral("blocks")).toList();
@@ -659,6 +659,13 @@ static bool setReferenceLabel(QVariantMap &slide, const QString &reference)
             fillChanged = true;
         }
     }
+    // A sermon's paragraph numbers ("{table_code_paragraphs}", "{table_paragraphs}"): a later composition and the engine's
+    // own outputs read them from the fill, so they follow the walk to the paragraph it is on.
+    if (!number.isEmpty() && fill.contains(QStringLiteral("tableNumbers"))
+            && fill.value(QStringLiteral("tableNumbers")).toString() != number) {
+        fill.insert(QStringLiteral("tableNumbers"), number);
+        fillChanged = true;
+    }
     if (fillChanged) {
         slide.insert(QStringLiteral("fill"), fill);
         changed = true;
@@ -666,10 +673,29 @@ static bool setReferenceLabel(QVariantMap &slide, const QString &reference)
     return changed;
 }
 
-void LiveOutputService::setWalkReference(const QString &reference)
+void LiveOutputService::setWalkReference(const QString &reference, const QString &number)
 {
     if (reference.isEmpty() || reference == walkReference_ || !scrollMode_ || !lineSourceTextOnly_)
         return;
+    // THE PARAGRAPH NUMBERS' TEXT: the pick's composed "code numbers" ("47-1100X 3") and the walk's ("47-1100X 6"), for the
+    // surfaces that draw a composed block (DesignPreview swaps one for the other). The first step of a walk reads the pick's
+    // own from the slide's fill; the fill is then moved on by setReferenceLabel.
+    if (walkReference_.isEmpty()) {
+        walkSwapFrom_.clear();
+        walkSwapTo_.clear();
+    }
+    if (!number.isEmpty()) {
+        const QVariantList shownNow = live_ ? onAirSlidesRaw() : stagedSlidesRaw_;
+        const QVariantMap fill = shownNow.isEmpty() ? QVariantMap()
+            : shownNow.first().toMap().value(QStringLiteral("fill")).toMap();
+        const QString code = fill.value(QStringLiteral("tableCode")).toString();
+        const QString numbers = fill.value(QStringLiteral("tableNumbers")).toString();
+        const auto withCode = [&code](const QString &n) { return code.isEmpty() ? n : code + QLatin1Char(' ') + n; };
+        if (walkSwapFrom_.isEmpty() && !numbers.isEmpty() && numbers != number)
+            walkSwapFrom_ = withCode(numbers);
+        if (!walkSwapFrom_.isEmpty())
+            walkSwapTo_ = withCode(number);
+    }
     // NOTHING IS RECOMPOSED FOR A LABEL. The surfaces (tiles, the pane preview, the output windows) draw the label
     // block's text from `walkReference` (DesignPreview.walkLabel), so changing it costs a few text items — not the
     // 70-280 ms of every tile recomposing its slide that republishing the staged copy (BumpStaged) used to cost, ~30
@@ -681,22 +707,22 @@ void LiveOutputService::setWalkReference(const QString &reference)
             return;
         QVariantMap shown = current.first().toMap();
         walkReference_ = reference;
-        if (!setReferenceLabel(shown, reference)) {
+        if (!setReferenceLabel(shown, reference, number)) {
             emit walkReferenceChanged();
             return;
         }
         attachReadingFlow(shown, readingScroll_);
         updateReadingPick(onAirTitle_, shown);   // the engine keeps the pick and moves only the label
-        setReferenceLabel(onAirSlideRaw_, reference);
+        setReferenceLabel(onAirSlideRaw_, reference, number);
         if (!stagedSlidesRaw_.isEmpty()) {
             QVariantMap staged = stagedSlidesRaw_.first().toMap();
-            if (setReferenceLabel(staged, reference))
+            if (setReferenceLabel(staged, reference, number))
                 stagedSlidesRaw_ = QVariantList{staged};   // quietly: no staged revision, no recomposition
         }
     } else if (!stagedSlidesRaw_.isEmpty()) {
         QVariantMap shown = stagedSlidesRaw_.first().toMap();
         walkReference_ = reference;
-        if (setReferenceLabel(shown, reference))
+        if (setReferenceLabel(shown, reference, number))
             stagedSlidesRaw_ = QVariantList{shown};
     } else {
         return;

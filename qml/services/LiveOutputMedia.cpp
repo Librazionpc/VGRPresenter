@@ -16,6 +16,7 @@
 #include <QSet>
 #include <QStringList>
 #include <algorithm>
+#include <cmath>
 #include "modules/presentation/CompositorState.hpp"
 #include "modules/presentation/LineWalk.hpp"
 #include "modules/presentation/LiveOutputController.hpp"
@@ -263,15 +264,21 @@ void LiveOutputService::applyMediaAudio()
 {
     if (!mediaAudio_)
         return;
-    // A file's sound normally goes straight to a device, where the Speakers' device and
-    // volume are applied here. When the Speakers also shape the sound (an effect, the
-    // delay, a side turned down) it is played through the mixer's speaker mix instead,
-    // which applies all of it; the player's own output stays open, silent, as the clock
-    // the picture is kept in step with. Either way a copy goes into the mix for the
-    // outputs that carry media (recordings, streams, NDI), at the file's own volume.
+    // The wire from a media output to the Speakers (Settings · Routing) decides whether the
+    // live file may be heard through them. When the speaker chain shapes sound, the mixer
+    // applies those stages; otherwise QAudioOutput uses the configured speaker device
+    // and level. A separate copy still feeds recordings, streams and NDI at the file's
+    // own level, independent of local speaker routing.
     const SpeakerService *speakers = SpeakerService::instance();
-    const bool throughMixer =
-        speakers->shapesSound() && bps::audio::AudioEngine::Instance().ProgramRunning();
+    RoutingService *routing = RoutingService::instance();
+    const bool routedToSpeakers = routing && routing->mediaAudioRoutedToSpeakers();
+    // With no output configured, keep the library's preview playback behavior.
+    // Once outputs exist, media audio must follow an output's wire to the Speakers
+    // instead of escaping through the globally selected device.
+    const bool previewOnly = routing && !routing->hasEnabledVideoOutput();
+    const bool routedForPlayback = routedToSpeakers || previewOnly;
+    const bool throughMixer = routedToSpeakers && speakers->shapesSound()
+        && bps::audio::AudioEngine::Instance().ProgramRunning();
     const QString wanted = speakers->device();
     QAudioDevice device = QMediaDevices::defaultAudioOutput();
     if (!wanted.isEmpty()) {
@@ -289,17 +296,18 @@ void LiveOutputService::applyMediaAudio()
         mediaAudio_->setDevice(device);
     const qreal level = mediaLevel_ * speakers->level() / 100.0;
     mediaAudio_->setVolume(static_cast<float>(level));
-    const bool silent = mediaMuted_ || !speakersAudible_;
+    const bool silent = mediaMuted_ || !speakersAudible_ || !routedForPlayback;
     // (the Speakers volume is the mixer's to apply on that path; only the file's own goes in,
     // and muting the speakers does not take the file out of a recording)
     mediaFeedGain_.store(mediaMuted_ ? 0.0f : static_cast<float>(mediaLevel_));
     bps::audio::AudioEngine::Instance().SetMediaOnSpeakers(throughMixer && !silent);
     mediaAudio_->setMuted(silent || throughMixer);
-    const QString note = QStringLiteral("media audio: level %1%, %2 (transport mute %3, Speakers output %4) on %5%6")
+    const QString note = QStringLiteral("media audio: level %1%, %2 (transport mute %3, Speakers output %4, routed %5) on %6%7")
         .arg(qRound(level * 100.0))
         .arg(QLatin1String(silent ? "SILENT" : "audible"),
              QLatin1String(mediaMuted_ ? "on" : "off"),
-             QLatin1String(speakersAudible_ ? "on" : "off"), device.description(),
+             QLatin1String(speakersAudible_ ? "on" : "off"),
+             QLatin1String(routedToSpeakers ? "yes" : "no"), device.description(),
              throughMixer ? QStringLiteral(", through the speakers' effects") : QString());
     if (note != mediaAudioNote_) {
         mediaAudioNote_ = note;
@@ -440,6 +448,7 @@ void LiveOutputService::EnsureMediaPlayer()
             if (gain < 0.0f || format.sampleFormat() != QAudioFormat::Float || format.channelCount() != 2)
                 return;
             const float *samples = buffer.constData<float>();
+            feedSpectrum(samples, static_cast<size_t>(buffer.frameCount()));
             std::vector<float> scaled(samples, samples + static_cast<size_t>(buffer.frameCount()) * 2);
             for (float &s : scaled)
                 s *= gain;
@@ -635,6 +644,7 @@ void LiveOutputService::clearMedia()
     mediaState_ = QStringLiteral("stopped");
     mediaPosition_ = 0;
     mediaDuration_ = 0;
+    clearSpectrum();
     setLastMediaFrame(QImage());
     pl::CompositorState::Instance().ClearMedia();
     EngineBridge::instance().stopStreamMeter(kMediaMeterLabel);
@@ -651,6 +661,97 @@ void LiveOutputService::mediaTogglePlay()
         mediaPlayer_->pause();
     else
         mediaPlayer_->play();
+}
+
+QVariantList LiveOutputService::mediaSpectrum() const
+{
+    QVariantList out;
+    out.reserve(kSpectrumBands);
+    for (const auto &band : mediaSpectrum_)
+        out.append(band.load(std::memory_order_relaxed));
+    return out;
+}
+
+void LiveOutputService::clearSpectrum()
+{
+    for (auto &band : mediaSpectrum_)
+        band.store(0.0f, std::memory_order_relaxed);
+}
+
+// Runs on the thread that decodes the sound (DIRECT from the player's buffer output): a window of the
+// file's own samples, a Hann window, a radix-2 FFT, and kSpectrumBands pitch bands spaced like hearing is
+// (40 Hz .. 16 kHz, log), each in dB over a 60 dB range. Cheap: one 1024-point transform per 512 samples.
+void LiveOutputService::feedSpectrum(const float *stereo, size_t frames)
+{
+    constexpr int n = kSpectrumWindow;
+    constexpr double rate = 48000.0;      // the tap's format (EnsureMediaPlayer)
+    spectrumSamples_.reserve(n * 2);
+    for (size_t i = 0; i < frames; ++i)
+        spectrumSamples_.push_back(0.5f * (stereo[i * 2] + stereo[i * 2 + 1]));
+
+    static const std::vector<float> hann = [] {
+        std::vector<float> w(n);
+        for (int i = 0; i < n; ++i)
+            w[i] = 0.5f - 0.5f * std::cos(2.0f * 3.14159265f * i / (n - 1));
+        return w;
+    }();
+
+    while (spectrumSamples_.size() >= static_cast<size_t>(n)) {
+        float re[n];
+        float im[n];
+        for (int i = 0; i < n; ++i) {
+            re[i] = spectrumSamples_[i] * hann[i];
+            im[i] = 0.0f;
+        }
+        // bit-reversal permutation
+        for (int i = 1, j = 0; i < n; ++i) {
+            int bit = n >> 1;
+            for (; j & bit; bit >>= 1)
+                j ^= bit;
+            j ^= bit;
+            if (i < j) {
+                std::swap(re[i], re[j]);
+                std::swap(im[i], im[j]);
+            }
+        }
+        for (int len = 2; len <= n; len <<= 1) {
+            const float angle = -2.0f * 3.14159265f / len;
+            const float wr = std::cos(angle);
+            const float wi = std::sin(angle);
+            for (int i = 0; i < n; i += len) {
+                float cr = 1.0f;
+                float ci = 0.0f;
+                for (int k = 0; k < len / 2; ++k) {
+                    const int a = i + k;
+                    const int b = a + len / 2;
+                    const float tr = re[b] * cr - im[b] * ci;
+                    const float ti = re[b] * ci + im[b] * cr;
+                    re[b] = re[a] - tr;
+                    im[b] = im[a] - ti;
+                    re[a] += tr;
+                    im[a] += ti;
+                    const float next = cr * wr - ci * wi;
+                    ci = cr * wi + ci * wr;
+                    cr = next;
+                }
+            }
+        }
+        const double binHz = rate / n;
+        for (int band = 0; band < kSpectrumBands; ++band) {
+            const double lo = 40.0 * std::pow(16000.0 / 40.0, double(band) / kSpectrumBands);
+            const double hi = 40.0 * std::pow(16000.0 / 40.0, double(band + 1) / kSpectrumBands);
+            const int first = std::clamp(int(std::floor(lo / binHz)), 1, n / 2 - 1);
+            const int last = std::clamp(std::max(first + 1, int(std::ceil(hi / binHz))), first + 1, n / 2);
+            float peak = 0.0f;
+            for (int bin = first; bin < last; ++bin)
+                peak = std::max(peak, std::sqrt(re[bin] * re[bin] + im[bin] * im[bin]));
+            // a full-scale sine reads n/4 in a Hann-windowed bin; the tilt lifts the highs, which carry less energy
+            const float level = peak / (n / 4.0f);
+            const float db = 20.0f * std::log10(level + 1e-6f) + 14.0f * float(band) / kSpectrumBands;
+            mediaSpectrum_[band].store(std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f), std::memory_order_relaxed);
+        }
+        spectrumSamples_.erase(spectrumSamples_.begin(), spectrumSamples_.begin() + n / 2);
+    }
 }
 
 void LiveOutputService::mediaSeek(qreal fraction)

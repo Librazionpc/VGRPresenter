@@ -17,6 +17,13 @@ Item {
 
     // ---- THE READING STEP (LiveOutputService.lineStep) ----------------------
     property bool animateLineSteps: false
+    // The line pitch that makes `lines` whole lines fill `inner` pixels exactly (first line on the top edge, last on the
+    // bottom one): the natural pitch when there is no slack, never more than half a line wider than it.
+    function stretchedPitch(pitch, inner, lines) {
+        if (!(pitch > 0) || !(lines >= 2) || !(inner > pitch))
+            return pitch
+        return Math.min(Math.max((inner - pitch) / (lines - 1), pitch), pitch * 1.5)
+    }
     property string readingStyleId: ""
     readonly property real stepLine: {
         const ch = LiveOutputService.readingChar
@@ -380,6 +387,15 @@ Item {
            && (root.walkOwner === null
                || String(LiveOutputService.readingSetName ?? "") === String(root.walkOwner)))
           ? String(LiveOutputService.walkReference ?? "") : ""
+    // The same walk's paragraph numbers, for a label composed from the citation's parts (LiveOutputService.walkSwapFrom):
+    // drawn only where the walk's own reference label is (walkLabel), never by a surface scrolling by itself.
+    readonly property string walkSwapFrom: root.walkLabel !== "" && !root.browseActive
+                                           ? String(LiveOutputService.walkSwapFrom ?? "") : ""
+    readonly property string walkSwapTo: root.walkSwapFrom !== "" ? String(LiveOutputService.walkSwapTo ?? "") : ""
+    function swapWalkNumbers(text, from, to) {
+        const t = String(text)
+        return (from === "" || to === "" || t.indexOf(from) < 0) ? t : t.split(from).join(to)
+    }
     function refreshSlice() {
         if (!EngineBridge.perfProbe) {
             root.refreshSliceInner()
@@ -598,6 +614,15 @@ Item {
                 readonly property var meta: modelData.meta !== undefined ? modelData.meta : {}
                 readonly property var style: modelData.style !== undefined ? modelData.style : {}
                 readonly property real linePitch: measureLineBox.contentHeight * fitMeasure.lineHeight
+                // A SCROLL PAGE FILLS ITS TEXT BOX LIKE A BOOK PAGE. The lines that fit whole leave up to a line of the box
+                // empty at the bottom; that slack is shared out between the lines instead (the first line stays at the top
+                // edge, the last ends on the bottom edge), by at most half a line each so a short box is never airy.
+                readonly property real flowInner: Math.max(0, el.height - 2 * (el.style.padding ?? 0))
+                readonly property int flowLines: (LiveOutputService.readingBudgetFitActive && el.fitAnswer > 0)
+                    ? LiveOutputService.readingVisibleLinesFor(String(root.readingStyleId)) : 0
+                readonly property real flowPitch: MetadataFields.scrollFill(el.meta)
+                    ? root.stretchedPitch(el.linePitch, el.flowInner, el.flowLines) : el.linePitch
+                readonly property bool flowStretched: el.flowPitch > el.linePitch + 0.01
                 // THE READING BLOCK: the longest text (the same rule the service
                 // steps and the engine glides) — the only block the line step moves.
                 readonly property bool readingBlock: el.kind === "text"
@@ -929,8 +954,10 @@ Item {
                     readonly property bool walksLabel: String(el.modelData.bind ?? "") === "ref" && root.walkLabel !== ""
                     readonly property string ownText: fitText.walksLabel ? root.walkLabel
                         // A {variable_<id>} draws the variable's words (a list variable: its entries that
-                        // are on), exactly as the canvas and the outputs do — never the raw token.
-                        : (el.modelData.text ?? "") !== "" ? MetadataFields.resolveVariables(el.modelData.text)
+                        // are on), exactly as the canvas and the outputs do — never the raw token. A label made of the
+                        // citation's parts ("47-1100X 3") names the paragraph the walk is on.
+                        : (el.modelData.text ?? "") !== "" ? MetadataFields.resolveVariables(
+                              root.swapWalkNumbers(el.modelData.text, root.walkSwapFrom, root.walkSwapTo))
                         : ((root.showBindPlaceholders && (el.modelData.bind ?? "") !== "") ? "{" + el.modelData.bind + "}" : "")
                     text: TextFormatService.applyList(ownText, el.meta.list ?? "")
                     color: el.meta.color ?? "#f2f4fa"
@@ -980,7 +1007,7 @@ Item {
                         const lines = el.fitAnswer > 0
                             ? LiveOutputService.readingVisibleLinesFor(String(root.readingStyleId)) : 0
                         return lines > 0 && el.linePitch > 0
-                               ? Math.min(inner, lines * el.linePitch) : inner
+                               ? Math.min(inner, (lines - 1) * el.flowPitch + el.linePitch) : inner
                     }
                     clip: true
 
@@ -989,7 +1016,7 @@ Item {
                     Item {
                         id: flowBox
                         // (a slice starts at line `sliceFirst` of the passage, so the offset is relative to it)
-                        y: -(root.stepLine - (flowText.sliced ? root.sliceFirst : 0)) * el.linePitch
+                        y: -(root.stepLine - (flowText.sliced ? root.sliceFirst : 0)) * el.flowPitch
                         width: parent.width
                         height: flowText.implicitHeight
 
@@ -1026,8 +1053,8 @@ Item {
                             // the page's top edge, not a block centred in the box.
                             verticalAlignment: Text.AlignTop
                             wrapMode: fitText.wrapMode
-                            lineHeight: fitText.lineHeight
-                            lineHeightMode: fitText.lineHeightMode
+                            lineHeight: el.flowStretched ? el.flowPitch : fitText.lineHeight
+                            lineHeightMode: el.flowStretched ? Text.FixedHeight : fitText.lineHeightMode
                             onLineCountChanged: root.noteReadingDrawn(flowText, el)
                             onTextChanged: root.queueBreakCheck(flowText, el)
                             Component.onCompleted: root.noteReadingDrawn(flowText, el)
@@ -1050,18 +1077,21 @@ Item {
                 }
                 readonly property real browseStep: browseLineBox.contentHeight
                     * MetadataFields.lineHeightWithGap(el.meta, browseLineBox.contentHeight)
+                readonly property real browseDrawPitch: MetadataFields.scrollFill(el.meta)
+                    ? root.stretchedPitch(el.browseStep, Math.max(0, el.height - 2 * (el.style.padding ?? 0)), root.browseVisible)
+                    : el.browseStep
                 Item {
                     id: browseWindow
                     visible: el.browsing
                     x: 0
                     y: el.style.padding ?? 0
                     width: el.width
-                    height: Math.max(el.browseStep, root.browseVisible * el.browseStep)
+                    height: Math.max(el.browseStep, (root.browseVisible - 1) * el.browseDrawPitch + el.browseStep)
                     clip: true
 
                     Text {
                         id: browseFlow
-                        y: -root.browseLine * el.browseStep
+                        y: -root.browseLine * el.browseDrawPitch
                         width: parent.width
                         text: el.browsing ? root.browseWindowText : ""
                         font: el.browseFont
@@ -1072,7 +1102,7 @@ Item {
                         horizontalAlignment: Text.AlignJustify
                         verticalAlignment: Text.AlignTop
                         wrapMode: fitText.wrapMode
-                        lineHeight: el.browseStep
+                        lineHeight: el.browseDrawPitch
                         lineHeightMode: Text.FixedHeight
                     }
                 }

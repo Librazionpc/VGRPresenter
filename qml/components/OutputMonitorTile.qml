@@ -418,133 +418,6 @@ Rectangle {
             }
         }
 
-        // ---- AUDIO CENTRE PREVIEW --------------------------------------
-        Item {
-            id: audioCentre
-            objectName: "selfTestTileAudioCentre"
-            anchors.fill: parent
-            z: 50
-            visible: root.mediaOnAir && LiveOutputService.mediaIsAudio && !root.blacked
-
-            readonly property bool playing: LiveOutputService.mediaState === "playing"
-            readonly property real progress: LiveOutputService.mediaDuration > 0
-                ? Math.max(0, Math.min(1, LiveOutputService.mediaPosition / LiveOutputService.mediaDuration))
-                : 0
-
-            // A quiet wash so the card reads over a checkerboard or a style
-            // background without pretending to be video.
-            Rectangle {
-                anchors.fill: parent
-                // Near-solid on purpose: it covers the slide's file-path text
-                // block, which must not read through the track card.
-                color: Qt.alpha(Theme.panelBg, 0.94)
-            }
-
-            Column {
-                anchors.centerIn: parent
-                width: Math.min(parent.width - 40, 300)
-                spacing: 8
-
-                IconGlyph {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    name: "audio"
-                    color: Theme.textSecondary
-                    width: 40; height: 40; fit: true
-                    strokeWidth: 1.4
-                }
-
-                Text {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideMiddle
-                    maximumLineCount: 2
-                    wrapMode: Text.Wrap
-                    text: LiveOutputService.mediaName
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 13
-                    font.weight: Font.Medium
-                }
-
-                // One big control — play/pause is the only thing a person
-                // reaches for on a track card.
-                Item {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: 40; height: 40
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: width / 2
-                        color: Qt.alpha(Theme.accent, playHover.hovered ? 0.22 : 0.14)
-                        border.width: 1
-                        border.color: Qt.alpha(Theme.accent, 0.35)
-                        Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-                    }
-                    IconGlyph {
-                        anchors.centerIn: parent
-                        name: LiveOutputService.mediaState === "playing" ? "pause" : "play"
-                        color: Theme.textPrimary
-                        width: 16; height: 16; fit: true
-                    }
-                    HoverHandler { id: playHover; cursorShape: Qt.PointingHandCursor }
-                    TapHandler { onTapped: LiveOutputService.mediaTogglePlay() }
-                }
-
-                Item {
-                    width: parent.width
-                    height: 14
-
-                    Text {
-                        id: tileElapsed
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: LiveOutputService.formatMediaTime(LiveOutputService.mediaPosition)
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 10
-                    }
-                    Text {
-                        id: tileTotal
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: LiveOutputService.formatMediaTime(LiveOutputService.mediaDuration)
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 10
-                    }
-                    Item {
-                        id: tileSeek
-                        anchors.left: tileElapsed.right
-                        anchors.right: tileTotal.left
-                        anchors.leftMargin: 6
-                        anchors.rightMargin: 6
-                        anchors.verticalCenter: parent.verticalCenter
-                        height: 14
-                        function seekTo(x) {
-                            if (tileSeek.width <= 0) return
-                            LiveOutputService.mediaSeek(Math.max(0, Math.min(1, x / tileSeek.width)))
-                        }
-                        Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width; height: 3; radius: 1.5
-                            color: Theme.chip
-                        }
-                        Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width * audioCentre.progress
-                            height: 3; radius: 1.5
-                            color: Theme.accent
-                        }
-                        TapHandler {
-                            onTapped: function (point) { tileSeek.seekTo(point.position.x) }
-                        }
-                        DragHandler {
-                            onCentroidChanged: if (active) tileSeek.seekTo(centroid.position.x)
-                        }
-                    }
-                }
-            }
-        }
-
         OverlayLayer {
             underSlide: true
             blacked: root.blacked
@@ -652,6 +525,10 @@ Rectangle {
         readonly property real mediaLevel: {
             // A FILE THAT CANNOT REACH THIS OUTPUT HAS NO LEVEL ON ITS METER (see mediaGateOpen).
             if (!LiveOutputService.mediaOnAir || !root.mediaGateOpen)
+                return 0
+            // A PAUSED FILE HAS NO LEVEL: its meter tap is a decoder of its own and keeps running while
+            // the player is paused, so the strip would go on dancing to a sound nobody can hear.
+            if (LiveOutputService.mediaState !== "playing")
                 return 0
             const list = EngineBridge.inputLevels
             for (let i = 0; i < list.length; ++i) {

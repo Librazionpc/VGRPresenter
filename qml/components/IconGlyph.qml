@@ -827,11 +827,14 @@ Item {
         // (in an Item: the loader stretches its item to the whole box, which left a bare Row's bars
         // in the box's top-left corner)
         Item {
+            // `fit`: the glyph fills its box the way the grid glyphs do (the play triangle is 14 x 18 of a
+            // 24 box), so a big pause is as big as a big play. Without it: the small fixed bars.
+            readonly property real u: root.fit ? Math.min(root.width, root.height) / 24 : 0
             Row {
                 anchors.centerIn: parent
-                spacing: 2
-                Rectangle { width: 3; height: 9; radius: 1; color: root.color }
-                Rectangle { width: 3; height: 9; radius: 1; color: root.color }
+                spacing: root.fit ? 4 * parent.u : 2
+                Rectangle { width: root.fit ? 5 * parent.parent.u : 3; height: root.fit ? 18 * parent.parent.u : 9; radius: root.fit ? 1.5 * parent.parent.u : 1; color: root.color }
+                Rectangle { width: root.fit ? 5 * parent.parent.u : 3; height: root.fit ? 18 * parent.parent.u : 9; radius: root.fit ? 1.5 * parent.parent.u : 1; color: root.color }
             }
         }
     }

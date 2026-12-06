@@ -58,6 +58,9 @@ QtObject {
     }
 
     // ---- what the surfaces actually gate on: a file on air, THIS output's, nothing over it -----
+    // A SOUND FILE IS NOT A PICTURE: it pushes nothing to a tile or an output window (no card, no badge, no
+    // frame). Its level still reaches the output's meter, which reads mediaOpen on its own.
     readonly property bool mediaOnAir: !root.blacked && LiveOutputService.mediaOnAir
+                                       && !LiveOutputService.mediaIsAudio
                                        && !root.inputTaken && root.mediaOpen
 }
