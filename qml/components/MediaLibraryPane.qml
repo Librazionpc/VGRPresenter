@@ -52,7 +52,7 @@ Item {
         return rows
     }
     readonly property int inputTotal: {
-        const _ = root.modelsRev   // reactivity dependency
+        Deps.on(root.modelsRev)    // (a bare read is dropped by the compiled binding: the count stayed behind)
         return BusListModel.rowCount()
     }
 
@@ -472,9 +472,28 @@ Item {
                     + " audioTaps=" + root.busMonitorAudioLabels.length
                     + " video=" + (videoLabel === "" ? "-" : videoLabel))
     }
+    // What the grid holds, written out: an unchanged answer must not rebuild the tiles or move the scroll.
+    property string gridKey: ""
+    property string gridPlace: ""
     function reload() {
-        gridItems = inputsMode ? [] : MediaLibraryService.items(selection === "all" ? "" : selection, query)
+        // (asked of `selection` itself: onSelectionChanged runs BEFORE the `inputsMode` binding has caught up, so
+        // leaving Buses for a folder read "still on Buses" and showed an empty folder until another press)
+        const next = root.selection === "inputs" ? []
+                   : MediaLibraryService.items(root.selection === "all" ? "" : root.selection, root.query)
+        const place = root.selection + "\n" + root.query
+        const key = place + "\n" + next.map((i) => i.path + "|" + i.stamp + "|" + i.fit + "|" + i.name).join("\n")
+        if (key === root.gridKey)
+            return
+        const samePlace = place === root.gridPlace
+        const at = grid.contentY - grid.originY
+        root.gridKey = key
+        root.gridPlace = place
+        root.gridItems = next
         root.prunePicks()
+        if (samePlace) {   // files came or went under the operator: stay where they were looking
+            grid.forceLayout()
+            grid.contentY = grid.originY + Math.max(0, Math.min(at, grid.contentHeight - grid.height))
+        }
     }
     onSelectionChanged: reload()
     onQueryChanged: reload()
@@ -531,50 +550,17 @@ Item {
     }
 
     // ---- Sidebar --------------------------------------------------------------
+    // The same rail as the Shows tab's: its width, its 38 px rows, one scroll for the whole list with a
+    // scroll bar, and the add button fixed at the bottom.
     LibrarySidebar {
         id: sidebar
         height: parent.height
-        defaultWidth: 260
-
-        Column {
-            id: fixedRows
-            x: 8; y: 8
-            width: parent.width - 16
-            spacing: 2
-
-            SidebarRow {
-                width: parent.width
-                icon: "layoutDashboard"
-                label: qsTr("All")
-                count: String(MediaLibraryService.totalCount)
-                selected: root.selection === "all"
-                onClicked: root.selection = "all"
-            }
-            SidebarRow {
-                width: parent.width
-                icon: "volume2"
-                label: qsTr("Buses")
-                count: String(root.inputTotal)
-                selected: root.inputsMode
-                onClicked: root.selection = "inputs"
-            }
-        }
-
-        Text {
-            id: foldersHeading
-            x: 16
-            y: fixedRows.y + fixedRows.height + 14
-            text: qsTr("FOLDERS")
-            color: Theme.textMuted
-            font.family: Theme.fontFamily; font.pixelSize: 12; font.bold: true
-        }
 
         Flickable {
             id: folderFlick
-            x: 8
-            y: foldersHeading.y + foldersHeading.height + 6
+            x: 8; y: 8
             width: parent.width - 16
-            height: parent.height - y - 48
+            height: Math.max(0, parent.height - y - 48)
             clip: true
             contentWidth: width
             contentHeight: folderColumn.height
@@ -585,12 +571,77 @@ Item {
                 width: folderFlick.width
                 spacing: 2
 
+                SidebarRow {
+                    width: parent.width
+                    height: 38
+                    icon: "layoutDashboard"
+                    label: qsTr("All")
+                    count: String(MediaLibraryService.totalCount)
+                    selected: root.selection === "all"
+                    onClicked: root.selection = "all"
+                }
+                SidebarRow {
+                    width: parent.width
+                    height: 38
+                    icon: "volume2"
+                    label: qsTr("Buses")
+                    count: String(root.inputTotal)
+                    selected: root.inputsMode
+                    onClicked: root.selection = "inputs"
+                }
+
+                // ---- Folders heading, with Refresh -----------------
+                Item {
+                    width: parent.width; height: 30
+                    Text {
+                        x: 12; anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("FOLDERS")
+                        color: Theme.textMuted
+                        font.family: Theme.fontFamily; font.pixelSize: 12; font.bold: true
+                    }
+                    Rectangle {
+                        id: refreshButton
+                        objectName: "selfTestMediaRefresh"
+                        visible: MediaLibraryService.folderTree.length > 0
+                        anchors.right: parent.right
+                        anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 26; height: 26; radius: 6
+                        color: refreshHover.hovered ? Theme.hoverBg : "transparent"
+                        IconGlyph {
+                            visible: !MediaLibraryService.scanning
+                            anchors.centerIn: parent
+                            name: "refresh"
+                            color: refreshHover.hovered ? Theme.textPrimary : Theme.textSecondary
+                            width: 14; height: 14
+                        }
+                        BusySpinner {
+                            visible: MediaLibraryService.scanning
+                            anchors.centerIn: parent
+                            width: 14; height: 14
+                            thickness: 2
+                            color: Theme.textSecondary
+                        }
+                        PositionHoverArea {
+                            id: refreshHover
+                            anchors.fill: parent
+                            onClicked: MediaLibraryService.rescan()
+                        }
+                        HoverDetail {
+                            anchors.fill: parent
+                            title: qsTr("Refresh")
+                            detail: qsTr("Read the folders again.")
+                        }
+                    }
+                }
+
                 Repeater {
                     model: root.treeRows
                     delegate: SidebarRow {
                         required property var modelData
                         objectName: "selfTestRow_" + modelData.name
                         width: folderColumn.width
+                        height: 38
                         icon: "folder"
                         label: modelData.name
                         count: String(modelData.count)
@@ -608,6 +659,13 @@ Item {
                     }
                 }
             }
+        }
+
+        AppScrollBar {
+            flickable: folderFlick
+            x: parent.width - 12
+            y: 8
+            height: Math.max(0, parent.height - y - 48)
         }
 
         SidebarAddButton {
@@ -656,6 +714,7 @@ Item {
                 height: grid.cellHeight
                 name: modelData.name
                 path: modelData.path
+                stamp: modelData.stamp ?? ""
                 kind: modelData.kind
                 // The file's own fill, so a tile can say it holds one (see MediaTile).
                 fit: modelData.fit ?? ""
@@ -1095,6 +1154,8 @@ Item {
                                     } else if (audioCard) {
                                         root.toggleAudioMeter(sub)
                                     } else if (busCard) {
+                                        // The centre preview shows the bus at once (it starts nothing).
+                                        root.showBusInCentre(index)
                                         // Preview opens after the double-click interval (see busClickBusId):
                                         // a press that turns out to be a take must not start one.
                                         root.busClickBusId = card.busStableId
@@ -1120,7 +1181,8 @@ Item {
                                     if (videoCard) {
                                         root.toggleVideoSourcePreview(index)
                                     } else if (busCard && card.busVideoSourceIndex >= 0) {
-                                        root.toggleVideoSourcePreview(card.busVideoSourceIndex)
+                                        root.toggleVideoSourcePreview(card.busVideoSourceIndex,
+                                                                      root.cardName(index, "bus"))
                                     }
                                     if (audioCard) {
                                         if (root.meteredLabels.indexOf(sub) < 0)
@@ -1635,8 +1697,52 @@ Item {
         }
     }
 
+    // ---- what the centre preview shows for a bus ---------------------------
+    // Its picture source (the first healthy one it routes, as the card's own preview picks; else the
+    // first one, so the page can say what is wrong with it), or, with no picture, its sound.
+    function showBusInCentre(row) {
+        const bus = BusListModel.getBus(row)
+        if (!bus || Object.keys(bus).length === 0)
+            return
+        const busName = root.cardName(row, "bus")
+        if (String(bus.type || "audio").toLowerCase() !== "audio") {
+            let pick = null
+            for (const r of (bus.routedVideoSources || [])) {
+                const v = VideoSourceListModel.getSource(r)
+                const label = v && v.sublabel !== undefined ? String(v.sublabel).trim() : ""
+                if (label === "" || ["camera", "screen", "ndi", "media"].indexOf(String(v.kind)) < 0)
+                    continue
+                const healthy = LiveOutputService.inputHealthy(label, v.kind)
+                if (pick === null || healthy)
+                    pick = v
+                if (healthy)
+                    break
+            }
+            if (pick !== null) {
+                const item = { type: String(pick.kind), ref: String(pick.sublabel).trim(), name: busName }
+                if (item.type === "media") {
+                    item.level = pick.level !== undefined ? pick.level : 100
+                    item.muted = pick.muted === true
+                } else {
+                    item.mode = pick.mode !== undefined ? pick.mode : ""
+                }
+                root.itemActivated(item)
+                return
+            }
+        }
+        const audio = []
+        for (const r of (bus.routedAudioInputs || [])) {
+            const input = AudioInputListModel.getInput(r)
+            const label = input && input.sublabel !== undefined ? String(input.sublabel).trim() : ""
+            if (label !== "" && audio.indexOf(label) < 0)
+                audio.push(label)
+        }
+        root.itemActivated({ type: "bus", ref: "bus:" + root.busStableIdAt(row), name: busName, audio: audio })
+    }
+
     // ---- Output-preview input take (the video cards' double-click) --------
-    function toggleVideoSourcePreview(i) {
+    // `shownName` is what the centre preview calls it (a bus card passes the bus's own name).
+    function toggleVideoSourcePreview(i, shownName) {
         const v = VideoSourceListModel.getSource(i)
         const label = v.sublabel !== undefined ? v.sublabel : ""
         if (label === "")
@@ -1650,8 +1756,11 @@ Item {
             const fileName = label.replace(/\\/g, "/").split("/").pop().replace(/\.[^.]*$/, "")
             const named = (v.name === undefined || v.name === "" || /^New Source \d+$/.test(v.name))
                           ? fileName : v.name
-            LiveOutputService.takeMediaAtLevel(label, named, v.level !== undefined ? v.level : 100,
-                                               v.muted === true)
+            const level = v.level !== undefined ? v.level : 100
+            LiveOutputService.takeMediaAtLevel(label, named, level, v.muted === true)
+            // ...and the centre preview shows what was just taken, with its controls.
+            root.itemActivated({ type: "media", ref: label, name: shownName || named,
+                                 level: level, muted: v.muted === true })
             return
         }
         if (LiveOutputService.inputLabel === label) {
@@ -1663,7 +1772,9 @@ Item {
                                 .arg(v.kind), "info", qsTr("Output preview"), "media.preview.input")
             return
         }
-        LiveOutputService.takeInput(label, v.kind, v.mode !== undefined ? v.mode : "")
+        const mode = v.mode !== undefined ? v.mode : ""
+        LiveOutputService.takeInput(label, v.kind, mode)
+        root.itemActivated({ type: v.kind, ref: label, name: shownName || v.name || label, mode: mode })
     }
 
     // ---- a media item's own menu: rename, move, delete --------------------------------

@@ -7,9 +7,11 @@ Item {
     // Exposed so a consumer can freeze the tick (e.g. a picker that closed,
     // or a paused timer) without tearing the component down.
     property bool running: true
+    // How often it looks. Shorter than a second where the change of second should be seen promptly.
+    property int interval: 1000
 
     Timer {
-        interval: 1000
+        interval: root.interval
         running: root.running
         repeat: true
         triggeredOnStart: true

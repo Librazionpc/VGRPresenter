@@ -31,6 +31,7 @@ class QTimer;
 class QMediaPlayer;
 class QVariantAnimation;
 class QAudioOutput;
+class QAudioBufferOutput;
 class QVideoSink;
 namespace bps::rendering { struct Frame; }
 namespace bps::display { struct NdiRgbaFrame; }
@@ -231,7 +232,7 @@ public:
     // and hands the same bytes to every output fed by it (see ndiWorkerTick).
     static void ndiWorkerSendFrame(void *provider,
                                    std::shared_ptr<const bps::display::NdiRgbaFrame> frame,
-                                   QString senderName, float fps);
+                                   QString senderName, float fps, float beatFps);
     QVariantList cardPreviewsList() const
     {
         QVariantList out;
@@ -271,8 +272,11 @@ public:
     // Show the media on air in a QML VideoOutput (the GPU video path the Media tab's thumbnail uses) fed by
     // the ONE player the app already decodes with — no second decoder, no per-frame image conversion.
     Q_INVOKABLE void attachMediaSink(QVideoSink *sink);
+    // A surface about to be destroyed takes its sink back first (frames arrive on another thread).
+    Q_INVOKABLE void detachMediaSink(QVideoSink *sink);
     // The same for the CAMERA or SCREEN that is taken to the output (LiveInputSurface.qml).
     Q_INVOKABLE void attachInputSink(QVideoSink *sink);
+    Q_INVOKABLE void detachInputSink(QVideoSink *sink);
     Q_INVOKABLE void clearMedia();
     // Update the current file's optional fill override and apply it to the
     // on-air frame. An empty value returns the file to the Outputs default.
@@ -294,6 +298,8 @@ public:
     // PRESSED — the proof that the timer moves the slide (see run_auto_advance_test.sh).
     void runAutoAdvanceSelfTestOnce();
 
+    // A fresh NDI sender for one output, under the same name (its monitor tile's "Restart NDI").
+    Q_INVOKABLE void restartNdiSender(const QString &name) { restartNdiOutput(name); }
     Q_INVOKABLE void goLive();
     Q_INVOKABLE void goLiveWithSlides(const QString &name, const QVariantList &slides);
     Q_INVOKABLE void stageSlides(const QString &name, const QVariantList &slides, const QString &source = QString());
@@ -1118,6 +1124,7 @@ private:
     std::vector<QPointer<QVideoSink>> inputMirrorSinks_;
     bps::QtThread inputFeedThread_;
     std::atomic<bool> inputFeedStop_{false};
+    QString inputFeedId_;   // the tap the running feed reads (interface thread)
     void startInputFeed(const QString &resolvedDeviceId);
     void spawnInputFeedWorker(const std::string &deviceId);   // starts the worker thread (see the .cpp)
     void stopInputFeed();
@@ -1129,8 +1136,10 @@ private:
     qulonglong mediaRev_ = 0;
     bool mediaMuted_ = false;
     // The file's sound obeys the Routing screen: it is heard on the PC's speakers only while the Speakers
-    // output is on, at the source's level, and not muted (the transport's or the source's).
+    // output is on, at the source's level, and not muted (the transport's or the source's), on the
+    // device and at the volume the Speakers settings name.
     void applyMediaAudio();
+    QString mediaAudioNote_;            // the last line logged about it (a slider drag is not a diary)
     void refreshSpeakersAudible();
     bool speakersAudible_ = true;
     qreal mediaLevel_ = 1.0;            // linear gain of the file's audio (the source's level / 100)
@@ -1139,6 +1148,8 @@ private:
     bool pendingFromSource_ = false;
     QMediaPlayer *mediaPlayer_ = nullptr;
     QAudioOutput *mediaAudio_ = nullptr;
+    QAudioBufferOutput *mediaTap_ = nullptr;      // the decoded sound again, for the mixer
+    std::atomic<float> mediaFeedGain_{-1.0f};     // the file's own level into the mix; < 0 until set
     QVideoSink *mediaSink_ = nullptr;
     QImage lastMediaFrame_;
     std::atomic<std::shared_ptr<const QImage>> mediaFrameShared_;
@@ -1173,6 +1184,8 @@ private:
         float fps = 30.0f;
         QString nodeId;
         std::shared_ptr<NdiAudio> audio;
+        // Set by the feed tick on the copy it sends (not part of the plan): the rate it is sending at right now.
+        float beatFps = 0.0f;
         bool operator==(const NdiSendPlan &o) const {
             return outputName == o.outputName && provider == o.provider && buffer == o.buffer
                    && senderName == o.senderName && fps == o.fps
@@ -1226,6 +1239,7 @@ private:
     struct NdiRateWindow {
         QElapsedTimer clock;        // invalid = not sampling
         qulonglong frames = 0;      // last sample of THIS output's counter
+        qulonglong covered = 0;     // ...and of what those sends stood for at the set rate (still beats count in full)
         int slowWindows = 0;        // consecutive windows below its setting
         int noProgressWindows = 0;  // consecutive windows with zero successful sends
         bool warned = false;        // one drift warning per slow episode
@@ -1237,8 +1251,10 @@ private:
     static constexpr int kDriftWindowMs = 4000;
     static constexpr int kDriftWindowsToWarn = 2;
     void PruneNdiRateWindows();
+    // `measured` = frames actually sent per second; `kept` = how much of the set rate the sender kept up with
+    // (a still picture on its slower beat keeps up with all of it).
     bool MeasureNdiRateWindow(const QString &name, const QVariantMap &status, NdiRateWindow &w,
-                              double *measured, float *configured);
+                              double *measured, double *kept, float *configured);
     void ResetNdiSenderForRecovery(const QString &name);
     void ReportNdiRateStep(const QString &name, double measured, float configured,
                            NdiRateWindow &w);

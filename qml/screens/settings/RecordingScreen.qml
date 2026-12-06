@@ -25,7 +25,6 @@ Item {
         { key: "rtmp", label: qsTr("Custom RTMP"), url: "" }
     ]
     readonly property var containers: ["MKV", "MP4"]
-    readonly property var encoders: ["NVENC", "AMF", "QuickSync", "Software"]
     readonly property var frameRates: ["24 fps", "30 fps", "50 fps", "60 fps"]
     readonly property var resolutions: ["720p", "1080p", "4K"]
 
@@ -37,28 +36,21 @@ Item {
             return false
         return list.length === 0 || list.indexOf(String(name).toUpperCase()) >= 0
     }
-    function encoderOk(name) {
-        const list = RecordingService.availableEncoders
-        if (EngineBridge.platformCapabilities.videoRecording === false)
-            return false
-        return list.length === 0 || list.indexOf(String(name)) >= 0
-    }
     // The warning for a saved choice the engine cannot honour ("" = fine).
     function unavailableNote(kind) {
-        const bad = []
-        if (kind === "audio") {
-            const format = root.cfgText("format")
-            if (!root.containerOk(format, "audio")) bad.push(format)
-        } else {
-            const container = root.cfgText("container")
-            const encoder = root.cfgText("encoder")
-            if (kind === "recording" && !root.containerOk(container, "recording")) bad.push(container)
-            if (!root.encoderOk(encoder)) bad.push(encoder)
-        }
-        if (bad.length === 0)
+        const chosen = root.cfgText(kind === "audio" ? "format" : "container")
+        if (root.containerOk(chosen, kind))
             return ""
         return qsTr("This build can't use %1 yet — a take with it is refused when it starts. Pick one of the available choices.")
-               .arg(bad.join(" + "))
+               .arg(chosen)
+    }
+    // What the chosen file type costs on this machine ("" = nothing to say).
+    function containerNote() {
+        const container = root.cfgText("container")
+        if (RecordingService.containersWithoutH264.indexOf(container) < 0)
+            return ""
+        return qsTr("On this computer an %1 file can't hold H.264 video, so the picture is saved in an older video format. Choose MP4 if you want H.264.")
+               .arg(container)
     }
 
     // How many outputs on Settings · Routing use the preset.
@@ -153,13 +145,37 @@ Item {
         return v === undefined || v === null ? "" : String(v)
     }
 
+    // THE OUTPUT FOLDER IS REMEMBERED: a new preset starts with the folder last saved in one (video and sound
+    // each their own), so it is not filled in again every time.
+    property string dlgFolderAtOpen: ""
+    function lastFolder(kind) {
+        const v = kind === "audio" ? SettingsService.values["session.recordingLastAudioFolder"]
+                                   : SettingsService.values["session.recordingLastVideoFolder"]
+        return String(v ?? "")
+    }
+    function rememberFolder(kind, folder) {
+        if (kind === "streaming" || folder === root.lastFolder(kind))
+            return
+        if (kind === "audio")
+            SettingsService.setValue("session.recordingLastAudioFolder", folder)
+        else
+            SettingsService.setValue("session.recordingLastVideoFolder", folder)
+    }
+    function newPresetConfig(kind) {
+        const cfg = PresetListModel.defaultConfig(kind)
+        if (kind !== "streaming")
+            cfg.outputFolder = root.lastFolder(kind)
+        return cfg
+    }
+
     // Adding starts on Recording; the type chips can switch it before Add.
     function openAdd(kind) {
         root.dlgErrors = ({})
         root.dlgRow = -1
         root.dlgKind = kind === "streaming" ? "streaming" : kind === "audio" ? "audio" : "recording"
         root.dlgName = ""
-        root.dlgCfg = PresetListModel.defaultConfig(root.dlgKind)
+        root.dlgCfg = root.newPresetConfig(root.dlgKind)
+        root.dlgFolderAtOpen = root.cfgText("outputFolder")
         root.dlgShown = true
     }
     function openEdit(row) {
@@ -171,6 +187,7 @@ Item {
         root.dlgKind = p.kind
         root.dlgName = p.name
         root.dlgCfg = Object.assign({}, p.config)
+        root.dlgFolderAtOpen = root.cfgText("outputFolder")
         root.dlgShown = true
     }
     // Switching type while adding swaps in that type's own fields (a stream key
@@ -179,7 +196,8 @@ Item {
         if (!root.dlgIsAdd || root.dlgKind === kind)
             return
         root.dlgKind = kind
-        root.dlgCfg = PresetListModel.defaultConfig(kind)
+        root.dlgCfg = root.newPresetConfig(kind)
+        root.dlgFolderAtOpen = root.cfgText("outputFolder")
         root.dlgErrors = ({})
     }
     function pickPlatform(plat) {
@@ -213,8 +231,14 @@ Item {
             : PresetListModel.updatePreset(root.dlgRow, root.dlgName, cfg)
         // A refusal has already toasted its reason (name taken, bad URL, ...) —
         // the dialog stays open so nothing typed is lost.
-        if (ok)
-            root.dlgShown = false
+        if (!ok)
+            return
+        // Remembered for the next new preset. Emptying a folder that was there forgets it; saving a preset that
+        // never had one leaves the memory alone.
+        const folder = String(cfg.outputFolder ?? "").trim()
+        if (folder !== "" || root.dlgFolderAtOpen !== "")
+            root.rememberFolder(root.dlgKind, folder)
+        root.dlgShown = false
     }
     function pickFolder() {
         Qt.callLater(root.applyPickedFolder)
@@ -223,6 +247,82 @@ Item {
         const path = RecordingService.pickFolder(qsTr("Choose where recordings are saved"))
         if (path !== "")
             root.setCfg("outputFolder", path)
+    }
+
+    // ---- Where takes are saved (a preset that names its own folder still wins) ----
+    property bool pickingSoundFolder: false
+    function chooseRecordingFolder(sound) {
+        root.pickingSoundFolder = sound
+        Qt.callLater(root.applyRecordingFolder)
+    }
+    function applyRecordingFolder() {
+        const path = RecordingService.pickFolder(root.pickingSoundFolder ? qsTr("Choose where sound recordings are saved")
+                                                                         : qsTr("Choose where video recordings are saved"))
+        if (path !== "")
+            root.setRecordingFolder(root.pickingSoundFolder, path)
+    }
+    // "" = back to the app's own folder. New presets follow the choice made here, so a folder remembered from an
+    // earlier preset is let go.
+    function setRecordingFolder(sound, path) {
+        if (sound)
+            SettingsService.setValue("recording.audioFolder", path)
+        else
+            SettingsService.setValue("recording.videoFolder", path)
+        root.rememberFolder(sound ? "audio" : "recording", "")
+    }
+
+    component FolderRow: Item {
+        id: folderRow
+        property string label: ""
+        property string path: ""
+        property bool chosen: false
+        signal choose()
+        signal useOwn()
+        height: Math.max(folderText.height, folderButtons.height)
+
+        Column {
+            id: folderText
+            anchors.left: parent.left
+            anchors.right: folderButtons.left
+            anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 3
+
+            Text {
+                text: folderRow.label
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.textSm
+                font.weight: Font.Medium
+            }
+            Text {
+                width: parent.width
+                text: folderRow.path
+                elide: Text.ElideMiddle
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.textXs
+            }
+        }
+
+        Row {
+            id: folderButtons
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Theme.space2
+
+            AppButton {
+                visible: folderRow.chosen
+                variant: "ghost"
+                text: qsTr("Use the app's folder")
+                onClicked: folderRow.useOwn()
+            }
+            AppButton {
+                variant: "secondary"
+                text: qsTr("Choose folder…")
+                onClicked: folderRow.choose()
+            }
+        }
     }
 
     // ---- The list ------------------------------------------------------------
@@ -242,6 +342,47 @@ Item {
             y: Theme.space6 * 2 + addPresetBtn.height
             width: flick.width - Theme.space6
             spacing: 16
+
+            Rectangle {
+                objectName: "selfTestRecordingFolders"
+                width: parent.width
+                height: foldersCol.height + 28
+                radius: Theme.radiusLg
+                color: Theme.card
+                border.color: Theme.border
+                border.width: 1
+
+                Column {
+                    id: foldersCol
+                    x: 20
+                    y: 14
+                    width: parent.width - 40
+                    spacing: 12
+
+                    Text {
+                        text: qsTr("Where recordings are saved")
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.textXs
+                    }
+                    FolderRow {
+                        width: parent.width
+                        label: qsTr("Video recordings")
+                        path: RecordingService.defaultFolder
+                        chosen: String(SettingsService.values["recording.videoFolder"] ?? "") !== ""
+                        onChoose: root.chooseRecordingFolder(false)
+                        onUseOwn: root.setRecordingFolder(false, "")
+                    }
+                    FolderRow {
+                        width: parent.width
+                        label: qsTr("Sound recordings")
+                        path: RecordingService.defaultAudioFolder
+                        chosen: String(SettingsService.values["recording.audioFolder"] ?? "") !== ""
+                        onChoose: root.chooseRecordingFolder(true)
+                        onUseOwn: root.setRecordingFolder(true, "")
+                    }
+                }
+            }
 
             Rectangle {
                 width: parent.width
@@ -648,57 +789,51 @@ Item {
                 }
             }
 
-            Row {
+            Column {
+                width: parent.width
                 visible: root.dlgKind === "recording"
-                spacing: Theme.space6
+                spacing: Theme.space2
 
-                Column {
+                Text {
+                    text: qsTr("Container")
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textXs
+                }
+                Row {
                     spacing: Theme.space2
-                    Text {
-                        text: qsTr("Container")
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.textXs
-                    }
-                    Row {
-                        spacing: Theme.space2
-                        Repeater {
-                            model: root.containers
-                            delegate: SelectableChip {
-                                required property string modelData
-                                label: modelData
-                                // Greyed out when this build has no writer for it.
-                                enabled: root.containerOk(modelData, "recording")
-                                opacity: enabled ? 1 : 0.35
-                                selected: root.cfgText("container") === modelData
-                                onPicked: root.setCfg("container", modelData)
-                            }
+                    Repeater {
+                        model: root.containers
+                        delegate: SelectableChip {
+                            required property string modelData
+                            objectName: "selfTestContainer_" + modelData
+                            label: modelData
+                            // Greyed out when this build has no writer for it.
+                            enabled: root.containerOk(modelData, "recording")
+                            opacity: enabled ? 1 : 0.35
+                            selected: root.cfgText("container") === modelData
+                            onPicked: root.setCfg("container", modelData)
                         }
                     }
                 }
-
-                Column {
-                    spacing: Theme.space2
-                    Text {
-                        text: qsTr("Encoder")
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.textXs
-                    }
-                    Row {
-                        spacing: Theme.space2
-                        Repeater {
-                            model: root.encoders
-                            delegate: SelectableChip {
-                                required property string modelData
-                                label: modelData
-                                enabled: root.encoderOk(modelData)
-                                opacity: enabled ? 1 : 0.35
-                                selected: root.cfgText("encoder") === modelData
-                                onPicked: root.setCfg("encoder", modelData)
-                            }
-                        }
-                    }
+                Text {
+                    objectName: "selfTestContainerNote"
+                    width: parent.width
+                    visible: text !== ""
+                    text: root.containerNote()
+                    wrapMode: Text.WordWrap
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textXs
+                }
+                // (said rather than offered as buttons: the app's media library picks the encoder itself)
+                Text {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: StreamingService.encoderNote
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textXs
                 }
             }
 
@@ -751,7 +886,7 @@ Item {
                 }
             }
 
-            // Where the file lands: empty = the app's own recordings folder.
+            // Where the file lands: empty = the folder at the top of this page.
             Item {
                 width: parent.width
                 height: folderField.height
@@ -762,7 +897,7 @@ Item {
                     anchors.right: browseBtn.left
                     anchors.rightMargin: 10
                     label: qsTr("Output folder")
-                    placeholder: root.dlgKind === "audio" ? qsTr("Default — the app's recording/audio folder") : qsTr("Default — the app's recording/video folder")
+                    placeholder: root.dlgKind === "audio" ? qsTr("Default — the folder for sound recordings") : qsTr("Default — the folder for video recordings")
                     text: root.cfgText("outputFolder")
                     onTextEdited: (t) => root.setCfg("outputFolder", t)
                 }
@@ -797,7 +932,7 @@ Item {
                 }
             }
 
-            // Where "default" is, spelled out (the app's data folder + "recording").
+            // Where "default" is, spelled out.
             Text {
                 width: parent.width
                 visible: root.cfgText("outputFolder") === "" && RecordingService.defaultFolder !== ""
@@ -872,11 +1007,12 @@ Item {
                 onTextEdited: (t) => root.setCfg("streamKey", t)
             }
 
+            // WHAT GOES OUT: the output's picture with its sound, or the sound alone.
             Column {
                 width: parent.width
                 spacing: Theme.space2
                 Text {
-                    text: qsTr("Encoder")
+                    text: qsTr("Send")
                     color: Theme.textSecondary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.textXs
@@ -884,16 +1020,29 @@ Item {
                 Row {
                     spacing: Theme.space2
                     Repeater {
-                        model: root.encoders
+                        model: [
+                            { key: "av", label: qsTr("Picture and sound") },
+                            { key: "audio", label: qsTr("Sound only") }
+                        ]
                         delegate: SelectableChip {
-                            required property string modelData
-                            label: modelData
-                            enabled: root.encoderOk(modelData)
-                            opacity: enabled ? 1 : 0.35
-                            selected: root.cfgText("encoder") === modelData
-                            onPicked: root.setCfg("encoder", modelData)
+                            required property var modelData
+                            objectName: "selfTestStreamFeed_" + modelData.key
+                            label: modelData.label
+                            selected: (root.cfgText("feed") === "audio" ? "audio" : "av") === modelData.key
+                            onPicked: root.setCfg("feed", modelData.key)
                         }
                     }
+                }
+                // (said rather than offered as buttons: the app's media library picks the encoder itself)
+                Text {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: root.cfgText("feed") === "audio"
+                          ? qsTr("Some video platforms refuse a stream with no picture. Check that yours accepts sound only.")
+                          : StreamingService.encoderNote
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textXs
                 }
             }
 
@@ -905,6 +1054,7 @@ Item {
 
                 SettingsField {
                     width: (parent.width - 16) / 2
+                    visible: root.cfgText("feed") !== "audio"
                     label: qsTr("Video bitrate")
                     error: root.errorOf("videoBitrate")
                     suffix: "kbps"
@@ -913,6 +1063,7 @@ Item {
                 }
                 SelectField {
                     width: (parent.width - 16) / 2
+                    visible: root.cfgText("feed") !== "audio"
                     label: qsTr("Frame rate")
                     value: root.cfgText("frameRate")
                     options: root.frameRates.map((f) => ({ label: f, value: f }))
@@ -928,6 +1079,7 @@ Item {
                 }
                 SelectField {
                     width: (parent.width - 16) / 2
+                    visible: root.cfgText("feed") !== "audio"
                     label: qsTr("Resolution")
                     value: root.cfgText("resolution")
                     options: root.resolutions.map((f) => ({ label: f, value: f }))

@@ -227,7 +227,7 @@ Rectangle {
             font.family: Theme.fontFamily
             font.pixelSize: Theme.textSm
             width: parent.width
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap   // a file path has no spaces: it breaks anywhere rather than run off the card
         }
 
         // The offer, one click — only on a notice that carries one. A ghost

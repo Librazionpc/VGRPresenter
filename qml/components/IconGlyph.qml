@@ -11,7 +11,7 @@ Item {
     property real strokeWidth: 1.5
     property bool fit: false
     // The glyphs drawn on the Lucide 24-unit grid (the ones `fit` can scale). The others are hand-sized.
-    readonly property bool grid24: ["camera", "mic", "micOff", "volume2", "clock", "play", "bookOpen", "wrench", "music", "star", "info", "cash", "lock", "sliders", "zoomIn", "gridView", "listView", "textLines", "download", "pencil", "flag", "link", "typeCase", "blend", "ban", "copy", "trash", "actions", "clickAction", "lineReveal", "timeIn", "timeOut", "rearrange", "toFront", "toBack", "moveUp", "moveDown", "paste", "selectAll", "duplicate", "delete", "edit", "groups", "alignLeft", "alignCenter", "alignRight", "alignJustify", "alignTop", "alignMiddle", "alignBottom", "listBullets", "transition", "locked", "unlocked", "image", "overlays", "audio", "slide", "scripture", "timerFill", "previous", "next", "shows", "newShow", "media", "template", "bible", "book", "calendar", "overlay", "layoutDashboard", "layers", "folder", "penTool", "fileText", "close", "presentation", "home", "cpu", "activity", "memoryStick", "thermometer", "gauge", "eye", "eyeOff", "cornerDownLeft", "zap"].indexOf(name) >= 0
+    readonly property bool grid24: ["camera", "mic", "micOff", "volume2", "clock", "play", "bookOpen", "wrench", "music", "star", "info", "cash", "lock", "sliders", "zoomIn", "gridView", "listView", "textLines", "download", "pencil", "flag", "link", "typeCase", "blend", "ban", "copy", "trash", "actions", "clickAction", "lineReveal", "timeIn", "timeOut", "rearrange", "toFront", "toBack", "moveUp", "moveDown", "paste", "selectAll", "duplicate", "delete", "edit", "groups", "alignLeft", "alignCenter", "alignRight", "alignJustify", "alignTop", "alignMiddle", "alignBottom", "listBullets", "transition", "locked", "unlocked", "image", "overlays", "audio", "slide", "scripture", "timerFill", "previous", "next", "shows", "newShow", "media", "template", "bible", "book", "calendar", "overlay", "layoutDashboard", "layers", "folder", "penTool", "fileText", "close", "presentation", "home", "cpu", "activity", "memoryStick", "thermometer", "gauge", "eye", "eyeOff", "cornerDownLeft", "zap", "refresh"].indexOf(name) >= 0
     implicitWidth: 14
     implicitHeight: 14
 
@@ -41,6 +41,7 @@ Item {
             case "sliders": return slidersC
             case "cornerDownLeft": return cornerDownLeftC
             case "zap": return zapC
+            case "refresh": return refreshC
             case "zoomIn": return zoomInC
             case "download": return downloadC
             case "ban": return banC
@@ -401,6 +402,19 @@ Item {
                 fillColor: "transparent"; strokeColor: root.color; strokeWidth: 2
                 capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
                 PathSvg { path: "M 21 15 L 21 19 A 2 2 0 0 1 19 21 L 5 21 A 2 2 0 0 1 3 19 L 3 15 M 7 10 L 12 15 L 17 10 M 12 15 L 12 3" }
+            }
+        }
+    }
+
+    // Lucide "refresh-cw": two arcs, each ending in its corner arrow.
+    Component {
+        id: refreshC
+        StrokeIcon {
+            width: 24; height: 24; scale: 0.5833
+            ShapePath {
+                fillColor: "transparent"; strokeColor: root.color; strokeWidth: 2.2
+                capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
+                PathSvg { path: "M 3 12 A 9 9 0 0 1 18.5 5.8 L 21 8.3 M 21 3 L 21 8.3 L 15.7 8.3 M 21 12 A 9 9 0 0 1 5.5 18.2 L 3 15.7 M 3 21 L 3 15.7 L 8.3 15.7" }
             }
         }
     }

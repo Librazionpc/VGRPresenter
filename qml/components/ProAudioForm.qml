@@ -88,10 +88,14 @@ Column {
         return n
     }
 
-    // ---- dB readouts (linear convention, matching the meter math) -------
+    // ---- dB readouts: the number is what the sound is really changed by --
+    // An input, video source or bus follows the shared fader curve (Db.faderGain);
+    // the speakers and a played file set a straight percentage instead.
+    property bool percentVolume: false
+    function volumeGain(v) { return root.percentVolume ? Math.max(0, v / 100) : Db.faderGain(v) }
     function gainText(v) {
         if (v <= 0) return "-\u221E dB"
-        return Math.round(20 * Math.log10(v / 100)) + " dB"
+        return Math.round(20 * Math.log10(root.volumeGain(v))) + " dB"
     }
     function levelText(l) {
         if (l <= Db.floorLinear) return "-\u221E dB"   // ≈ −66 dBFS floor → silence
@@ -121,6 +125,9 @@ Column {
     signal sourcePicked(string value)
 
     property bool showNameSource: true
+    // The Source row without the Name row: for something that cannot be renamed (the Speakers).
+    property bool showName: true
+    property bool showRouting: true
     property bool showDelay: true
     property bool showVolume: true
     property bool showChannels: true
@@ -135,7 +142,7 @@ Column {
     Item {
         width: parent.width
         height: 40
-        visible: root.showNameSource
+        visible: root.showNameSource && root.showName
 
         FormLabel {
             anchors.left: parent.left
@@ -198,7 +205,7 @@ Column {
             id: delayBox
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            width: 84
+            width: 98
             height: 28
             radius: Theme.radiusSm
             color: Theme.chip
@@ -317,8 +324,8 @@ Column {
             }
         }
 
-        // dB readout box — EDITABLE: type a level ("-6", "-6 dB", "-inf") and press Enter. The fader is a
-        // linear gain, so a typed dB maps to 10^(dB/20) (0 dB is the top; anything above clamps to it).
+        // dB readout box — EDITABLE: type a level ("-6", "-6 dB", "-inf") and press Enter. The typed dB
+        // is turned back into a fader position by the same curve (0 dB is the top; anything above clamps).
         Rectangle {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
@@ -351,6 +358,8 @@ Column {
                         return 0
                     const db = parseFloat(t)
                     if (!isFinite(db)) return -1
+                    if (!root.percentVolume)
+                        return Math.round(Db.faderFromDb(Math.min(0, db)) * 10) / 10
                     const linear = Math.pow(10, Math.min(0, db) / 20)
                     if (linear <= Db.floorLinear) return 0
                     return Math.round(linear * 1000) / 10
@@ -410,6 +419,7 @@ Column {
         }
 
         Rectangle {
+            visible: root.showRouting
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             width: 78
@@ -467,7 +477,7 @@ Column {
                     return Math.max(0, Math.min(1, v))
                 }
                 readonly property real level: chRow.passes
-                    ? Math.min(1, chRow.rawLevel * (root.volume / 100) * knob.gain)
+                    ? Math.min(1, chRow.rawLevel * root.volumeGain(root.volume) * knob.gain)
                     : 0
 
                 property real smoothed: 0

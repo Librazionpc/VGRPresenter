@@ -34,7 +34,9 @@
 ;     take effect.
 ;   * User data lives OUTSIDE the install dir (settings + libraries in
 ;     %AppData%\VGR and %LocalAppData%\bps), so uninstall/reinstall/update
-;     keeps everything.
+;     keeps everything. THE ONE EXCEPTION: recordings go to {app}\recordings
+;     unless the operator picks other folders, so NOTHING here may ever delete
+;     that folder - not an update, not a clean reinstall, not an uninstall.
 ; ============================================================================
 
 #ifndef APP_VERSION
@@ -106,7 +108,7 @@ Type: filesandordirs; Name: "{app}\networkinformation"
 Type: filesandordirs; Name: "{app}\tls"
 Type: filesandordirs; Name: "{app}\generic"
 Type: filesandordirs; Name: "{app}\iconengines"
-Type: filesandordirs; Name: "{app}\recordings"
+; ({app}\recordings is NOT listed, and must never be: it holds the operator's takes.)
 Type: filesandordirs; Name: "{app}\assets"
 Type: filesandordirs; Name: "{app}\tools"
 Type: filesandordirs; Name: "{app}\logs"
@@ -121,7 +123,7 @@ Type: filesandordirs; Name: "{localappdata}\bps\cache"
 ; The whole deployed app (exe + Qt + MinGW runtime + plugins). Transient state
 ; the smoke test may have written into dist/ is excluded, and the build script
 ; also cleans it before compiling.
-Source: "..\dist\VGRPresenter\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: "logs\*,enginedata\*,crashes\*"
+Source: "..\dist\VGRPresenter\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: "logs\*,enginedata\*,crashes\*,recordings\*"
 
 ; ---- Seed data (REFRESHED BY tools/make_installer.sh on every build) ---------
 ; The catalogs are generated from the engine, and settings/kernel are snapshotted
@@ -158,14 +160,16 @@ Filename: "{app}\appVGRPresenterUI.exe"; Description: "{cm:LaunchProgram,VGRPres
 // ---- START FRESH --------------------------------------------------------------
 // What "fresh" removes: the app's data folders — %AppData%\VGR\VGRPresenter and %AppData%\bps
 // (settings and the kernel store) and everything under %LocalAppData%\bps (libraries, caches,
-// the media index) EXCEPT its "recording" folder, which holds the operator's own takes and is
-// never deleted. The seed data in [Files] then repopulates what a new install should have,
-// because those entries only copy files that do not exist. Runs before any file is extracted.
+// the media index) EXCEPT its "recording" folder (where earlier versions put takes), and the
+// app folder's own "recordings": both hold the operator's own takes and are never deleted. The
+// seed data in [Files] then repopulates what a new install should have, because those entries
+// only copy files that do not exist. Runs before any file is extracted.
 
 const
   FreshKeepFolder = 'recording';
+  AppRecordingsFolder = 'recordings';
 
-procedure DeleteAllExcept(const Dir, KeepName: String);
+procedure DeleteAllExcept(const Dir, KeepName, AlsoKeepName: String);
 var
   FindRec: TFindRec;
   Path: String;
@@ -177,7 +181,8 @@ begin
     try
       repeat
         if (FindRec.Name <> '.') and (FindRec.Name <> '..') and
-           (CompareText(FindRec.Name, KeepName) <> 0) then
+           (CompareText(FindRec.Name, KeepName) <> 0) and
+           (CompareText(FindRec.Name, AlsoKeepName) <> 0) then
         begin
           Path := Dir + '\' + FindRec.Name;
           if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
@@ -223,10 +228,11 @@ procedure WipeAppState;
 begin
   DelTree(ExpandConstant('{userappdata}\VGR\VGRPresenter'), True, True, True);
   DelTree(ExpandConstant('{userappdata}\bps'), True, True, True);
-  DeleteAllExcept(ExpandConstant('{localappdata}\bps'), FreshKeepFolder);
+  DeleteAllExcept(ExpandConstant('{localappdata}\bps'), FreshKeepFolder, '');
   DelTree(ExpandConstant('{localappdata}\VGR\VGRPresenter'), True, True, True);
   if DirExists(ExpandConstant('{app}')) then
-    DeleteAllExcept(ExpandConstant('{app}'), 'unins000.exe');   // the uninstaller registration stays
+    // the uninstaller registration stays, and so do the operator's recordings
+    DeleteAllExcept(ExpandConstant('{app}'), 'unins000.exe', AppRecordingsFolder);
 end;
 
 // Ask once, on leaving the Tasks page, before anything is deleted. A silent install
@@ -315,7 +321,7 @@ begin
     begin
       DelTree(ExpandConstant('{userappdata}\VGR\VGRPresenter'), True, True, True);
       DelTree(ExpandConstant('{userappdata}\bps'), True, True, True);
-      DeleteAllExcept(ExpandConstant('{localappdata}\bps'), FreshKeepFolder);
+      DeleteAllExcept(ExpandConstant('{localappdata}\bps'), FreshKeepFolder, '');
       DelTree(ExpandConstant('{localappdata}\VGR\VGRPresenter'), True, True, True);
     end;
 end;

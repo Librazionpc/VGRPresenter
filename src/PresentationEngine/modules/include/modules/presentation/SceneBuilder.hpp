@@ -61,7 +61,6 @@ public:
 
     struct BlockLayerPlan {
         std::vector<bool> underVideo;
-        bool stageCovered = false;
     };
     static BlockLayerPlan PlanBlockLayers(const std::vector<ContentBlock>& blocks);
 

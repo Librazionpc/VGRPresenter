@@ -145,6 +145,7 @@ void OutputListModel::reloadFromStore()
         item.fullscreenOutput = so.fullscreenOutput;
         item.isEnabled = so.enabled;
         item.paused = so.paused && !so.enabled;
+        item.draft = so.draft && !so.enabled;
         item.styleId = QString::fromStdString(so.styleId);
         item.videoMode = so.videoMode == "compose" ? QStringLiteral("compose")
                                                     : QStringLiteral("direct");
@@ -274,6 +275,7 @@ void OutputListModel::saveRoster()
         so.active = item.active;
         so.enabled = item.isEnabled;
         so.paused = item.paused && !item.isEnabled;
+        so.draft = item.draft && !item.isEnabled;
         so.styleId = item.styleId.toStdString();
         so.videoMode = item.videoMode.toStdString();
         so.showOverlay = item.showOverlay;
@@ -383,6 +385,7 @@ QVariant OutputListModel::data(const QModelIndex &index, int role) const
     case ActiveRole: return item.active;
     case EnabledRole: return item.isEnabled;
     case PausedRole: return item.paused;
+    case DraftRole: return item.draft;
     case StyleIdRole: return item.styleId;
     case MediaFitRole: return item.mediaFit;
     case AudioDeviceRole: return item.audioDevice;
@@ -432,6 +435,7 @@ QHash<int, QByteArray> OutputListModel::roleNames() const
         { ActiveRole, "active" },
         { EnabledRole, "isEnabled" },
         { PausedRole, "isPaused" },
+        { DraftRole, "isDraft" },
         { StyleIdRole, "styleId" },
         { MediaFitRole, "mediaFit" },
         { AudioDeviceRole, "audioDevice" },
@@ -490,7 +494,7 @@ QString OutputListModel::uniqueOutputName(const QString &candidate, int skipInde
 
 void OutputListModel::addScreen(const QString &name, const QString &type,
                                 const QString &resolution, const QString &refresh,
-                                const QString &testPattern)
+                                const QString &testPattern, bool asDraft)
 {
     const QString trimmed = name.trimmed();
     const QString res = resolution.trimmed();
@@ -512,7 +516,8 @@ void OutputListModel::addScreen(const QString &name, const QString &type,
     const QString prefix = type.isEmpty() ? QStringLiteral("OUT") : type;
     item.badge = QStringLiteral("%1 %2").arg(prefix).arg(m_outputs.size() + 1);
     item.active = false;
-    item.isEnabled = true;
+    item.isEnabled = !asDraft;
+    item.draft = asDraft;
     item.styleId = QStringLiteral();
     item.onAirOnly = type == QLatin1String("NDI");
     // An HDMI row is a window on a PHYSICAL SCREEN, and two windows on one screen draw over each other.
@@ -544,6 +549,7 @@ void OutputListModel::duplicateOutput(int index)
     copy.active = false; // a duplicate starts dark, never fighting the original
     copy.isEnabled = true; // a duplicate always starts usable
     copy.paused = false;
+    copy.draft = false;
     // A DUPLICATE IS A SECOND OUTPUT, NOT A SECOND WINDOW ON THE SAME SCREEN. It used to inherit the
     // source's screenName, so both windows opened at the same x/y and size and their pictures drew over
     // each other ("Main Output" and "Main Output 2" showing one HDMI). A copy takes the first screen
@@ -615,6 +621,19 @@ bool OutputListModel::setPaused(int index, bool paused)
     return applyEnabled(index, !paused, paused);   // the wall's Pause / Play: the tile stays
 }
 
+bool OutputListModel::saveAsDraft(int index)
+{
+    if (!applyEnabled(index, false, /*paused=*/false))
+        return false;
+    if (!m_outputs[index].draft) {
+        m_outputs[index].draft = true;
+        saveRoster();
+        const QModelIndex changed = this->index(index);
+        emit dataChanged(changed, changed, { DraftRole });
+    }
+    return true;
+}
+
 bool OutputListModel::applyEnabled(int index, bool on, bool paused)
 {
     if (index < 0 || index >= m_outputs.size())
@@ -642,6 +661,11 @@ bool OutputListModel::applyEnabled(int index, bool on, bool paused)
 
     m_outputs[index].isEnabled = on;
     m_outputs[index].paused = nowPaused;
+    if (on && m_outputs[index].draft) {
+        m_outputs[index].draft = false;   // switched on: it is an output like any other now
+        const QModelIndex changed = this->index(index);
+        emit dataChanged(changed, changed, { DraftRole });
+    }
     saveRoster();
     if (m_outputs[index].kind == QLatin1String("NDI"))
         emit ndiOutputToggled(m_outputs[index].name, on);
@@ -1530,6 +1554,7 @@ QVariantMap OutputListModel::getOutput(int index) const
         { "active", item.active },
         { "isEnabled", item.isEnabled },
         { "isPaused", item.paused },
+        { "isDraft", item.draft },
         { "styleId", item.styleId },
         { "videoMode", item.videoMode },
         { "showOverlay", item.showOverlay },

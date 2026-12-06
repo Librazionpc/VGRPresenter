@@ -150,6 +150,17 @@ fi
 
 # ---- 2. DEPLOY ---------------------------------------------------------------
 echo "== deploying to dist/VGRPresenter/ =="
+# Takes made while running THIS folder's copy live in its recordings/. The deploy starts from an empty
+# folder, so they are moved aside first (and so never end up inside the zip or the installer).
+if [ -n "$(find "$DIST/recordings" -type f 2>/dev/null | head -n 1)" ]; then
+    KEPT="$ROOT/dist/kept-recordings/$(date +%Y%m%d-%H%M%S)"
+    if ! { mkdir -p "$KEPT" && mv "$DIST/recordings" "$KEPT/"; }; then
+        echo "deploy FAILED — could not move the recordings out of $DIST/recordings; move them yourself first"
+        echo "PORTABLE: FAIL deploy"
+        exit 1
+    fi
+    echo "recordings found in the old dist folder were moved to $KEPT"
+fi
 rm -rf "$DIST"
 mkdir -p "$DIST"
 cp "$EXE_SRC" "$DIST/"

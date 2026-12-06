@@ -75,6 +75,43 @@ float SourceChannelGain(const NodeInfo &node, uint32_t channel)
     return std::clamp(value, 0.0f, 1.0f);
 }
 
+int NodeDelayMs(const NodeInfo &node)
+{
+    const auto it = node.meta.find(kDelayMeta);
+    if (it == node.meta.end())
+        return 0;
+    const long value = std::strtol(it->second.c_str(), nullptr, 10);
+    return static_cast<int>(std::clamp(value, 0L, 1000L));
+}
+
+// Holds interleaved sound back by delayFrames; `line` is the sound still waiting.
+void HoldBack(std::vector<float> &line, size_t &pos, float *samples, size_t frames,
+              size_t channels, size_t delayFrames)
+{
+    if (line.size() != delayFrames * channels) {
+        line.assign(delayFrames * channels, 0.0f);
+        pos = 0;
+    }
+    if (delayFrames == 0)
+        return;
+    for (size_t f = 0; f < frames; ++f) {
+        float *frame = samples + f * channels;
+        float *held = line.data() + pos * channels;
+        for (size_t c = 0; c < channels; ++c)
+            std::swap(frame[c], held[c]);
+        pos = (pos + 1) % delayFrames;
+    }
+}
+
+// Follows a rise at once and a fall over releaseSeconds.
+float PeakFollow(float held, float level, float releaseSeconds, uint32_t rateHz)
+{
+    if (level >= held || rateHz == 0)
+        return level;
+    const float coeff = std::exp(-1.0f / (releaseSeconds * static_cast<float>(rateHz)));
+    return level + (held - level) * coeff;
+}
+
 std::vector<std::string> UpstreamOf(const GraphSnapshot &snap, const std::string &to)
 {
     std::vector<std::string> out;
@@ -103,6 +140,15 @@ float SmoothEnvelope(float current, float target, float timeSeconds, uint32_t ou
     const float coeff = std::exp(-1.0f / (static_cast<float>(timeSeconds) * static_cast<float>(outRateHz)));
     return target + (current - target) * coeff;
 }
+// True for an output that is switched on and carries media (see kMediaOutputMeta).
+bool CarriesMedia(const GraphSnapshot &snap, std::string_view nodeId)
+{
+    const auto node = snap.nodes.find(std::string(nodeId));
+    if (node == snap.nodes.end() || !node->second.enabled)
+        return false;
+    const auto flag = node->second.meta.find(kMediaOutputMeta);
+    return flag != node->second.meta.end() && flag->second == "1";
+}
 } // namespace
 
 void AudioMixer::ApplyProcessing(const NodeInfo &node, SourceDspState &state,
@@ -121,8 +167,9 @@ void AudioMixer::ApplyProcessing(const NodeInfo &node, SourceDspState &state,
         }
         case ProcessKind::Gate: {
             const float thresholdLin = DbToLinear(static_cast<float>(stage.amount) * 80.0f - 80.0f);
-            const float level = std::max(std::abs(l), std::abs(r));
-            const float target = level >= thresholdLin ? 1.0f : 0.0f;
+            state.gateLevel = PeakFollow(state.gateLevel, std::max(std::abs(l), std::abs(r)),
+                                         0.050f, outRateHz);
+            const float target = state.gateLevel >= thresholdLin ? 1.0f : 0.0f;
             state.gateGain = SmoothEnvelope(state.gateGain, target,
                                             target > state.gateGain ? 0.005f : 0.08f, outRateHz);
             l *= state.gateGain; r *= state.gateGain;
@@ -131,7 +178,9 @@ void AudioMixer::ApplyProcessing(const NodeInfo &node, SourceDspState &state,
         case ProcessKind::Compressor: {
             const float ratio = 1.0f + static_cast<float>(stage.amount) * 9.0f;
             constexpr float thresholdDb = -18.0f;
-            const float level = std::max(std::abs(l), std::abs(r));
+            state.compLevel = PeakFollow(state.compLevel, std::max(std::abs(l), std::abs(r)),
+                                         0.050f, outRateHz);
+            const float level = state.compLevel;
             const float levelDb = level > 1e-6f ? 20.0f * std::log10(level) : -120.0f;
             const float targetGainDb = levelDb > thresholdDb
                 ? (thresholdDb + (levelDb - thresholdDb) / ratio) - levelDb : 0.0f;
@@ -146,16 +195,15 @@ void AudioMixer::ApplyProcessing(const NodeInfo &node, SourceDspState &state,
             const float ceilingLin = DbToLinear(static_cast<float>(stage.amount) * 24.0f - 24.0f);
             const float level = std::max(std::abs(l), std::abs(r));
             const float target = level > ceilingLin && level > 1e-6f ? ceilingLin / level : 1.0f;
-            state.limiterEnvelope = SmoothEnvelope(state.limiterEnvelope, target,
-                                                   target < state.limiterEnvelope ? 0.001f : 0.050f,
-                                                   outRateHz);
+            // Down at once — a ceiling a fast peak can slip over is no ceiling — and back gently.
+            state.limiterEnvelope = target < state.limiterEnvelope
+                ? target : SmoothEnvelope(state.limiterEnvelope, target, 0.050f, outRateHz);
             l *= state.limiterEnvelope; r *= state.limiterEnvelope;
             break;
         }
         case ProcessKind::Delay: {
             const double seconds = std::max(0.0, stage.amount);
-            const size_t lineFrames = outRateHz > 0
-                ? static_cast<size_t>(seconds * outRateHz) + 1 : 1;
+            const size_t lineFrames = static_cast<size_t>(std::llround(seconds * outRateHz));
             if (state.delaySeconds != seconds || state.delayLine.size() != lineFrames * 2) {
                 state.delayLine.assign(lineFrames * 2, 0.0f);
                 state.delayPos = 0;
@@ -220,6 +268,70 @@ void AudioMixer::ApplyProcessing(const NodeInfo &node, SourceDspState &state,
     }
 }
 
+const AudioMixer::DeviceChunk &AudioMixer::PullDevice(uint32_t deviceId, size_t frames)
+{
+    DeviceChunk &chunk = deviceChunks_[deviceId];
+    if (chunk.serial == chunkSerial_)
+        return chunk;
+    chunk.serial = chunkSerial_;
+    // Room for the widest tap: a device reopening (or a stream changing format) between TapFormat and
+    // this read must not write past the buffer.
+    chunk.samples.resize(frames * platform::IAudio::kMaxInputMeterChannels);
+    chunk.frames = taps_->ReadTapAudio(deviceId, chunk.samples.data(), frames);
+    return chunk;
+}
+
+const AudioMixer::SourceChunk &AudioMixer::PullSource(const std::string &sourceNodeId,
+                                                      const NodeInfo &node, uint32_t deviceId,
+                                                      const platform::IAudio::TapAudio &format,
+                                                      uint32_t frames, uint32_t outRateHz)
+{
+    SourceChunk &chunk = sourceChunks_[sourceNodeId];
+    if (chunk.serial == chunkSerial_)
+        return chunk;
+    chunk.serial = chunkSerial_;
+    chunk.frames = 0;
+    chunk.stereo.resize(static_cast<size_t>(frames) * 2);
+
+    const bool sameRate = format.sampleRateHz == outRateHz || outRateHz == 0;
+    const double ratio = sameRate
+        ? 1.0 : static_cast<double>(format.sampleRateHz) / static_cast<double>(outRateHz);
+    const DeviceChunk &raw =
+        PullDevice(deviceId, sameRate ? frames : static_cast<size_t>(frames * ratio) + 2);
+    if (!sameRate && raw.frames < 2)
+        return chunk;   // not enough real samples yet to interpolate even one output frame
+
+    SourceDspState &dsp = dspState_[sourceNodeId];   // creates on first use; fine, small and rare
+    const size_t step = format.channels;
+    const size_t right = format.channels == 1 ? 0 : 1;
+    for (uint32_t f = 0; f < frames; ++f) {
+        float l, r;
+        if (sameRate) {
+            if (f >= raw.frames)
+                break;
+            l = raw.samples[f * step];
+            r = raw.samples[f * step + right];
+        } else {
+            const double srcPos = f * ratio;
+            const size_t i0 = static_cast<size_t>(srcPos);
+            if (i0 + 1 >= raw.frames)
+                break;   // ran out of real samples this chunk — leave the rest silent, never repeat
+            const float t = static_cast<float>(srcPos - i0);
+            const float l0 = raw.samples[i0 * step], r0 = raw.samples[i0 * step + right];
+            const float l1 = raw.samples[(i0 + 1) * step], r1 = raw.samples[(i0 + 1) * step + right];
+            l = l0 + (l1 - l0) * t;
+            r = r0 + (r1 - r0) * t;
+        }
+        ApplyProcessing(node, dsp, l, r, outRateHz);
+        chunk.stereo[f * 2] = l;
+        chunk.stereo[f * 2 + 1] = r;
+        ++chunk.frames;
+    }
+    HoldBack(dsp.holdLine, dsp.holdPos, chunk.stereo.data(), chunk.frames, 2,
+             static_cast<size_t>(NodeDelayMs(node)) * outRateHz / 1000);
+    return chunk;
+}
+
 bool AudioMixer::SumSource(const GraphSnapshot &snap,
                            const std::string &sourceNodeId, const std::string &busNodeId,
                            const VolumeControl &busVol,
@@ -265,65 +377,18 @@ bool AudioMixer::SumSource(const GraphSnapshot &snap,
     const float sampleGainL = gain * panL * busGainL * routeOpenL;
     const float sampleGainR = gain * panR * busGainR * routeOpenR;
 
-    SourceDspState &dsp = dspState_[sourceNodeId];   // creates on first use; fine, small and rare
-
-    bool any = false;
-    if (fmt.sampleRateHz == outRateHz || outRateHz == 0) {
-        scratch_.resize(static_cast<size_t>(frames) * fmt.channels);
-        const size_t got = taps_->ReadTapAudio(deviceId, scratch_.data(), frames);
-        for (size_t f = 0; f < got; ++f) {
-            const size_t base = f * fmt.channels;
-            float l = scratch_[base];
-            float r = fmt.channels == 1 ? scratch_[base] : scratch_[base + 1];
-            ApplyProcessing(node, dsp, l, r, outRateHz);
-            l *= sourceGainL;
-            r *= sourceGainR;
-            if (channels == 1)
-                out[f] += (l * sampleGainL + r * sampleGainR) * 0.5f;
-            else {
-                out[f * channels] += l * sampleGainL;
-                out[f * channels + 1] += r * sampleGainR;
-            }
-            any = true;
-        }
-        return any;
-    }
-
-    const double ratio = static_cast<double>(fmt.sampleRateHz) / static_cast<double>(outRateHz);
-    const size_t neededIn = static_cast<size_t>(frames * ratio) + 2;
-    scratch_.resize(neededIn * fmt.channels);
-    const size_t got = taps_->ReadTapAudio(deviceId, scratch_.data(), neededIn);
-    if (got < 2)
-        return false;   // not enough real samples yet to interpolate even one output frame
-
-    for (uint32_t f = 0; f < frames; ++f) {
-        const double srcPos = f * ratio;
-        const size_t i0 = static_cast<size_t>(srcPos);
-        if (i0 + 1 >= got)
-            break;   // ran out of real samples this chunk — leave the rest silent, never repeat
-        const float t = static_cast<float>(srcPos - i0);
-        float l0, r0, l1, r1;
-        if (fmt.channels == 1) {
-            l0 = r0 = scratch_[i0];
-            l1 = r1 = scratch_[i0 + 1];
-        } else {
-            l0 = scratch_[i0 * fmt.channels];       r0 = scratch_[i0 * fmt.channels + 1];
-            l1 = scratch_[(i0 + 1) * fmt.channels]; r1 = scratch_[(i0 + 1) * fmt.channels + 1];
-        }
-        float l = l0 + (l1 - l0) * t;
-        float r = r0 + (r1 - r0) * t;
-        ApplyProcessing(node, dsp, l, r, outRateHz);
-        l *= sourceGainL;
-        r *= sourceGainR;
+    const SourceChunk &chunk = PullSource(sourceNodeId, node, deviceId, fmt, frames, outRateHz);
+    for (size_t f = 0; f < chunk.frames; ++f) {
+        const float l = chunk.stereo[f * 2] * sourceGainL;
+        const float r = chunk.stereo[f * 2 + 1] * sourceGainR;
         if (channels == 1)
             out[f] += (l * sampleGainL + r * sampleGainR) * 0.5f;
         else {
             out[f * channels] += l * sampleGainL;
             out[f * channels + 1] += r * sampleGainR;
         }
-        any = true;
     }
-    return any;
+    return chunk.frames > 0;
 }
 
 void AudioMixer::PublishLevels(const float *out, uint32_t frames, uint32_t channels)
@@ -355,6 +420,160 @@ void AudioMixer::PublishLevels(const float *out, uint32_t frames, uint32_t chann
     programLevel_.framesRendered += frames;
 }
 
+void AudioMixer::PublishSpeakerFeed(const float *out, uint32_t frames, uint32_t channels)
+{
+    float peaks[2] = {0.0f, 0.0f};
+    for (uint32_t f = 0; f < frames; ++f) {
+        const size_t base = static_cast<size_t>(f) * channels;
+        peaks[0] = std::max(peaks[0], std::fabs(out[base]));
+        peaks[1] = std::max(peaks[1], std::fabs(out[base + (channels > 1 ? 1 : 0)]));
+    }
+    for (int side = 0; side < 2; ++side) {
+        const float held = feedPeak_[side].load(std::memory_order_relaxed) * kPeakHold;
+        const float next = std::min(1.0f, std::max(peaks[side], held));
+        feedPeak_[side].store(next > 0.0005f ? next : 0.0f, std::memory_order_relaxed);
+    }
+}
+
+std::vector<std::string> AudioMixer::SourcesOnSpeakers(const GraphSnapshot &snap)
+{
+    constexpr float kSilentDb = -100.0f;
+    const auto silenced = [](const NodeInfo &node) {
+        return !node.enabled || node.volume.mute || node.volume.gainDb <= kSilentDb;
+    };
+    std::vector<std::string> out;
+    const auto speakers = snap.nodes.find(kSpeakersOutputId);
+    if (speakers == snap.nodes.end() || silenced(speakers->second))
+        return out;
+    for (const auto &[id, bus] : snap.nodes) {
+        if (bus.kind != NodeKind::Bus || bus.signalType != SignalType::Audio || silenced(bus))
+            continue;
+        const auto wired = snap.edges.find(id);
+        if (wired == snap.edges.end())
+            continue;
+        const bool heard = std::any_of(wired->second.begin(), wired->second.end(),
+            [&snap](const std::string &to) {
+                if (to == kSpeakersOutputId)
+                    return true;
+                const auto target = snap.nodes.find(to);
+                return target != snap.nodes.end() && target->second.kind == NodeKind::Output
+                    && PlaysLocally(target->second);
+            });
+        if (!heard)
+            continue;
+        for (const std::string &up : FeedsForBus(snap, id)) {
+            const auto source = snap.nodes.find(up);
+            if (source != snap.nodes.end() && source->second.kind == NodeKind::Source
+                && !silenced(source->second)
+                && std::find(out.begin(), out.end(), up) == out.end())
+                out.push_back(up);
+        }
+    }
+    return out;
+}
+
+void AudioMixer::PushMedia(const float *stereo, size_t frames, uint32_t rateHz)
+{
+    if (stereo == nullptr || frames == 0 || rateHz == 0)
+        return;
+    const std::lock_guard<std::mutex> lock(media_.mutex);
+    if (media_.rateHz != rateHz) {
+        media_.stereo.clear();
+        media_.rateHz = rateHz;
+        media_.offset = 0.0;
+        media_.started = false;
+    }
+    media_.stereo.insert(media_.stereo.end(), stereo, stereo + frames * 2);
+    const auto most = static_cast<size_t>(kMediaMostSeconds * rateHz);
+    if (media_.stereo.size() / 2 > most) {
+        const size_t keep = static_cast<size_t>(kMediaHeadStartSeconds * 2 * rateHz);
+        media_.stereo.erase(media_.stereo.begin(),
+                            media_.stereo.end() - static_cast<std::ptrdiff_t>(keep * 2));
+    }
+}
+
+void AudioMixer::PullMedia(uint32_t frames, uint32_t rateHz)
+{
+    mediaChunkFrames_ = 0;
+    const std::lock_guard<std::mutex> lock(media_.mutex);
+    const size_t waiting = media_.stereo.size() / 2;
+    if (waiting == 0 || rateHz == 0) {
+        media_.started = false;
+        return;
+    }
+    if (!media_.started) {
+        if (waiting < static_cast<size_t>(kMediaHeadStartSeconds * media_.rateHz))
+            return;
+        media_.started = true;
+    }
+    mediaChunk_.assign(static_cast<size_t>(frames) * 2, 0.0f);
+    const double step = static_cast<double>(media_.rateHz) / static_cast<double>(rateHz);
+    double position = media_.offset;
+    uint32_t added = 0;
+    for (; added < frames; ++added) {
+        const auto first = static_cast<size_t>(position);
+        const float t = static_cast<float>(position - static_cast<double>(first));
+        if (first >= waiting || (t > 0.0f && first + 1 >= waiting))
+            break;
+        float side[2];
+        for (size_t c = 0; c < 2; ++c) {
+            side[c] = media_.stereo[first * 2 + c];
+            if (t > 0.0f)
+                side[c] += (media_.stereo[(first + 1) * 2 + c] - side[c]) * t;
+        }
+        mediaChunk_[static_cast<size_t>(added) * 2] = side[0];
+        mediaChunk_[static_cast<size_t>(added) * 2 + 1] = side[1];
+        position += step;
+    }
+    const size_t used = std::min(waiting, static_cast<size_t>(position));
+    media_.stereo.erase(media_.stereo.begin(),
+                        media_.stereo.begin() + static_cast<std::ptrdiff_t>(used * 2));
+    media_.offset = position - static_cast<double>(static_cast<size_t>(position));
+    if (added < frames)
+        media_.started = false;   // ran dry: gather the head start again
+    mediaChunkFrames_ = added;
+}
+
+bool AudioMixer::AddMedia(float *out, uint32_t channels) const
+{
+    for (size_t f = 0; f < mediaChunkFrames_; ++f) {
+        const float l = mediaChunk_[f * 2];
+        const float r = mediaChunk_[f * 2 + 1];
+        float *frame = out + f * channels;
+        if (channels == 1) {
+            frame[0] += (l + r) * 0.5f;
+        } else {
+            frame[0] += l;
+            frame[1] += r;
+        }
+    }
+    return mediaChunkFrames_ > 0;
+}
+
+void AudioMixer::ApplySpeakerStage(const NodeInfo &speakers, float *out, uint32_t frames,
+                                   uint32_t channels, uint32_t rateHz)
+{
+    const float volume = speakers.volume.mute
+        ? 0.0f : DbToLinear(static_cast<float>(speakers.volume.gainDb));
+    const float left = volume * SourceChannelGain(speakers, 0);
+    const float right = volume * SourceChannelGain(speakers, 1);
+
+    SourceDspState &state = dspState_[kSpeakersOutputId];
+    for (uint32_t f = 0; f < frames; ++f) {
+        float *frame = out + static_cast<size_t>(f) * channels;
+        float l = frame[0];
+        float r = channels > 1 ? frame[1] : frame[0];
+        ApplyProcessing(speakers, state, l, r, rateHz);
+        frame[0] = l * left;
+        if (channels > 1)
+            frame[1] = r * right;
+        for (uint32_t c = 2; c < channels; ++c)
+            frame[c] *= volume;
+    }
+    HoldBack(state.holdLine, state.holdPos, out, frames, channels,
+             static_cast<size_t>(NodeDelayMs(speakers)) * rateHz / 1000);
+}
+
 void AudioMixer::PublishSilence()
 {
     const std::lock_guard<std::mutex> lock(levelMutex_);
@@ -381,6 +600,7 @@ bool AudioMixer::Render(float *out, uint32_t frameCount, uint32_t channelCount, 
     bool mixed = false;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
+        PullMedia(frameCount, sampleRateHz);
         if (snap) {
             mixed = MixInto(*snap, out, frameCount, channelCount, sampleRateHz);
         } else {
@@ -463,6 +683,9 @@ void AudioMixer::NotifyTaps(const GraphSnapshot *snap, uint32_t frames, uint32_t
                                                               : std::string_view(entry.nodeId);
         if (snap == nullptr || !MixSelected(*snap, target, tapScratch_.data(), frames, channels))
             std::memset(tapScratch_.data(), 0, sizeof(float) * samples);
+        if (snap != nullptr && CarriesMedia(*snap, target) && AddMedia(tapScratch_.data(), channels))
+            for (size_t s = 0; s < samples; ++s)
+                tapScratch_[s] = std::clamp(tapScratch_[s], -1.0f, 1.0f);
         entry.tap(tapScratch_.data(), frames, channels, rateHz, startFrame);
     }
 }
@@ -485,6 +708,7 @@ void AudioMixer::BuildPlanes(const GraphSnapshot &snap, uint32_t frameCount,
 {
     const size_t total = static_cast<size_t>(frameCount) * channelCount;
     planeCount_ = 0;
+    ++chunkSerial_;
     for (const auto &[id, node] : snap.nodes) {
         if (node.kind != NodeKind::Bus || node.signalType != SignalType::Audio)
             continue;
@@ -550,12 +774,25 @@ bool AudioMixer::MixInto(const GraphSnapshot &snap, float *out, uint32_t frameCo
             out[s] += plane.samples[s];
     }
 
-    if (!any) {
+    const auto speakerNode = snap.nodes.find(kSpeakersOutputId);
+    const NodeInfo *speakers = speakerNode == snap.nodes.end() ? nullptr : &speakerNode->second;
+    if (speakers && speakers->enabled && mediaOnSpeakers_.load(std::memory_order_relaxed))
+        any |= AddMedia(out, channelCount);
+    PublishSpeakerFeed(out, frameCount, channelCount);
+
+    // A delay or a reverb on the speakers still has sound to give when nothing new
+    // arrives, so with either in place silence is run through it too.
+    const bool tail = speakers
+        && (NodeDelayMs(*speakers) > 0 || !speakers->processing.empty());
+    if (!any && !tail) {
         // A muted/empty graph IS silence — the platform emits it, and the
         // program meter has to say so rather than freeze at the last peak.
+        dspState_[kSpeakersOutputId].holdLine.clear();
         PublishSilence();
         return false;
     }
+    if (speakers)
+        ApplySpeakerStage(*speakers, out, frameCount, channelCount, sampleRateHz);
 
     // Master scale + safety ceiling: never let a pathological stack clip.
     const float master = masterGain_.load(std::memory_order_relaxed);

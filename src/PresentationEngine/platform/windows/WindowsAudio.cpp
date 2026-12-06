@@ -169,6 +169,80 @@ std::string EndpointName(IMMDevice *device)
     }
     return name;
 }
+
+// ---- Roster numbers that survive a replug -----------------------------------
+// WinMM numbers devices by POSITION, so unplugging one renumbers every device after it — and a tap opened
+// as "wavein:2" is then asked about as a different microphone. A device keeps the number it was first
+// seen with for as long as the app runs (the first listing still reads 0, 1, 2…).
+class DeviceNumbers {
+public:
+    uint32_t Assign(const std::string &key, const std::string &name, uint32_t position)
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto known = ids_.find(key); known != ids_.end())
+            return known->second;
+        uint32_t id = position;
+        if (names_.count(id) != 0)
+            for (id = 0; names_.count(id) != 0; ++id) {}
+        ids_[key] = id;
+        names_[id] = name;
+        return id;
+    }
+    std::string NameOf(uint32_t id) const
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = names_.find(id);
+        return it == names_.end() ? std::string() : it->second;
+    }
+private:
+    mutable std::mutex mutex_;
+    std::map<std::string, uint32_t> ids_;    // "name#nth of that name" -> number
+    std::map<uint32_t, std::string> names_;
+};
+
+DeviceNumbers &Numbers(bool input)
+{
+    static DeviceNumbers in, out;
+    return input ? in : out;
+}
+
+// The active endpoint carrying `name` (or, failing that, `otherName`); `position` is the last resort and
+// only when allowed — after a device has been lost, "whatever is now in that slot" is a different device.
+IMMDevice *FindEndpoint(IMMDeviceEnumerator *enumerator, EDataFlow flow, const std::string &name,
+                        const std::string &otherName, uint32_t position, bool allowPosition)
+{
+    IMMDeviceCollection *collection = nullptr;
+    if (FAILED(enumerator->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &collection)) || !collection)
+        return nullptr;
+    UINT count = 0;
+    collection->GetCount(&count);
+    IMMDevice *device = nullptr;
+    for (const std::string *wanted : {&name, &otherName}) {
+        for (UINT i = 0; i < count && !device && !wanted->empty(); ++i) {
+            IMMDevice *candidate = nullptr;
+            if (FAILED(collection->Item(i, &candidate)) || !candidate)
+                continue;
+            if (NameMatches(*wanted, EndpointName(candidate)))
+                device = candidate;   // ownership passes out of the loop
+            else
+                candidate->Release();
+        }
+    }
+    if (!device && allowPosition && position < count
+        && FAILED(collection->Item(static_cast<UINT>(position), &device)))
+        device = nullptr;
+    collection->Release();
+    return device;
+}
+
+// Sleeps in slices, so a stop is answered at once.
+void WaitWhile(const std::atomic<bool> &running, int ms)
+{
+    for (int waited = 0; waited < ms && running.load(std::memory_order_relaxed); waited += 20)
+        Sleep(20);
+}
+constexpr int kReopenFirstMs = 250;
+constexpr int kReopenSlowestMs = 2000;
 } // namespace
 
 // ============================================================================
@@ -239,21 +313,17 @@ struct WindowsAudio::MeterTable {
     ~MeterTable() { Clear(); }
 };
 
-WindowsAudio::WindowsAudio() : meters_(std::make_unique<MeterTable>()) {}
+// Both tap tables exist for the object's whole life: they are read from the interface thread, the mixer and
+// the NDI receivers while taps start and stop, so neither is ever created (or replaced) later.
+WindowsAudio::WindowsAudio()
+    : meters_(std::make_unique<MeterTable>()), streams_(std::make_unique<MeterTable>()) {}
 // ~MeterTable joins every live tap before the members die.
 WindowsAudio::~WindowsAudio()
 {
-    // A RenderStream owns a std::thread, and destroying a JOINABLE thread calls
-    // terminate — so every stream is stopped (which joins) before the maps go.
+    // Playout first (it pulls from the taps): each ~RenderStream stops and joins its thread.
     (void)StopRender();
-    std::vector<uint64_t> ids;
-    {
-        std::lock_guard<std::mutex> lock(renderStreamsMutex_);
-        for (const auto &entry : renderStreams_)
-            ids.push_back(entry.first);
-    }
-    for (const uint64_t id : ids)
-        (void)StopRenderStream(id);
+    const std::lock_guard<std::mutex> control(renderControlMutex_);
+    renderStreams_.clear();
 }
 
 void WindowsAudio::MeterThread(MeterTap &tap, std::mutex &publishMutex, bool loopback)
@@ -261,37 +331,44 @@ void WindowsAudio::MeterThread(MeterTap &tap, std::mutex &publishMutex, bool loo
     // This thread's own COM apartment + enumerator: MMDeviceAPI objects are
     // not marshalled across apartments, so nothing here is shared.
     ScopedComInit com;
-    IMMDeviceEnumerator *enumerator = nullptr;
-    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                                  __uuidof(IMMDeviceEnumerator),
-                                  reinterpret_cast<void **>(&enumerator));
-    if (FAILED(hr) || !enumerator) return;
-
-    IMMDeviceCollection *collection = nullptr;
-    hr = enumerator->EnumAudioEndpoints(loopback ? eRender : eCapture,
-                                        DEVICE_STATE_ACTIVE, &collection);
-    IMMDevice *device = nullptr;
-    if (SUCCEEDED(hr) && collection) {
-        UINT count = 0;
-        collection->GetCount(&count);
-        if (!tap.deviceName.empty()) {
-            for (UINT i = 0; i < count && !device; ++i) {
-                IMMDevice *candidate = nullptr;
-                if (FAILED(collection->Item(i, &candidate)) || !candidate)
-                    continue;
-                if (NameMatches(tap.deviceName, EndpointName(candidate)))
-                    device = candidate;   // ownership passes out of the loop
-                else
-                    candidate->Release();
-            }
+    // A tap is HELD, not merely opened: a microphone that is unplugged, busy or not ready yet is opened
+    // again until the tap is stopped. (It used to give up and stay "running" with a frozen meter.)
+    int pauseMs = kReopenFirstMs;
+    while (tap.running.load(std::memory_order_relaxed)) {
+        if (CaptureUntilLost(tap, publishMutex, loopback))
+            pauseMs = kReopenFirstMs;
+        if (!tap.running.load(std::memory_order_relaxed))
+            break;
+        {   // no device: no signal, and nothing for the mixer to drain
+            const std::lock_guard<std::mutex> lock(publishMutex);
+            IAudio::InputMeterLevels gone;
+            gone.deviceId = tap.deviceId;
+            gone.framesCaptured = tap.latest.framesCaptured;
+            tap.latest = gone;
+            tap.ringChannels = 0;
+            tap.ringRead = tap.ringWrite = 0;
         }
-        if (!device && tap.deviceId < count)
-            collection->Item(static_cast<UINT>(tap.deviceId), &device);
+        WaitWhile(tap.running, pauseMs);
+        pauseMs = pauseMs * 2 < kReopenSlowestMs ? pauseMs * 2 : kReopenSlowestMs;
     }
-    if (collection) collection->Release();
+}
+
+bool WindowsAudio::CaptureUntilLost(MeterTap &tap, std::mutex &publishMutex, bool loopback)
+{
+    IMMDeviceEnumerator *enumerator = nullptr;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                __uuidof(IMMDeviceEnumerator),
+                                reinterpret_cast<void **>(&enumerator)))
+        || !enumerator)
+        return false;
+
+    const std::string rosterName = Numbers(!loopback).NameOf(tap.deviceId);
+    IMMDevice *device = FindEndpoint(enumerator, loopback ? eRender : eCapture, tap.deviceName,
+                                     rosterName, tap.deviceId,
+                                     tap.deviceName.empty() && rosterName.empty());
     if (!device) {
         enumerator->Release();
-        return;
+        return false;
     }
 
     IAudioClient *client = nullptr;
@@ -307,7 +384,7 @@ void WindowsAudio::MeterThread(MeterTap &tap, std::mutex &publishMutex, bool loo
         if (client) client->Release();
         device->Release();
         enumerator->Release();
-        return;
+        return false;
     }
 
     // The packet pump lives on the SEPARATE capture-client interface —
@@ -316,10 +393,11 @@ void WindowsAudio::MeterThread(MeterTap &tap, std::mutex &publishMutex, bool loo
     if (FAILED(client->GetService(__uuidof(IAudioCaptureClient),
                                   reinterpret_cast<void **>(&capture)))
         || !capture) {
+        CoTaskMemFree(fmt);
         client->Release();
         device->Release();
         enumerator->Release();
-        return;
+        return false;
     }
 
     const UINT32 channels = fmt->nChannels;
@@ -332,42 +410,47 @@ void WindowsAudio::MeterThread(MeterTap &tap, std::mutex &publishMutex, bool loo
 
     if (channels == 0 || rate == 0 || bytesPerFrame == 0
         || FAILED(client->Start())) {
+        capture->Release();
         client->Release();
         device->Release();
         enumerator->Release();
-        return;
+        return false;
     }
+
+    // An interface may offer more channels than a tap carries (a 32-channel mixer over USB): the first
+    // kMaxInputMeterChannels are metered and passed through, the frame stride stays the device's own.
+    const UINT32 kept = channels > IAudio::kMaxInputMeterChannels
+        ? static_cast<UINT32>(IAudio::kMaxInputMeterChannels) : channels;
 
     IAudio::InputMeterLevels base;   // identity fields, snapshotted before the loop
     base.deviceId = tap.deviceId;
-    base.channelCount = static_cast<uint8_t>(
-        channels > IAudio::kMaxInputMeterChannels ? IAudio::kMaxInputMeterChannels : channels);
+    base.channelCount = static_cast<uint8_t>(kept);
     base.sampleRateHz = rate;
     base.layout = IAudio::InputMeterLevels::LayoutFor(static_cast<int>(channels));
+    UINT64 totalFrames = 0;
     {
         const std::lock_guard<std::mutex> lock(publishMutex);
+        totalFrames = tap.latest.framesCaptured;   // monotonic across a reopen
+        base.framesCaptured = totalFrames;
         tap.latest = base;
+        // The sample-through ring (its readers take this same lock).
+        tap.ringChannels = kept;
+        tap.ringRate = rate;
+        tap.ring.assign(static_cast<size_t>(MeterTap::kRingFrames) * kept, 0.0f);
+        tap.ringRead = tap.ringWrite = 0;
     }
-
-    // The sample-through ring: allocate once per tap start (format-fixed).
-    tap.ringChannels = channels;
-    tap.ringRate = rate;
-    tap.ring.assign(static_cast<size_t>(MeterTap::kRingFrames) * channels, 0.0f);
-    tap.ringRead = tap.ringWrite = 0;
 
     const UINT32 windowFrames = rate / 20;   // ~50 ms of analysis per snapshot
     UINT32 framesSinceSnapshot = 0;
     float peaks[IAudio::kMaxInputMeterChannels] = {};
     double sumSq[IAudio::kMaxInputMeterChannels] = {};
-    UINT64 totalFrames = 0;
-
-    UINT32 bufferFrames = 0;
-    client->GetBufferSize(&bufferFrames);
-    std::vector<uint8_t> data(bufferFrames * bytesPerFrame);
+    int refusedBuffers = 0;
 
     while (tap.running.load(std::memory_order_relaxed)) {
         UINT32 packet = 0;
-        if (FAILED(capture->GetNextPacketSize(&packet)) || packet == 0) {
+        if (FAILED(capture->GetNextPacketSize(&packet)))
+            break;   // the device is gone (unplugged, reconfigured): open it again
+        if (packet == 0) {
             if (loopback) {
                 if (++framesSinceSnapshot >= windowFrames) {
                     IAudio::InputMeterLevels snap = base;
@@ -389,17 +472,20 @@ void WindowsAudio::MeterThread(MeterTap &tap, std::mutex &publishMutex, bool loo
         UINT64 devicePosition = 0, qpcPosition = 0;
         if (FAILED(capture->GetBuffer(&p, &frames, &flags,
                                       &devicePosition, &qpcPosition))) {
+            if (++refusedBuffers > 100)
+                break;
             Sleep(5);
             continue;
         }
+        refusedBuffers = 0;
         const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
         std::vector<float> staged;
-        staged.reserve(static_cast<size_t>(frames) * channels);
+        staged.reserve(static_cast<size_t>(frames) * kept);
         for (UINT32 f = 0; f < frames; ++f) {
             float converted[IAudio::kMaxInputMeterChannels] = {};
             if (!silent) {
                 const uint8_t *frame = p + static_cast<size_t>(f) * bytesPerFrame;
-                for (UINT32 c = 0; c < channels; ++c) {
+                for (UINT32 c = 0; c < kept; ++c) {
                     float sample = 0.f;
                     if (isFloat) {
                         sample = reinterpret_cast<const float *>(frame)[c];
@@ -409,14 +495,12 @@ void WindowsAudio::MeterThread(MeterTap &tap, std::mutex &publishMutex, bool loo
                                  / 32768.f;
                     }
                     converted[c] = sample;
-                    if (c < IAudio::kMaxInputMeterChannels) {
-                        const float a = sample < 0.f ? -sample : sample;
-                        if (a > peaks[c]) peaks[c] = a;
-                        sumSq[c] += static_cast<double>(sample) * sample;
-                    }
+                    const float a = sample < 0.f ? -sample : sample;
+                    if (a > peaks[c]) peaks[c] = a;
+                    sumSq[c] += static_cast<double>(sample) * sample;
                 }
             }
-            for (UINT32 c = 0; c < channels; ++c)
+            for (UINT32 c = 0; c < kept; ++c)
                 staged.push_back(converted[c]);
             ++totalFrames;
             if (++framesSinceSnapshot >= windowFrames) {
@@ -456,13 +540,11 @@ void WindowsAudio::MeterThread(MeterTap &tap, std::mutex &publishMutex, bool loo
     client->Release();
     device->Release();
     enumerator->Release();
+    return true;
 }
 
 Result<void> WindowsAudio::StartInputMeter(uint32_t deviceId, const std::string &deviceName)
 {
-    if (!meters_)
-        meters_ = std::make_unique<MeterTable>();
-
     std::unique_ptr<MeterTap> stale;
     {
         const std::lock_guard<std::mutex> lock(meters_->mutex);
@@ -632,9 +714,6 @@ Result<void> WindowsAudio::StartStreamTap(uint32_t tapId, const std::string &sou
     // refused here (NotFound) rather than living on as a tap that never sounds.
     if (media && GetFileAttributesW(win::Wide(source).c_str()) == INVALID_FILE_ATTRIBUTES)
         return Error::Make(Err::NotFound, "Audio", "no media file at '" + source + "'");
-
-    if (!streams_)
-        streams_ = std::make_unique<MeterTable>();
 
     std::unique_ptr<MeterTap> stale;
     {
@@ -900,9 +979,6 @@ Result<void> WindowsAudio::StartOutputMeter(uint32_t deviceId)
         return Error::Make(Err::NotFound, "Audio",
                            "no output device waveout:" + std::to_string(deviceId));
 
-    if (!meters_)
-        meters_ = std::make_unique<MeterTable>();
-
     std::unique_ptr<MeterTap> stale;
     {
         const std::lock_guard<std::mutex> lock(meters_->mutex);
@@ -978,13 +1054,15 @@ std::vector<AudioDeviceInfo> WindowsAudio::EnumerateFiltered(
 
     // Output devices (winmm). dwFormats is a bitmask; 44.1k/48k are near
     // universal, so those are reported as the nominal rate.
+    std::map<std::string, int> sameName;   // two identical devices keep two numbers
     UINT outputs = waveOutGetNumDevs();
     for (UINT i = 0; i < outputs; ++i) {
         WAVEOUTCAPSW caps{};
         if (waveOutGetDevCapsW(i, &caps, sizeof(caps)) != MMSYSERR_NOERROR) continue;
         AudioDeviceInfo d;
-        d.id = "waveout:" + std::to_string(i);
         d.name = win::Utf8(caps.szPname);
+        const std::string key = d.name + "#" + std::to_string(sameName[d.name]++);
+        d.id = "waveout:" + std::to_string(Numbers(false).Assign(key, d.name, i));
         if (!NamedBy(only, d.name)) continue;
         d.isInput = false;
         d.isDefault = (i == 0);
@@ -1003,13 +1081,15 @@ std::vector<AudioDeviceInfo> WindowsAudio::EnumerateFiltered(
     }
 
     // Input devices.
+    sameName.clear();
     UINT inputs = waveInGetNumDevs();
     for (UINT i = 0; i < inputs; ++i) {
         WAVEINCAPSW caps{};   // see the WAVEOUTCAPSW note above
         if (waveInGetDevCapsW(i, &caps, sizeof(caps)) != MMSYSERR_NOERROR) continue;
         AudioDeviceInfo d;
-        d.id = "wavein:" + std::to_string(i);
         d.name = win::Utf8(caps.szPname);
+        const std::string key = d.name + "#" + std::to_string(sameName[d.name]++);
+        d.id = "wavein:" + std::to_string(Numbers(true).Assign(key, d.name, i));
         if (only && !only->count(d.name)) continue;
         d.isInput = true;
         d.isDefault = (i == 0);
@@ -1047,10 +1127,23 @@ Result<AudioDeviceInfo> WindowsAudio::DefaultInput() const {
     return Error::Make(Err::NotFound, "Audio", "no input devices found");
 }
 
+// "Has anything been plugged in or pulled out?" — asked every few seconds, so it reads the WinMM names only.
+// It used to run the whole listing (every endpoint activated and queried) and compared positions alone, so
+// one device swapped for another went unnoticed.
 std::string WindowsAudio::Fingerprint() const {
     std::string fp;
-    for (const auto& d : Enumerate())
-        fp += d.id + (d.isInput ? ":in;" : ":out;");
+    const UINT outputs = waveOutGetNumDevs();
+    for (UINT i = 0; i < outputs; ++i) {
+        WAVEOUTCAPSW caps{};
+        if (waveOutGetDevCapsW(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR)
+            fp += win::Utf8(caps.szPname) + ":out;";
+    }
+    const UINT inputs = waveInGetNumDevs();
+    for (UINT i = 0; i < inputs; ++i) {
+        WAVEINCAPSW caps{};
+        if (waveInGetDevCapsW(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR)
+            fp += win::Utf8(caps.szPname) + ":in;";
+    }
     return fp;
 }
 
@@ -1062,38 +1155,55 @@ struct WindowsAudio::RenderStream
     std::atomic<bool> running{false};
     IAudio::RenderCallback callback;
     uint32_t deviceId = UINT32_MAX;   // UINT32_MAX = the default output
+    ~RenderStream()
+    {
+        running.store(false);
+        if (thread.joinable())
+            thread.join();
+    }
 };
 
 void WindowsAudio::RenderThread(RenderStream &stream)
 {
     ScopedComInit com;
-    IMMDeviceEnumerator *enumerator = nullptr;
-    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                                  __uuidof(IMMDeviceEnumerator),
-                                  reinterpret_cast<void **>(&enumerator));
-    if (FAILED(hr) || !enumerator)
-        return;
+    // HELD like a capture tap: headphones pulled out in the middle of a service come back by themselves.
+    // (The thread used to spin on the dead device for ever while the app believed it was still playing.)
+    int pauseMs = kReopenFirstMs;
+    while (stream.running.load(std::memory_order_relaxed)) {
+        if (RenderUntilLost(stream))
+            pauseMs = kReopenFirstMs;
+        if (!stream.running.load(std::memory_order_relaxed))
+            break;
+        WaitWhile(stream.running, pauseMs);
+        pauseMs = pauseMs * 2 < kReopenSlowestMs ? pauseMs * 2 : kReopenSlowestMs;
+    }
+}
 
-    // Default output unless a roster device was named (same correlation as
-    // the meter thread: friendly name first, positional fallback).
+bool WindowsAudio::RenderUntilLost(RenderStream &stream)
+{
+    IMMDeviceEnumerator *enumerator = nullptr;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                __uuidof(IMMDeviceEnumerator),
+                                reinterpret_cast<void **>(&enumerator)))
+        || !enumerator)
+        return false;
+
+    // The default output unless a roster device was named — found by its NAME: the roster numbers devices
+    // the WinMM way, which is not the order WASAPI lists them in.
     IMMDevice *device = nullptr;
     if (stream.deviceId == UINT32_MAX) {
         if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device)))
             device = nullptr;
     } else {
-        IMMDeviceCollection *collection = nullptr;
-        hr = enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &collection);
-        if (SUCCEEDED(hr) && collection) {
-            UINT count = 0;
-            collection->GetCount(&count);
-            if (stream.deviceId < count)
-                collection->Item(static_cast<UINT>(stream.deviceId), &device);
-            collection->Release();
-        }
+        std::string name = Numbers(false).NameOf(stream.deviceId);
+        WAVEOUTCAPSW caps{};
+        if (name.empty() && waveOutGetDevCapsW(stream.deviceId, &caps, sizeof(caps)) == MMSYSERR_NOERROR)
+            name = win::Utf8(caps.szPname);
+        device = FindEndpoint(enumerator, eRender, name, {}, stream.deviceId, name.empty());
     }
     if (!device) {
         enumerator->Release();
-        return;
+        return false;
     }
 
     IAudioClient *client = nullptr;
@@ -1108,7 +1218,7 @@ void WindowsAudio::RenderThread(RenderStream &stream)
         if (client) client->Release();
         device->Release();
         enumerator->Release();
-        return;
+        return false;
     }
 
     IAudioRenderClient *render = nullptr;
@@ -1118,7 +1228,7 @@ void WindowsAudio::RenderThread(RenderStream &stream)
         client->Release();
         device->Release();
         enumerator->Release();
-        return;
+        return false;
     }
 
     const UINT32 channels = fmt->nChannels;
@@ -1135,25 +1245,24 @@ void WindowsAudio::RenderThread(RenderStream &stream)
         client->Release();
         device->Release();
         enumerator->Release();
-        return;
+        return false;
     }
 
     UINT32 bufferFrames = 0;
     client->GetBufferSize(&bufferFrames);
+    std::vector<float> staging;
+    int refusedBuffers = 0;
 
     while (stream.running.load(std::memory_order_relaxed)) {
         // The render contract: how much room is there? Fill that much.
         UINT32 padding = 0;
-        if (FAILED(client->GetCurrentPadding(&padding))) {
-            Sleep(5);
-            continue;
-        }
+        if (FAILED(client->GetCurrentPadding(&padding)))
+            break;   // the device is gone (unplugged, reconfigured): open it again
         UINT32 available = bufferFrames > padding ? bufferFrames - padding : 0;
         if (available == 0) {
             Sleep(5);
             continue;
         }
-        static thread_local std::vector<float> staging;
         const size_t want = static_cast<size_t>(available) * channels;
         if (staging.size() < want)
             staging.resize(want);
@@ -1163,9 +1272,12 @@ void WindowsAudio::RenderThread(RenderStream &stream)
 
         BYTE *dst = nullptr;
         if (FAILED(render->GetBuffer(available, &dst)) || !dst) {
+            if (++refusedBuffers > 100)
+                break;
             Sleep(5);
             continue;
         }
+        refusedBuffers = 0;
         if (!got) {
             // No mixer output this chunk → real silence, not a repeat of the
             // last buffer (a stuck loop is how engines howl).
@@ -1189,17 +1301,20 @@ void WindowsAudio::RenderThread(RenderStream &stream)
     client->Release();
     device->Release();
     enumerator->Release();
+    return true;
 }
 
+// Starting and stopping streams is serialised by one mutex the render threads never take: two callers at
+// once used to race on the same stream object (and assigning over a running std::thread ends the process).
 Result<void> WindowsAudio::StartRender(RenderCallback callback, uint32_t deviceId)
 {
     if (!callback)
         return Error::Make(Err::InvalidArgument, "Audio", "render callback is empty");
+    const std::lock_guard<std::mutex> control(renderControlMutex_);
     // Idempotent start: a running stream keeps its mixer (one playout path;
     // a second Start is the UI asking twice, not a new mix).
     if (render_ && render_->running.load())
         return Ok();
-    (void)StopRender();   // a dead stream's thread may need joining before reuse
 
     auto s = std::make_unique<RenderStream>();
     s->callback = std::move(callback);
@@ -1207,23 +1322,21 @@ Result<void> WindowsAudio::StartRender(RenderCallback callback, uint32_t deviceI
     s->running.store(true);
     s->thread = std::thread([&sref = *s]() { RenderThread(sref); });
     render_ = std::move(s);
+    programRendering_.store(true);
     return Ok();
 }
 
 Result<void> WindowsAudio::StopRender()
 {
-    if (!render_)
-        return Ok();
-    render_->running.store(false);
-    if (render_->thread.joinable())
-        render_->thread.join();
-    render_.reset();
+    const std::lock_guard<std::mutex> control(renderControlMutex_);
+    programRendering_.store(false);
+    render_.reset();   // ~RenderStream stops and joins
     return Ok();
 }
 
 bool WindowsAudio::Rendering() const
 {
-    return render_ && render_->running.load();
+    return programRendering_.load();   // never waits: asked from the interface thread
 }
 
 Result<void> WindowsAudio::StartRenderStream(uint64_t streamId, RenderCallback callback,
@@ -1232,52 +1345,25 @@ Result<void> WindowsAudio::StartRenderStream(uint64_t streamId, RenderCallback c
     if (!callback)
         return Error::Make(Err::InvalidArgument, "Audio", "render callback is empty");
 
-    std::unique_ptr<RenderStream> dying;
-    {
-        std::lock_guard<std::mutex> lock(renderStreamsMutex_);
-        auto it = renderStreams_.find(streamId);
-        if (it != renderStreams_.end()) {
-            if (it->second && it->second->running.load() && it->second->deviceId == deviceId)
-                return Ok();
-            dying = std::move(it->second);
-            renderStreams_.erase(it);
-        }
-    }
-    // Joined OUTSIDE the lock: RenderThread never touches the map, and holding
-    // the mutex across a join would stall every other output's start/stop.
-    if (dying) {
-        dying->running.store(false);
-        if (dying->thread.joinable())
-            dying->thread.join();
-        dying.reset();
-    }
+    const std::lock_guard<std::mutex> control(renderControlMutex_);
+    auto &slot = renderStreams_[streamId];
+    if (slot && slot->running.load() && slot->deviceId == deviceId)
+        return Ok();
+    slot.reset();   // the old one is joined BEFORE its replacement pulls the same output's audio
 
     auto s = std::make_unique<RenderStream>();
     s->callback = std::move(callback);
     s->deviceId = deviceId;
     s->running.store(true);
     s->thread = std::thread([&sref = *s]() { RenderThread(sref); });
-    {
-        std::lock_guard<std::mutex> lock(renderStreamsMutex_);
-        renderStreams_[streamId] = std::move(s);
-    }
+    slot = std::move(s);
     return Ok();
 }
 
 Result<void> WindowsAudio::StopRenderStream(uint64_t streamId)
 {
-    std::unique_ptr<RenderStream> dying;
-    {
-        std::lock_guard<std::mutex> lock(renderStreamsMutex_);
-        const auto it = renderStreams_.find(streamId);
-        if (it == renderStreams_.end())
-            return Ok();
-        dying = std::move(it->second);
-        renderStreams_.erase(it);
-    }
-    dying->running.store(false);
-    if (dying->thread.joinable())
-        dying->thread.join();
+    const std::lock_guard<std::mutex> control(renderControlMutex_);
+    renderStreams_.erase(streamId);   // ~RenderStream stops and joins
     return Ok();
 }
 } // namespace bps::platform

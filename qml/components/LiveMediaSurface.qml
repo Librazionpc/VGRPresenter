@@ -125,6 +125,8 @@ Item {
         root.refreshRoute()   // the gate's first answer (the board may already be published)
         root.attach()
     }
+    // Frames arrive from the decoder thread: hand the sink back before this surface is destroyed.
+    Component.onDestruction: LiveOutputService.detachMediaSink(videoOut.videoSink)
 
     VideoOutput {
         id: videoOut

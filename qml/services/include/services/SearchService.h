@@ -100,7 +100,9 @@ private:
     void refreshAggregateOffThread(const QString &text, int perKind, bool exactWords) const;
 
     mutable QStringList biblesCache_;
+    mutable bool biblesLoaded_ = false;   // biblesCache_ is an answer, empty or not
     mutable bool biblesInFlight_ = false;
+    mutable bool biblesAgain_ = false;    // asked while a read was under way: read once more
     mutable QHash<QString, QVariantList> wordsCache_;      // typed text -> resolved words
     mutable QSet<QString> wordsInFlight_;
     mutable QHash<QString, QString> verseCache_;           // bible/book/chapter:verse -> full text

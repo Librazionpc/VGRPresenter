@@ -792,17 +792,21 @@ Result<void> LiveOutputController::RenderOnce() {
     if (!active) return Ok();
     const size_t idx = pres_->CurrentIndex();
     if (idx >= pres_->Runtime().Compiled().slides.size()) return Ok();
-    const std::string sceneId = pres_->Runtime().Compiled().slides[idx].sceneId;
+    std::string sceneId = pres_->Runtime().Compiled().slides[idx].sceneId;
 
     const presentation::Slide* slide = pres_->CurrentSlide();
+    const auto tBuild = std::chrono::steady_clock::now();
+    if (slide) {
+        // DRAW THE SCENE THAT WAS JUST BUILT, not the one named at compile time. A file taken on air over
+        // a slide gives the slide another scene (the video layer, the cleared background); drawing the
+        // compiled one left the program picture - and so the recording - without the file.
+        if (auto built = pres_->Builder().BuildSlideScene(*active, *slide, pres_->ActiveOutputStyle(), render);
+            built.ok())
+            sceneId = built.value();
+    }
+    const double buildMs = timing::MsSince(tBuild);
     if (readingFlowWindowMoved_ && slide && render.GetScene(sceneId).ok())
         (void)pres_->Builder().RefreshReadingFlow(render, sceneId, *slide);
-
-    const auto tBuild = std::chrono::steady_clock::now();
-    if (slide)
-        (void)pres_->Builder().BuildSlideScene(*active, *slide, pres_->ActiveOutputStyle(),
-                                               render);
-    const double buildMs = timing::MsSince(tBuild);
 
     const auto& compositor = presentation::CompositorState::Instance();
     const bool hasLiveCompositorContent = !compositor.GetTakenInput().deviceId.empty()
@@ -832,8 +836,12 @@ Result<void> LiveOutputController::RenderOnce() {
     }
     const bool freshScene = sceneId != lastRenderedScene_;
     const bool scrollUncomposed = !hasComposedFlow_ || scrollChars != lastComposedFlowChars_;
+    // A clock or timer on any output has moved on: a still slide, but not the same picture.
+    const bool timeMoved = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::system_clock::now().time_since_epoch()).count()
+                           >= render.NextTimeFaceChangeMs();
     if (!scrollMoving && !scrollUncomposed && !hasLiveCompositorContent && !filtersChanged
-        && !freshScene && styleRev == lastStyleRevision_) {
+        && !freshScene && !timeMoved && styleRev == lastStyleRevision_) {
         if (std::chrono::steady_clock::now() - lastRaster_
             < std::chrono::milliseconds(kHeartbeatMs))
             return Ok();
@@ -865,6 +873,7 @@ Result<void> LiveOutputController::RenderOnce() {
     opts.contentScrollTo = spanTo;
     opts.contentScrollFromScene = freshScene;
     const auto tRender = std::chrono::steady_clock::now();
+    render.ResetTimeFaceChange();   // this compose and its output passes say when the next one is due
     auto frame = render.Render(sceneId, opts);
     const double renderMs = timing::MsSince(tRender);
     if (frame.ok()) {

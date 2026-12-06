@@ -8,6 +8,7 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QPainter>
+#include <QPainterPath>
 #include <QString>
 #include <QTextLayout>
 #include <QTextOption>
@@ -341,6 +342,164 @@ RgbaImage FontManager::BuildSystemAtlas(const std::string& family, float sizePx,
     }
     return atlas;
 }
+RgbaImage FontManager::SymbolImage(const std::string& utf8, float pixelSize, Color color) const {
+    if (!QGuiApplication::instance() || utf8.empty() || !std::isfinite(pixelSize) || pixelSize < 1.0f
+        || color.a <= 0.0f)
+        return {};
+    QFont font = QGuiApplication::font();
+    font.setPixelSize(QtPixelSize(pixelSize));
+    QTextLayout layout(QString::fromUtf8(utf8.data(), static_cast<qsizetype>(utf8.size())), font);
+    layout.beginLayout();
+    QTextLine line = layout.createLine();
+    if (line.isValid())
+        line.setPosition(QPointF(0.0, 0.0));
+    layout.endLayout();
+    if (!line.isValid())
+        return {};
+    constexpr int kPad = 2;   // the same on every side, so the centre does not move
+    QImage sheet(static_cast<int>(std::ceil(line.naturalTextWidth())) + kPad * 2,
+                 static_cast<int>(std::ceil(line.height())) + kPad * 2, QImage::Format_ARGB32);
+    if (sheet.isNull())
+        return {};
+    sheet.fill(Qt::transparent);
+    QPainter painter(&sheet);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::TextAntialiasing);
+    painter.setPen(Qt::white);
+    layout.draw(&painter, QPointF(kPad, kPad));
+    painter.end();
+    RgbaImage out;
+    out.width = sheet.width();
+    out.height = sheet.height();
+    out.pixels.resize(static_cast<size_t>(out.width) * out.height);
+    for (int y = 0; y < out.height; ++y)
+        for (int x = 0; x < out.width; ++x) {
+            Color pixel = color;
+            pixel.a = color.a * static_cast<float>(qAlpha(sheet.pixel(x, y))) / 255.0f;
+            out.pixels[static_cast<size_t>(y) * out.width + x] = pixel.Pack();
+        }
+    return out;
+}
+
+RgbaImage FontManager::TimeFaceImage(const TimeFace& face, const TimeReading& reading) const {
+    if (!QGuiApplication::instance() || !(face.width > 0.0f) || !(face.height > 0.0f))
+        return {};
+    const double wide = std::round(static_cast<double>(face.width) * face.scaleX);
+    const double high = std::round(static_cast<double>(face.height) * face.scaleY);
+    if (!(wide >= 1.0 && wide <= 8192.0 && high >= 1.0 && high <= 8192.0))
+        return {};
+    QImage sheet(static_cast<int>(wide), static_cast<int>(high), QImage::Format_ARGB32_Premultiplied);
+    if (sheet.isNull())
+        return {};
+    sheet.fill(Qt::transparent);
+    QPainter painter(&sheet);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::TextAntialiasing);
+    painter.scale(wide / face.width, high / face.height);   // design units from here on, as DesignPreview.qml
+    const auto qcolor = [](const Color& c) {
+        return QColor::fromRgbF(std::clamp(c.r, 0.0f, 1.0f), std::clamp(c.g, 0.0f, 1.0f),
+                                std::clamp(c.b, 0.0f, 1.0f), std::clamp(c.a, 0.0f, 1.0f));
+    };
+    const auto itemColor = [&](const char* otherwise) {
+        return face.hasColor ? qcolor(face.color) : QColor(QLatin1String(otherwise));
+    };
+    // A filled rounded rectangle with its border inside the edge; a see-through border is not painted over the fill.
+    const auto plate = [&painter](const QRectF& r, double radius, const QColor& fill, double borderWidth,
+                                  const QColor& border) {
+        const double rad = std::clamp(radius, 0.0, std::min(r.width(), r.height()) * 0.5);
+        QPainterPath outer;
+        outer.addRoundedRect(r, rad, rad);
+        if (borderWidth <= 0.0) {
+            if (fill.alpha() > 0) painter.fillPath(outer, fill);
+            return;
+        }
+        const QRectF in = r.adjusted(borderWidth, borderWidth, -borderWidth, -borderWidth);
+        QPainterPath inner;
+        if (in.width() > 0.0 && in.height() > 0.0)
+            inner.addRoundedRect(in, std::max(0.0, rad - borderWidth), std::max(0.0, rad - borderWidth));
+        if (fill.alpha() > 0) painter.fillPath(border.alpha() < 255 ? inner : outer, fill);
+        if (border.alpha() > 0) painter.fillPath(outer.subtracted(inner), border);
+    };
+    const QString family = QString::fromStdString(DefaultFamily());
+    const auto faceFont = [&family](double pixels, QFont::Weight weight) {
+        QFont font(family);
+        font.setPixelSize(std::max(1, static_cast<int>(pixels)));
+        font.setWeight(weight);
+        font.setHintingPreference(QFont::PreferNoHinting);   // the painter is scaled
+        return font;
+    };
+    const auto line = [&painter, &face](const std::string& text, const QFont& font, const QColor& color, double top) {
+        painter.setFont(font);
+        painter.setPen(color);
+        painter.drawText(QRectF(0.0, top, face.width, QFontMetricsF(font).height()),
+                         Qt::AlignHCenter | Qt::AlignTop | Qt::TextDontClip, QString::fromStdString(text));
+    };
+    const QRectF box(0.0, 0.0, face.width, face.height);
+    const double side = std::min(face.width, face.height);
+    const double borderWidth = face.borderEnabled ? face.borderWidth : 0.0;
+    if (face.kind == TimeFace::Kind::Timer) {
+        // A dark plate unless the item has a fill, a thin grey edge unless it has a border.
+        plate(box, face.radius, face.background.a > 0.0f ? qcolor(face.background) : QColor(0x12, 0x13, 0x1a),
+              face.borderEnabled ? borderWidth : 1.0,
+              face.borderEnabled ? qcolor(face.borderColor) : QColor(0x3a, 0x41, 0x55));
+        const QFont big = faceFont(std::max(10.0, side * 0.28), QFont::DemiBold);
+        line(reading.text, big, QColor(0x9b, 0x8f, 0xf5), (face.height - QFontMetricsF(big).height()) * 0.5);
+    } else {
+        if (face.box)
+            plate(box, face.radius, qcolor(face.background), borderWidth, qcolor(face.borderColor));
+        if (face.kind == TimeFace::Kind::Digital) {
+            const QFont big = faceFont(std::max(10.0, side * 0.22), QFont::DemiBold);
+            const QFont small = faceFont(10.0, QFont::Normal);
+            const double bigHeight = QFontMetricsF(big).height();
+            const double dateHeight = face.showDate ? 2.0 + QFontMetricsF(small).height() : 0.0;
+            const double top = (face.height - bigHeight - dateHeight) * 0.5;
+            line(reading.text, big, itemColor("#9b8ff5"), top);
+            if (face.showDate) {
+                QColor color = itemColor("#747e92");
+                if (face.hasColor) color.setAlphaF(0.7f);
+                line(reading.date, small, color, top + bigHeight + 2.0);
+            }
+        } else {
+            const double dial = side * 0.8;
+            const QPointF centre(face.width * 0.5, face.height * 0.5);
+            plate(QRectF(centre.x() - dial * 0.5, centre.y() - dial * 0.5, dial, dial), dial * 0.5,
+                  face.background.a > 0.0f ? QColor(0x12, 0x13, 0x1a) : QColor(Qt::transparent), 2.0,
+                  itemColor("#3a4155"));
+            const auto hand = [&painter, &centre](double thick, double length, double radius, const QColor& color,
+                                                  double degrees) {
+                painter.save();
+                painter.translate(centre);
+                painter.rotate(degrees);
+                QPainterPath bar;
+                bar.addRoundedRect(QRectF(-thick * 0.5, -length, thick, length), radius, radius);
+                painter.fillPath(bar, color);
+                painter.restore();
+            };
+            hand(4.0, dial * 0.24, 2.0, itemColor("#eef1f8"), (reading.hour % 12 + reading.minute / 60.0) * 30.0);
+            hand(3.0, dial * 0.34, 1.5, itemColor("#c8cdd9"), (reading.minute + reading.second / 60.0) * 6.0);
+            if (face.showSeconds)
+                hand(1.5, dial * 0.4, 0.0, itemColor("#6c5ce7"), reading.second * 6.0);
+            QPainterPath pin;
+            pin.addEllipse(centre, 3.0, 3.0);
+            painter.fillPath(pin, itemColor("#6c5ce7"));
+        }
+    }
+    painter.end();
+    const QImage straight = sheet.convertToFormat(QImage::Format_ARGB32);
+    RgbaImage out;
+    out.width = straight.width();
+    out.height = straight.height();
+    out.pixels.resize(static_cast<size_t>(out.width) * out.height);
+    for (int y = 0; y < out.height; ++y) {
+        const QRgb* row = reinterpret_cast<const QRgb*>(straight.constScanLine(y));
+        uint32_t* to = out.pixels.data() + static_cast<size_t>(y) * out.width;
+        for (int x = 0; x < out.width; ++x)
+            to[x] = (static_cast<uint32_t>(qAlpha(row[x])) << 24) | (static_cast<uint32_t>(qBlue(row[x])) << 16)
+                    | (static_cast<uint32_t>(qGreen(row[x])) << 8) | static_cast<uint32_t>(qRed(row[x]));
+    }
+    return out;
+}
+
 bool FontManager::HasSystemFont(const std::string& family) const {
     if (!QGuiApplication::instance() || family.empty())
         return false;

@@ -25,6 +25,9 @@ struct StoredOutput {
     // Paused from the monitor wall: stopped exactly like a switched-off output (enabled is false), but its tile stays
     // on the wall, greyed on its last picture. Only Settings · Routing's switch takes the tile off the wall.
     bool paused = false;
+    // Saved as a draft: kept switched off because it was more than the computer could carry when it was set up.
+    // Only ever true while enabled is false; switching the output on ends it.
+    bool draft = false;
     std::string styleId;                       // "" = no style
     // "direct" shows this output's routed video bus full-frame; "compose"
     // renders the design and its independently assigned bus windows.

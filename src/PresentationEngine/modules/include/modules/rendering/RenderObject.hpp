@@ -5,6 +5,7 @@
 #include "modules/rendering/IGraphicsBackend.hpp"
 #include "modules/rendering/RenderTypes.hpp"
 #include "modules/rendering/Scene.hpp"
+#include "modules/rendering/TimeFace.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -269,6 +270,13 @@ public:
         c->radius = cornerRadius > 0.0f ? cornerRadius : 0.0f;
         components_.push_back(std::move(c));
     }
+    // A line along the inside of the rectangle's edge, following its corners. Call after SetRectangle.
+    void SetBorder(Color color, float width) {
+        if (auto* c = Shape()) {
+            c->stroke = color;
+            c->strokeWidth = width > 0.0f ? width : 0.0f;
+        }
+    }
 };
 
 class BackgroundObject final : public RenderObject {
@@ -354,5 +362,21 @@ public:
     const char* TypeName() const noexcept override { return "Clock"; }
     ClockComponent* Clock() { return FindComponent<ClockComponent>(); }
     const ClockComponent* Clock() const { return FindComponent<ClockComponent>(); }
+};
+
+// A design's clock or timer item: a picture the size of its box, made again when what it shows changes.
+class TimeFaceObject final : public RenderObject {
+public:
+    TimeFaceObject(std::string id, std::string name, TimeFace face)
+        : RenderObject(std::move(id), std::move(name), ObjectKind::TimeFace), face_(face) {}
+    const char* TypeName() const noexcept override { return "TimeFace"; }
+    const TimeFace& Face() const { return face_; }
+
+    // The picture last made, and the reading it shows. Both are the render thread's (under the engine's frame lock).
+    std::string drawnKey;
+    RgbaImage drawn;
+
+private:
+    TimeFace face_;
 };
 } // namespace bps::rendering

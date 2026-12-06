@@ -11,6 +11,7 @@ Item {
     readonly property color cDarkest: Theme.panelBg
     readonly property color cText: Theme.textPrimary
     readonly property string mono: FontService.monoFamily
+    property int menuWidth: 250       // wider for a menu with longer rows
 
     property int openSub: -1          // the row whose submenu is showing
     property real subY: 0             // where that row is, in the panel
@@ -49,7 +50,7 @@ Item {
 
     Rectangle {
         id: panel
-        width: 250
+        width: root.menuWidth
         height: column.height + 12
         radius: 10; color: Theme.card; border.color: root.cLighter
         // (the panel and its submenu swallow their own clicks)

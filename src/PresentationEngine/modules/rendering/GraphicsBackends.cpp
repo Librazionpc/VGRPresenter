@@ -828,6 +828,7 @@ uint64_t SoftwareGraphicsBackend::HashCommands(const std::vector<DrawCommand>& c
         h = HashFloat(h, c.srcRect.x); h = HashFloat(h, c.srcRect.y);
         h = HashFloat(h, c.srcRect.width); h = HashFloat(h, c.srcRect.height);
         h = HashFloat(h, c.cornerRadius);
+        h = HashFloat(h, c.ringWidth);
         h = HashFloat(h, c.effectParam);
         h = HashMix(h, static_cast<uint64_t>(static_cast<uint32_t>(c.effect)));
         h = HashMix(h, static_cast<uint64_t>(static_cast<uint32_t>(c.blend)));
@@ -1508,6 +1509,62 @@ void SoftwareGraphicsBackend::FillRoundedRectBlended(int x, int y, int w, int h,
     }
 }
 
+void SoftwareGraphicsBackend::FillRingBlended(int x, int y, int w, int h, float radius,
+                                              float ring, Color c, BlendMode mode) {
+    if (w <= 0 || h <= 0 || ring <= 0.0f) return;
+    const float fw = static_cast<float>(w);
+    const float fh = static_cast<float>(h);
+    const float r = std::clamp(radius, 0.0f, 0.5f * std::min(fw, fh));
+    // Square corners: four strips that do not overlap (a see-through border must not darken its corners).
+    if (r < 0.5f) {
+        const int t = std::max(1, static_cast<int>(std::lround(ring)));
+        if (t * 2 >= w || t * 2 >= h) {
+            FillRectBlended(x, y, w, h, c, mode);
+            return;
+        }
+        FillRectBlended(x, y, w, t, c, mode);
+        FillRectBlended(x, y + h - t, w, t, c, mode);
+        FillRectBlended(x, y + t, t, h - t * 2, c, mode);
+        FillRectBlended(x + w - t, y + t, t, h - t * 2, c, mode);
+        return;
+    }
+    const int x0 = std::max(0, x), y0 = std::max(0, y);
+    const int x1 = std::min(fbWidth_, x + w), y1 = std::min(fbHeight_, y + h);
+    if (x1 <= x0 || y1 <= y0) return;
+    const float cx = static_cast<float>(x) + fw * 0.5f;
+    const float cy = static_cast<float>(y) + fh * 0.5f;
+    // The anti-aliased coverage of a rounded rectangle centred on (cx, cy): the GPU shader's own formula.
+    const auto cover = [cx, cy](float px, float py, float halfW, float halfH, float corner) {
+        if (halfW <= 0.0f || halfH <= 0.0f) return 0.0f;
+        const float qx = std::fabs(px - cx) - (halfW - corner);
+        const float qy = std::fabs(py - cy) - (halfH - corner);
+        const float outX = std::max(qx, 0.0f), outY = std::max(qy, 0.0f);
+        const float d = std::sqrt(outX * outX + outY * outY) + std::min(std::max(qx, qy), 0.0f) - corner;
+        return std::clamp(0.5f - d, 0.0f, 1.0f);
+    };
+    const float inner = std::max(0.0f, r - ring);
+    const uint32_t src = c.Pack();
+    // Rows clear of the corners and of the top and bottom lines hold nothing but the two sides.
+    const int side = static_cast<int>(std::ceil(ring)) + 1;
+    const int cap = std::max(side, static_cast<int>(std::ceil(r)) + 1);
+    for (int yy = y0; yy < y1; ++yy) {
+        const bool sidesOnly = yy >= y + cap && yy < y + h - cap && side * 2 < w;
+        for (int xx = x0; xx < x1; ++xx) {
+            if (sidesOnly && xx >= x + side && xx < x + w - side) {
+                xx = x + w - side - 1;   // jump the empty middle
+                continue;
+            }
+            const float px = static_cast<float>(xx) + 0.5f;
+            const float py = static_cast<float>(yy) + 0.5f;
+            const float coverage = cover(px, py, fw * 0.5f, fh * 0.5f, r)
+                                 - cover(px, py, fw * 0.5f - ring, fh * 0.5f - ring, inner);
+            if (coverage <= 0.0f) continue;
+            uint32_t& dst = fb_.pixels[static_cast<size_t>(yy) * fbWidth_ + xx];
+            dst = BlendPixel(dst, coverage >= 1.0f ? src : ScaleAlpha(src, coverage), mode);
+        }
+    }
+}
+
 void SoftwareGraphicsBackend::Blit(int x, int y, int w, int h, const RgbaImage& src,
                                    const Rect& srcRect, Color tint, BlendMode mode) {
     if (src.empty() || w <= 0 || h <= 0) return;
@@ -1789,6 +1846,11 @@ void SoftwareGraphicsBackend::RasterizeShape(const DrawCommand& cmd) {
     // the scene layer above as a list of rects in the common cases.
     if (cmd.color.a <= 0.0f) return;
     const auto mode = static_cast<BlendMode>(cmd.blend);
+    if (cmd.ringWidth > 0.0f) {
+        FillRingBlended(static_cast<int>(r.x), static_cast<int>(r.y), static_cast<int>(r.width),
+                        static_cast<int>(r.height), cmd.cornerRadius, cmd.ringWidth, cmd.color, mode);
+        return;
+    }
     if (cmd.cornerRadius >= 0.5f) {
         FillRoundedRectBlended(static_cast<int>(r.x), static_cast<int>(r.y),
                                static_cast<int>(r.width), static_cast<int>(r.height),

@@ -151,6 +151,11 @@ public:
 
     const FontManager& Fonts() const noexcept { return fonts_; }
 
+    // Clocks and timers drawn since the last Reset: the epoch ms at which the first of them next looks different
+    // (INT64_MAX = none will). The live loop redraws a still slide when that moment comes.
+    int64_t NextTimeFaceChangeMs() const noexcept { return nextTimeFaceChangeMs_.load(); }
+    void ResetTimeFaceChange() noexcept { nextTimeFaceChangeMs_.store(INT64_MAX); }
+
     Result<void> AddOutput(std::shared_ptr<IRenderOutput> output);
     Result<std::shared_ptr<IRenderOutput>> GetOutput(std::string_view name) const;
     Result<void> RemoveOutput(std::string_view name);
@@ -248,6 +253,7 @@ private:
 
     std::vector<Subscription> subscriptions_;
     std::atomic<uint64_t> frameCounter_{0};
+    std::atomic<int64_t> nextTimeFaceChangeMs_{INT64_MAX};
     // The last frame's draw-command count — see RenderStats::commands.
     std::atomic<uint32_t> lastCommandCount_{0};
     std::atomic<uint64_t> frameDrops_{0};

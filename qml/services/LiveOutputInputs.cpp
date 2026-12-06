@@ -158,6 +158,16 @@ void LiveOutputService::attachInputSink(QVideoSink *sink)
     inputMirrorSinks_.emplace_back(sink);
 }
 
+void LiveOutputService::detachInputSink(QVideoSink *sink)
+{
+    // Waits for a frame being handed over right now: once this returns, the feed thread will never touch
+    // the sink again, so its surface can be destroyed. (A QPointer going null is not that promise.)
+    std::lock_guard<std::mutex> mirrors(inputMirrorMutex_);
+    inputMirrorSinks_.erase(std::remove_if(inputMirrorSinks_.begin(), inputMirrorSinks_.end(),
+                                           [sink](const QPointer<QVideoSink> &p) { return p.isNull() || p == sink; }),
+                            inputMirrorSinks_.end());
+}
+
 void LiveOutputService::forwardInputFrame(const QVideoFrame &frame)
 {
     std::lock_guard<std::mutex> mirrors(inputMirrorMutex_);
@@ -176,6 +186,7 @@ void LiveOutputService::startInputFeed(const QString &resolvedDeviceId)
     if (resolvedDeviceId.isEmpty())
         return;
     inputFeedStop_.store(false, std::memory_order_release);
+    inputFeedId_ = resolvedDeviceId;
     spawnInputFeedWorker(resolvedDeviceId.toStdString());   // everything below runs on the worker
 }
 
@@ -263,6 +274,10 @@ void LiveOutputService::takeInput(const QString &label, const QString &kind, con
     if (!StartInputTap(kind, label, mode)) {
         inputLabel_.clear();
         inputKind_.clear();
+        EventBus::instance().notify(
+            QStringLiteral("“%1” can't be shown right now. Check that the screen, window or source is open, then try again.")
+                .arg(label),
+            QStringLiteral("warning"), QStringLiteral("Media"), QStringLiteral("media.input.unavailable"));
         emit inputChanged();
         return;
     }
@@ -371,12 +386,15 @@ void LiveOutputService::pumpTick()
 {
     // A taken camera/screen whose feed is not running yet: the tap's device id is only known once the
     // (asynchronous) tap open has registered it, which can be a beat AFTER the take. Start the feed the
-    // first tick the id is there, so a take that raced the open still ends up on the GPU surface.
-    if (!inputLabel_.isEmpty() && !inputFeedThread_.joinable()
+    // first tick the id is there, so a take that raced the open still ends up on the GPU surface. The id
+    // can also CHANGE under a take: a camera plugged back into another port is reopened under its new one.
+    if (!inputLabel_.isEmpty()
         && (inputKind_ == QLatin1String("camera") || inputKind_ == QLatin1String("screen"))) {
         const QString id = EngineBridge::instance().resolvedPreviewDeviceId(inputLabel_);
-        if (!id.isEmpty())
+        if (!id.isEmpty() && (!inputFeedThread_.joinable() || id != inputFeedId_)) {
+            pl::CompositorState::Instance().SetTakenInput(id.toStdString(), inputKind_.toStdString());
             startInputFeed(id);
+        }
     }
     // A taken CAMERA or SCREEN tap keeps its pixels in the engine, which composes the program from
     // them itself: all this tick needs from it is "did a frame arrive". The tap's counter answers that;

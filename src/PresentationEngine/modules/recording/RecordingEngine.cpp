@@ -1,7 +1,9 @@
 #include "modules/recording/RecordingEngine.hpp"
 
+#include "core/common/LocalTime.hpp"
 #include "core/events/EventBus.hpp"
 #include "core/logging/Logger.hpp"
+#include "core/threading/QtThread.hpp"
 #include "modules/audio/AudioEngine.hpp"
 #include "modules/production/ProductionEngine.hpp"
 #include "modules/recording/WaveAudioContainer.hpp"
@@ -33,18 +35,32 @@ struct RecordingEngine::Pump {
     uint64_t audioOrigin = 0;           // the mix's sample position when the recording began
     uint64_t lastFrame = 0;             // the buffer's frame count already written
     std::atomic<bool> stop{false};
-    std::thread thread;
+    // A Qt thread: the pump writes the file through Qt, and a std::thread that has done so crashes as it ends
+    // (seen after every stopped recording; see core/threading/QtThread.hpp).
+    QtThread thread;
     std::mutex wakeMutex;
     std::condition_variable wake;
     std::mutex writeMutex;              // one writer at a time: the pump, a rotation, a stop
     std::mutex audioMutex;              // guards audio
     std::deque<AudioBlock> audio;
+    // The picture, whether or not a new one is being drawn (pump thread only): the file's size, the last picture
+    // written (black until one arrives) and when it went in.
+    bool wantsVideo = false;
+    int width = 0;
+    int height = 0;
+    std::shared_ptr<const rendering::Frame> held;
+    std::vector<uint32_t> black;
+    double lastVideoMs = 0.0;
+    // Time spent paused is cut out of the file's timeline (pump thread only).
+    bool paused = false;
+    std::chrono::steady_clock::time_point pausedSince{};
+    double pausedMs = 0.0;
 
     ~Pump() {
         if (!thread.joinable())
             return;
         // The last reference can drop on the pump's own thread (a failed recording).
-        if (thread.get_id() == std::this_thread::get_id())
+        if (thread.isCurrent())
             thread.detach();
         else
             thread.join();
@@ -112,6 +128,27 @@ std::string Sanitize(std::string_view s) {
         else out += c;
     }
     return out;
+}
+
+// A take's name carries WHEN it was made. It used to carry the engine's clock, which starts at zero every launch:
+// the first recording of every day was "service_0_seg1.mp4" again, written straight over the last one.
+std::string TakeStamp() {
+    const std::tm t = LocalTime(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+    return std::format("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour,
+                       t.tm_min, t.tm_sec);
+}
+
+// `path`, or "path (2)" and on: a recording is never written over a file that is already there.
+std::string UnusedPath(const std::string& path) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return path;
+    const auto dot = path.find_last_of('.');
+    const std::string stem = path.substr(0, dot), ext = dot == std::string::npos ? std::string() : path.substr(dot);
+    for (int n = 2; n < 1000; ++n) {
+        std::string next = std::format("{}_{}{}", stem, n, ext);
+        if (!std::filesystem::exists(next, ec)) return next;
+    }
+    return path;
 }
 
 // Storage policy severity order (docs/specs/28 §19).
@@ -468,11 +505,18 @@ Result<void> RecordingEngine::RegisterAudioEncoder(std::string_view codec, Audio
 Result<std::string> RecordingEngine::StartRecording(std::string_view profileId,
                                                     std::string_view nodeId,
                                                     TapPoint tapPoint) {
-    // Disk check first (docs/specs/28 §17-§19): FreePercent() stats the
-    // filesystem, a PAL call that must run with no engine lock held.
-    if (FreePercent() < 5)
+    // Disk check first (docs/specs/28 §17-§19), on the disk THIS take will be written to: FreePercent() stats
+    // the filesystem, a PAL call that must run with no engine lock held.
+    std::string target;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        if (const auto pit = profiles_.find(profileId); pit != profiles_.end())
+            target = pit->second.directory;
+    }
+    if (FreePercent(target) < 5)
         return Error::Make(Err::Recording_DiskFull, kModule,
-                           "free disk space below emergency threshold");
+                           "the disk this recording would be saved on is nearly full (under 2 GB free) — free some "
+                           "space, or choose another folder in the recording preset");
 
     RecordingProfile profile;
     ContainerFactory factory;
@@ -523,6 +567,7 @@ Result<std::string> RecordingEngine::StartRecording(std::string_view profileId,
         s.tapPoint = tapPoint;
         s.state = RecordingState::Preparing;
         s.startedAtMs = clockMs_.load();
+        s.stamp = TakeStamp();
         s.encoder = encoderName;
         sessions_.emplace(rid, std::move(s));
         Journal(JournalEntry::Kind::Started, rid, std::string(nodeId));
@@ -557,8 +602,9 @@ Result<std::string> RecordingEngine::StartRecording(std::string_view profileId,
         if (it == sessions_.end())
             return Error::Make(Err::Recording_NotFound, kModule, "recording not found");
         seg = it->second.segmentIndex + 1;
-        path = MakePath(profile, defaultDir_, seg, clockMs_.load());
+        path = MakePath(profile, defaultDir_, seg, it->second.stamp);
     }
+    path = UnusedPath(path);   // (a filesystem look, so with no lock held)
 
     auto opened = container->Open(profile, path);
     const std::string openedPath = opened.ok() ? opened.value() : std::string();
@@ -709,7 +755,7 @@ Result<void> RecordingEngine::AddMarker(std::string_view recordingId,
 
 Result<RecordingStateView> RecordingEngine::GetStatus(std::string_view recordingId) const {
     // Query storage BEFORE taking the lock (FreePercent may touch the PAL).
-    const bool diskHealthy = FreePercent() >= 10;
+    const bool diskHealthy = FreePercentWhereRecording() >= 10;
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = sessions_.find(recordingId);
     if (it == sessions_.end())
@@ -1113,7 +1159,8 @@ Result<StorageInfo> RecordingEngine::GetStorageInfo(std::string_view path) const
                              ? static_cast<double>(info.freeBytes) /
                                    static_cast<double>(info.estimatedBytesPerHour)
                              : 0.0;
-    info.healthy = info.freePercent >= 10;
+    // The same reading as the disk policy's (see FreePercent): plenty of gigabytes is healthy at any percentage.
+    info.healthy = info.freePercent >= 10 || (simulated < 0 && info.freeBytes >= 5LL * 1024 * 1024 * 1024);
     return info;
 }
 
@@ -1141,30 +1188,48 @@ Result<void> RecordingEngine::SetStoragePolicy(int freePercentBelow, StorageActi
     return Ok();
 }
 
-int64_t RecordingEngine::FreePercent() const {
-    std::string dir;
+int64_t RecordingEngine::FreePercent(const std::string& where) const {
+    std::string dir = where;
     int64_t simulated = 0;
     {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         simulated = simulatedFreeBytes_;
-        dir = defaultDir_.empty() ? "." : defaultDir_;
+        if (dir.empty()) dir = defaultDir_.empty() ? "." : defaultDir_;
     }
     if (simulated >= 0) return std::clamp<int64_t>(simulated, 0, 100);
-    int64_t freeBytes = 0;
-    int64_t totalBytes = 1;
+    // A folder that does not exist yet is on its parent's disk.
+    std::filesystem::path probe(dir);
     std::error_code ec;
-    const auto sp = std::filesystem::space(dir, ec);
-    if (!ec) {
-        freeBytes = static_cast<int64_t>(sp.available);
-        totalBytes = static_cast<int64_t>(sp.capacity) > 0
-                         ? static_cast<int64_t>(sp.capacity)
-                         : freeBytes + 1;
-    } else {
-        // Unknowable storage is treated as healthy — never fabricate a
-        // disk-full emergency from a failed stat (docs/specs/28 §19).
-        return 100;
+    while (!probe.empty() && !std::filesystem::exists(probe, ec) && probe != probe.parent_path())
+        probe = probe.parent_path();
+    const auto sp = std::filesystem::space(probe.empty() ? std::filesystem::path(".") : probe, ec);
+    // Unknowable storage is treated as healthy — never fabricate a
+    // disk-full emergency from a failed stat (docs/specs/28 §19).
+    if (ec) return 100;
+    const auto freeBytes = static_cast<int64_t>(sp.available);
+    const int64_t totalBytes = std::max<int64_t>(static_cast<int64_t>(sp.capacity), freeBytes + 1);
+    const int64_t percent = (freeBytes * 100) / totalBytes;
+    // THE SHARE ALONE LIED: 7 GB free on a 475 GB disk is "1.5%", and every recording was refused with more than an
+    // hour of room left. What matters is the room left in bytes (1080p at 12 Mbps takes about 5.4 GB an hour).
+    constexpr int64_t kGiB = 1024LL * 1024 * 1024;
+    if (freeBytes >= 20 * kGiB) return 100;
+    if (freeBytes >= 5 * kGiB) return std::max<int64_t>(percent, 10);   // at worst: warn
+    if (freeBytes >= 2 * kGiB) return std::max<int64_t>(percent, 5);    // at worst: stop the optional takes
+    return freeBytes < kGiB / 2 ? 0 : percent;
+}
+
+int64_t RecordingEngine::FreePercentWhereRecording() const {
+    std::vector<std::string> folders;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        for (const auto& [id, s] : sessions_)
+            if (s.state == RecordingState::Recording || s.state == RecordingState::Paused)
+                folders.push_back(s.profile.directory);
     }
-    return static_cast<int>((freeBytes * 100) / totalBytes);
+    if (folders.empty()) return FreePercent();
+    int64_t worst = 100;
+    for (const auto& folder : folders) worst = std::min(worst, FreePercent(folder));
+    return worst;
 }
 
 int64_t RecordingEngine::EstimatedBytesPerHour(const RecordingProfile& p) const {
@@ -1178,10 +1243,10 @@ int64_t RecordingEngine::EstimatedBytesPerHour(const RecordingProfile& p) const 
 }
 
 std::string RecordingEngine::MakePath(const RecordingProfile& p, std::string_view base,
-                                      size_t segment, int64_t stampMs) {
+                                      size_t segment, std::string_view stamp) {
     const std::string dir = p.directory.empty() ? std::string(base) : p.directory;
     return std::format("{}/{}_{}_seg{}.{}", dir, Sanitize(p.name.empty() ? p.id : p.name),
-                       stampMs, segment, ContainerName(p.container));
+                       stamp, segment, ContainerName(p.container));
 }
 
 // --- Segments ---
@@ -1215,7 +1280,7 @@ void RecordingEngine::RotateSegment(const std::string& recordingId) {
         factory = cit->second;
         profile = s.profile;
         seg = s.segmentIndex + 1;
-        path = MakePath(profile, defaultDir_, seg, clockMs_.load());
+        path = MakePath(profile, defaultDir_, seg, s.stamp);
         closing = std::move(s.container);
         s.container.reset();
         pumpRef = s.pump;
@@ -1232,6 +1297,7 @@ void RecordingEngine::RotateSegment(const std::string& recordingId) {
         (void)closing->Close(false);
     }
     auto container = factory();
+    path = UnusedPath(path);
     Result<std::string> opened =
         container ? container->Open(profile, path)
                   : Result<std::string>(Error::Make(Err::Recording_ContainerNotFound, kModule,
@@ -1427,7 +1493,7 @@ Result<void> RecordingEngine::Tick(int64_t advanceMs) {
 void RecordingEngine::RunDiskMonitor() {
     // FreePercent queries the filesystem; it takes only a short internal snapshot
     // lock, so the PAL stat never runs while we hold mutex_ below.
-    const int fp = FreePercent();
+    const int fp = static_cast<int>(FreePercentWhereRecording());
     // Highest-severity threshold that applies wins (docs/specs/28 §19).
     StorageAction action = StorageAction::None;
     std::vector<std::string> victims;
@@ -1478,6 +1544,8 @@ namespace {
 constexpr const char* kOnAirBuffer = "__live_preview__";
 // How often the pump looks for new frames and audio.
 constexpr auto kPumpInterval = std::chrono::milliseconds(10);
+// With no new picture, the last one is written again this often (a still screen stays in the file).
+constexpr double kStillRepeatMs = 100.0;
 // Bounded audio backlog: past this, the oldest queued block is dropped.
 constexpr size_t kMaxQueuedAudioBlocks = 512;
 
@@ -1497,6 +1565,9 @@ void RecordingEngine::StartPump(const std::string& recordingId) {
         auto it = sessions_.find(recordingId);
         if (it == sessions_.end()) return;
         nodeId = it->second.nodeId;
+        pump->wantsVideo = it->second.profile.videoCodec != VideoCodec::None;
+        pump->width = it->second.profile.width;
+        pump->height = it->second.profile.height;
     }
     // A production node may name its own render buffer in its "recordBuffer" meta.
     const auto node = production::ProductionEngine::Instance().Graph().GetNode(nodeId);
@@ -1527,7 +1598,7 @@ void RecordingEngine::StartPump(const std::string& recordingId) {
             raw->audio.push_back(std::move(block));
         });
 
-    pump->thread = std::thread([this, pump]() { PumpLoop(pump); });
+    pump->thread = QtThread([this, pump]() { PumpLoop(pump); });
     bool attached = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -1549,12 +1620,27 @@ void RecordingEngine::StopPump(const std::shared_ptr<Pump>& pump) {
     }
     pump->stop.store(true);
     pump->wake.notify_all();
-    if (pump->thread.joinable() && pump->thread.get_id() != std::this_thread::get_id())
+    if (pump->thread.joinable() && !pump->thread.isCurrent())
         pump->thread.join();
+}
+
+bool RecordingEngine::IsPaused(std::string_view recordingId) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    const auto it = sessions_.find(recordingId);
+    return it != sessions_.end() && it->second.state == RecordingState::Paused;
 }
 
 void RecordingEngine::PumpLoop(std::shared_ptr<Pump> pump) {
     while (!pump->stop.load()) {
+        const bool paused = IsPaused(pump->recordingId);
+        if (paused && !pump->paused) {
+            pump->pausedSince = std::chrono::steady_clock::now();
+        } else if (!paused && pump->paused) {
+            pump->pausedMs += ElapsedMs(pump->pausedSince);
+            std::lock_guard<std::mutex> lock(pump->audioMutex);
+            pump->audio.clear();   // sound heard during the pause is not part of the take
+        }
+        pump->paused = paused;
         WriteVideoOnce(*pump);
         WriteAudioOnce(*pump);
         std::unique_lock<std::mutex> lock(pump->wakeMutex);
@@ -1571,15 +1657,25 @@ std::shared_ptr<IRecordingContainer> RecordingEngine::WritableContainer(std::str
 }
 
 void RecordingEngine::WriteVideoOnce(Pump& pump) {
+    if (!pump.wantsVideo) return;
+    // A PICTURE GOES IN WHETHER OR NOT ONE IS BEING DRAWN. Only new frames used to be written, so a take with
+    // nothing being drawn (not live, or a still screen) gave the video encoder nothing at all: it never started the
+    // file, held back every block of sound behind it, and the MP4 came out empty and unopenable.
+    const double now = ElapsedMs(pump.start) - pump.pausedMs;
+    bool fresh = false;
     auto out = rendering::RenderEngine::Instance().GetOutput(pump.bufferName);
-    if (!out.ok()) return;
-    auto* fb = dynamic_cast<rendering::FrameBufferOutput*>(out.value().get());
-    if (!fb) return;
-    const uint64_t received = fb->FramesReceived();
-    if (received == pump.lastFrame) return;
-    pump.lastFrame = received;
-    const auto frame = fb->LastFrameSnapshot();
-    if (!frame || frame->empty()) return;
+    auto* fb = out.ok() ? dynamic_cast<rendering::FrameBufferOutput*>(out.value().get()) : nullptr;
+    if (fb) {
+        const uint64_t received = fb->FramesReceived();
+        if (received != pump.lastFrame) {
+            pump.lastFrame = received;
+            if (auto frame = fb->LastFrameSnapshot(); frame && !frame->empty()) {
+                pump.held = std::move(frame);
+                fresh = true;
+            }
+        }
+    }
+    if (!fresh && now - pump.lastVideoMs < kStillRepeatMs) return;
 
     std::string failure;
     {
@@ -1587,10 +1683,19 @@ void RecordingEngine::WriteVideoOnce(Pump& pump) {
         auto container = WritableContainer(pump.recordingId);
         if (!container) return;
         VideoFrameIn in;
-        in.pixels = frame->pixels.data();
-        in.width = frame->width;
-        in.height = frame->height;
-        in.timestampMs = ElapsedMs(pump.start);
+        if (pump.held) {
+            in.pixels = pump.held->pixels.data();
+            in.width = pump.held->width;
+            in.height = pump.held->height;
+        } else {
+            if (pump.black.empty())
+                pump.black.assign(static_cast<size_t>(pump.width) * static_cast<size_t>(pump.height), 0xFF000000u);
+            in.pixels = pump.black.data();
+            in.width = pump.width;
+            in.height = pump.height;
+        }
+        in.timestampMs = now;
+        pump.lastVideoMs = now;
         if (auto written = container->WriteVideo(in); !written.ok())
             failure = written.error().message;
     }
@@ -1617,7 +1722,7 @@ void RecordingEngine::WriteAudioOnce(Pump& pump) {
             in.channels = block.channels;
             in.frames = block.channels > 0 ? block.samples.size() / block.channels : 0;
             in.rateHz = block.rateHz;
-            in.timestampMs = block.timestampMs;
+            in.timestampMs = std::max(0.0, block.timestampMs - pump.pausedMs);
             if (auto written = container->WriteAudio(in); !written.ok()) {
                 failure = written.error().message;
                 break;

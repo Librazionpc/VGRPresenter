@@ -228,6 +228,11 @@ std::vector<SettingDef> BuildDefinitions() {
     // make every other show slide by itself.
     d.push_back(Text("shows.timedShow", "shows", "Show that advances by itself"));
 
+    // ---- Where takes are saved (Settings · Recording). Empty = the app's own recordings\video / recordings\audio;
+    // a preset that names its own folder still wins over these.
+    d.push_back(Text("recording.videoFolder", "recording", "Folder for video recordings"));
+    d.push_back(Text("recording.audioFolder", "recording", "Folder for audio recordings"));
+
     // ---- What the app remembers between runs (not shown as settings) ----
     d.push_back(Text("session.scriptureBible", "session", "Last Bible"));
     d.push_back(Text("session.scriptureParallelBibles", "session", "Parallel Bible versions"));
@@ -256,6 +261,9 @@ std::vector<SettingDef> BuildDefinitions() {
     d.push_back(Text("session.audioRoster", "session", "Audio roster"));
     d.push_back(Text("session.videoRoster", "session", "Video roster"));
     d.push_back(Text("session.recordingConfig", "session", "Recording config"));
+    // The folder last typed or picked in a preset's "Output folder", which the next new preset starts with.
+    d.push_back(Text("session.recordingLastVideoFolder", "session", "Last video preset folder"));
+    d.push_back(Text("session.recordingLastAudioFolder", "session", "Last audio preset folder"));
     d.push_back(Text("session.scriptureReading", "session", "Scripture position"));
     d.push_back(Text("session.tableReading", "session", "The Table position"));
     d.push_back(Text("session.showsReading", "session", "Shows position"));

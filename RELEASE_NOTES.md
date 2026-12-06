@@ -1,166 +1,146 @@
 # VGRPresenter — Product update
 
-# VGRPresenter 0.1.5
+# VGRPresenter 0.1.6
 
-## What Is New
-
-- **Search the Bible from The Table, and The Table from Scripture.** When the preacher moves from a sermon to a verse,
-  stay where you are and type. In The Table, type a passage — "mark 4 35", no colon needed — and a **Scripture** line
-  appears: press Enter to open it in Scripture with the verse selected, and Enter again to put it on screen. In
-  Scripture, type a sermon code ("47-1100X") or words from a title and a **The Table** line does the same the other
-  way. Nothing switches by itself. A name both know, like "revelation" or "mark", keeps you in your tab and adds the
-  other one at the bottom of the list: click it, or arrow down to it and press Enter. A chapter or verse that does not
-  exist says so, and letters typed after the passage already in the box start a new search by themselves — no need to
-  press × first.
-- **Quick search is split into sections.** Under the search box: **All**, **Shows**, **Scripture**, **The Table**,
-  **Media** and **Settings**, each with its number of results. All shows the best two of every kind, so one long list
-  of songs can no longer push the sermons or verses out of sight; pick a section (click it, or press Tab / Shift+Tab)
-  to see that kind alone, with more results than before.
-- **Just start typing — no click needed.** On the main screen, with nothing else open, begin typing and the search
-  starts: in Scripture or The Table your words go straight into that tab's search box (numbers go after the passage
-  you are on), and on any other tab Quick search opens with them. Nothing is typed anywhere while a dialog or
-  Settings is open.
-- **Quick search steps in when the tab has nothing.** Type a word or a few words in the Scripture or The Table search
-  that are not a reference or a sermon title, pause for a moment, and Quick search opens with your words already in
-  it — keep typing there. Pressing Enter does the same at once. Anything that is a reference, a sermon code or matches
-  a title stays in the tab.
-- **The Table's search corrects a slip of the keys.** When no sermon title has what you typed, the word you are
-  typing is put right after a short pause — "reva" becomes "reve" and the Revelation sermons appear, "faht" becomes
-  "fait" — and you can keep typing. Backspace is never re-corrected; Bible book names and short or unrecognisable
-  words are left alone.
-- **Centre preview: mouse wheel, position bar and mode tag.** Roll the mouse wheel over the big preview to look
-  through the passage without putting anything on air. In Slide mode it goes slide by slide and paragraph by
-  paragraph; in Scroll mode it scrolls the text line by line. That scrolling belongs to the centre preview alone:
-  nothing is staged and no monitor tile or output moves, whether or not the passage is on air. The list, the selection,
-  the reference label and the small preview beside it follow the paragraph or verse you scroll to, and in Scroll mode
-  that small preview shows the running passage too, not a single slide. A bar down the right edge shows where you are
-  in the passage: click or drag it and the preview follows your pointer. Press ‹ ›, Play or pick something else and it
-  goes back to what is on the screens. A tag in its corner says whether you are in Slide or Scroll mode; click it to
-  switch.
-- **Play always brings the centre preview up.** If a show or template was open in the middle, pressing Play on the
-  Scripture or The Table preview closes it and shows the preview, instead of doing nothing.
-- **Pause and play on the monitor wall.** The button on each output's name plate is now ⏸ / ▶: it stops sending to
-  that output, and the tile stays on the wall, greyed out and marked PAUSED, until you press ▶, which starts the
-  output afresh — an NDI output comes back like a newly added one. Turning an output off completely — which also takes
-  its tile off the wall — is the switch in Settings · Routing.
-- **Dynamic shows are listed like your shows.** Under Functions, one click on a dynamic show puts it in the centre
-  preview, slides and all; a double-click also adds it to your open project. To change one, right-click it and choose
-  **Edit**.
-- **Problem report.** If something goes wrong during a service — the window freezes, the computer runs short of memory —
-  open **Settings · General → Problem report** (or **Help → Report a problem**), write a line about what happened, and
-  press **Export report**. A zip lands on your Desktop with everything needed to find the cause: how the app was doing
-  through the service (memory, speed, freezes, outputs), what went wrong and when — moments the window hitched or
-  froze, presses that did not move the reading text, outputs that fell behind, errors — and its logs. Your shows, songs
-  and stream keys are never included. The app keeps this record quietly all the time, so the report covers the whole
-  service.
+This release makes recording work, adds streaming, puts the everyday controls for each output on a right-click, gives
+the speakers their own settings screen, makes the sound effects work, and looks after cameras, microphones and speakers:
+what happens to memory while the app watches them, and what happens when one of them drops out in the middle of a
+service.
 
 ## Improvements
 
-- **A cleaner Edit screen.** The editing panels now look like the right-click menu: the same typeface at a size that is
-  easy to read, roomier rows and buttons, rounded cards and a colour for each kind of icon. **Items**, **Text**,
-  **Media** and **Slide** are tabs with icons, and the **+** button opens a list you read from top to bottom, with
-  **Media** opening Picture, Video and Audio.
-- **Icons sit straight.** Many icons across the app were drawn a little low and to the right of the words beside
-  them — the **T** of the Text tab, the alignment buttons, the menus. They are now centred, the Edit tabs' icons are
-  one size, the side panel's tabs and cards share the same margins, and two icons that were broken are back:
-  **Paste** in the right-click menu and the **Transform** card's.
-- **The window keeps answering on a busy laptop.** With several outputs live and other programs running, the window
-  used to freeze for one to three seconds at a time. Those long freezes are gone: the app's own window now gets the
-  computer's attention first, outputs that have no screen of their own no longer redraw an invisible picture on every
-  press, and the app checks what is on air far less often when nothing has changed. In our busiest test, the time spent
-  frozen fell by more than half and no freeze reached a second.
-- **Memory stays steady through a long service.** The app kept every text size it had ever drawn, so memory grew by
-  hundreds of megabytes over an hour of reading. Sizes not used for a few seconds are now let go, and memory holds level.
-- **Going live uses less memory.** Previews nobody can see (the windows of NDI outputs, hidden monitor tiles) no longer
-  hold full-size pictures — about 120 MB less with five outputs.
-- **A faster start.** The app no longer redoes work at every launch for things that have not changed: Scripture's search
-  is loaded from a saved copy instead of being rebuilt verse by verse, and The Table from a ready-to-use copy of the
-  sermon library, with its notes and highlights in a small file of their own. On our test computer a normal start took
-  about 1.2 seconds instead of more than 3.8, opening The Table about 100 ms instead of 459, and preparing the
-  Scripture search about 867 ms, around three times faster than rebuilding it. The first start after an update takes
-  longer while the app prepares those copies (about 858 ms for The Table's first opening); they are also rebuilt after
-  you import or remove a Bible, or if a file is damaged.
-- **A clearer Edit Style window.** The templates come first, one row each for Shows, Scripture and The Table, so
-  it is obvious which template each kind of content uses. Under Shows, "Different template for some show
-  categories" (click it to open or fold it) lists only the categories you gave their own template; "Add a category…"
-  adds one. Shows in a category with a template use it, the rest use the Shows template. The "Override" switch and the
-  "Category" box are gone.
-- **Double-click a style in Routing to edit it.** In Settings · Routing, double-clicking a style card (or choosing
-  Edit on it) now opens that style's Edit Style window on the Styles page, instead of only switching to the page.
-- **One edit icon everywhere** — the pencil from the Edit tab at the top of the window now marks every edit button
-  (template cards, overlays and templates in the library, the slide menu).
-- **Notes and highlights in The Table save instantly.** Each one used to rewrite the whole sermon library (over 100 MB);
-  now only the small notes file is written. Your existing notes move into it by themselves on the first start.
-- **Scripture lookups are lighter.** Showing a passage, searching for a reference or formatting verses no longer copies
-  the whole Bible each time.
-- **NDI outputs ask much less of the computer.** Several NDI outputs on a modest laptop no longer keep it busy
-  between pictures, so the window stays smooth while they send.
-- **On a smaller computer the window comes first.** On a two- or four-core laptop the outputs no longer take priority
-  over the app's own window, and the monitor previews, Routing and hover effects do far less work while you are live.
-- **Big shows open faster on the Show page**, and searching or opening chapters starts less work behind the scenes.
-- **The app is a little lighter to start.** Built-in testing tools are no longer loaded on a normal start.
-- **Notices speak plainly.** Pop-up messages are only ones written for you, like "Saved" or "NDI is not sending".
-  Technical messages meant for developers go quietly to the log file instead of the screen.
-- **Functions opens where you left it** — Variables, Dynamic shows or any other section — even after a restart.
+- **A stream output now streams.** Right-click its tile to start or stop. It sends that output's own picture, in its own
+  style, and its sound to the server and stream key in its streaming preset (RTMP or secure RTMPS). If the connection
+  drops it keeps trying to get back, and tells you.
+- **The light on a stream tile blinks red only while data is really being sent.** Otherwise it turns amber and the tile
+  says Connecting, Stalled, Dropped or Failed.
+- **Stream sound only, if you like.** A streaming preset can send picture and sound, or sound only.
+- **You are warned before you ask too much of your computer.** When you add or change an output, the app counts it with
+  the outputs already switched on. If it is likely more than this computer can manage, you are told, and it is saved as
+  a draft: switched off, so it takes nothing from the computer until you switch it on. It is an estimate, so try a full
+  run before a service.
+- **The setup advice about video is more accurate.** It now checks what the app can really use to make video on this
+  computer, instead of assuming that any graphics card can do it. On Windows the processor does that work.
+- **Right-click a monitor tile for its controls.** Pause or play the output, edit or change its style, open its settings
+  or Routing. An NDI output can be restarted from there, and a record output can start, pause, resume and stop a
+  recording and open the folder.
+- **A recording tile's light blinks while it records.** It blinks red for as long as the recording runs and turns amber
+  while the recording is paused. Recording and streaming tiles no longer pulse just because the app is live.
+- **The speakers have their own settings.** Edit Speakers lets you choose the device the sound plays out of, and set its
+  volume, delay, channels and effects.
+- **The sound effects are easier to use.** Each one has a tidy tile with its own switch, and the equalizer has a slider
+  for each pitch range.
+- **Recordings live in the app's own folder, and you can move them.** Video goes into `recordings\video` and sound into
+  `recordings\audio`. Settings · Recording shows both and lets you choose a different folder for each. A preset can still
+  name its own folder, and a new preset starts with the folder you last used. Updating the app leaves your recordings
+  where they are.
+- **You are told where a recording was saved.** Stopping a recording shows the file name and its folder.
+- **A clean centre preview for media.** A picture, video or feed now takes the whole middle of the screen, with no title
+  row or button bar around it. Point at it for one large play button; while a video plays it becomes pause. Wide
+  pictures and videos are shown whole, and upright ones fill the space. Your outputs are not changed, and a Fit you
+  choose for a file is kept here too.
+- **Play and pause on the Media tab.** Point at a video or sound file to play it on air, or to pause it while it plays.
+- **One timeline for sound and video.** The bar under your output buttons (play and pause, move through the file, time,
+  sound on or off) now appears for videos as well as sound files. Take media off air with the Clear buttons there.
+- **Clicking a bus shows it in the centre preview.** Its file, camera, screen or NDI feed appears there, and a sound bus
+  shows its name and inputs.
+- **The Media tab keeps up with your folders.** Files you add, change or remove show up by themselves after about
+  ten seconds, and a new Refresh button reads the folders again at once.
+- **The Media tab's list matches the Shows tab,** with All, Buses and your folders in one tidy side list.
+- **Looking for cameras no longer costs memory.** Every time the app looked over the cameras, a little memory was left
+  behind and never given back, so it added up over a long service. On our test computer sixty looks left about 37 MB
+  behind; now they leave nothing.
+- **Watching for new devices is much lighter.** The check for a camera or audio device being plugged in or pulled out,
+  which runs every few seconds, now does about a tenth of the work.
+- **A camera that fails says why.** When a camera is unplugged or taken by another program, or a shared screen or
+  window has no picture, the app now reports it instead of leaving a frozen or blank picture without a word.
 
 ## Fixes
 
-- **The tab search lets go when you click elsewhere.** After typing in a tab's search box, clicking the preview, a
-  list, another tab or anywhere else now leaves the box: the arrow keys and Enter work on what you clicked, and typing
-  again goes straight back into the search.
-- **A song is no longer buried under its own song book.** Searching "only believe" with a folder called "Only Believe
-  SongBook" listed every song in that folder as a full match, with the song "Only Believe" lost among them. Songs whose
-  own name carries your words now come first, in Quick search and in the Shows tab. Songs listed only because of their
-  folder's name follow at the end, marked **In folder** in Quick search.
-- **Enter no longer sends the old selection after you typed something else.** With words typed in the Scripture or
-  The Table search and nothing picked from the results, Enter used to put the previously selected verse or paragraph on
-  screen. It now opens Quick search with your words instead.
-- **Phrases can be typed in the Scripture search.** Typing "in the beginning" or "I am the door" used to jump to a
-  book name after the first letters and swallow the rest. The letters you type now stay as a phrase; typing a
-  reference like "gen 3" still completes the book name.
-- **Newly connected devices appear while the app is open.** Plug in a camera, audio device or display and it becomes
-  available in the device lists without restarting VGRPresenter.
-- **A new install always has your shows, Bibles and The Table.** The installer offered "Install for all users", and on a
-  computer that asks for an administrator account that put the shows, Bibles and sermon library into the
-  administrator's folders — so the app opened with an empty library. The installer now always installs for you.
-- **"Change group…" on the Edit screen names the slide.** Picking a group now also gives the slide its numbered title —
-  "Verse", or "Verse 2" for the second verse in the show — with your own group names too, and the slide list shows it at
-  once. Before, only the group changed, the list kept the old title, and a later edit could put the old group back.
-- **Each tab keeps its own Slide or Scroll mode.** After a show slide (shows are always slides), coming back to
-  Scripture or The Table — or picking something there — goes out in that tab's own mode again, not the show's.
-- **The template you see is the template you edit.** In Scripture and The Table the centre preview follows the
-  output style's template when the style names one, so the template row, its edit button and the preview agree.
-  Choosing another template in that row (Use template) changes the centre preview only — the outputs keep drawing
-  with their style's template — and the × beside it goes back to following the style.
-- **Every output follows a template change straight away.** When a style gives a show category its own Shows
-  template, changing that template (or editing its design) now updates outputs like a Lower Third NDI at once, on
-  air too. Before, they kept showing the old look while the monitor tiles had already changed.
-- **Changing "Max words per slide" takes effect at once, on air too.** In Scripture and The Table the paragraph or
-  verse on air is re-sent with the new split straight away — no more switching "Divide" off and on to see it.
-- **Switching an output off and on again keeps everything as it was.** Turning off the main output used to leave no
-  main output at all: NDI took the main screen's scroll look and scrolled too fast, even after it was switched back on.
-  Now the other output stands in while it is off, and it takes over again when switched back on.
-- **The reading stays where it is** when an output is switched off or on in Scroll mode, instead of jumping back to
-  the start of the passage.
-- **Clearing and going live again straight away is safe.** Done quickly enough, the outputs could end up drawing
-  every picture twice, which made a slower computer stall.
-- **The Scripture and Table lists no longer jump to the end.** After scrolling through a passage, taking a dynamic
-  show's slide (or anything else that brought the selected verse back into view) could throw the list to the end of
-  the chapter. It now goes to the verse. A verse row scrolled out of sight also no longer shows its pop-up over the
-  big preview.
-- **A paragraph's number starts its line in Scroll.** When the screen's page happened to end exactly where a paragraph
-  ended, the next paragraph's number ("4 Well, …") ran on at the end of the previous line instead of starting the
-  next one at the left.
-- **Max lines no longer adds an empty slide** when a list ends with a new line.
-- **Quitting while a search is still running** no longer risks a crash on the way out.
-- **Screens follow a reloaded list of outputs or devices** — the monitor wall and the Settings pages used to keep the
-  old one until something else changed.
-- **A numbered list spread over several slides keeps counting.** With Max lines set, the second slide carries on at
-  4. (or wherever the first one stopped) instead of starting again at 1.
+- **No more crash when the computer wakes from sleep.** Left open while the computer slept, the app tried on waking to
+  catch up on every routine check it had missed, thousands at once, and could crash.
+- **No more crash just after the app starts.** A moment after opening, part of the app could crash in the background,
+  and Windows then froze the computer for several seconds while it wrote a report. The same kind of crash could also
+  happen when the app stopped drawing with the graphics card, and that is fixed too.
+- **A fresh install with no Bible stays quiet.** Without any Bible installed the app kept looking for one over and over,
+  using the processor for nothing and filling its log.
+- **Recording works, and the files open.** Starting a recording from the app failed, and a recording could be left as an
+  empty file that no player would open, with the Stop button stuck.
+- **No more false "NDI can't keep up" warnings.** While a slide stays unchanged, an NDI output sends it 15 times a
+  second to spare the processor. The app took that for falling behind: it warned you and filled the problem report with
+  it. Now it only warns when frames are really being missed.
+- **Stopping a recording no longer freezes the computer.** A moment after a recording stopped, part of the app could
+  crash in the background, and Windows froze the computer while it wrote a report.
+- **Recording presets no longer offer choices that did nothing.** The graphics-card encoder buttons could not be used,
+  so they are gone and the app picks the encoder itself. Where an MKV file can't hold H.264 video on your computer, the
+  preset now says so.
+- **A recording shows what is on air.** A video or picture played behind a slide was missing from the recorded picture.
+- **Your template is drawn as you designed it over cameras and video.** A box filling the whole screen was moved behind
+  the camera or video on its own. Now your design is final: a solid box covers the picture and a see-through one lets it
+  show. If a camera or video is now hidden behind your words, open the template, select the box, and under Item
+  Background choose Change and lower the colour's opacity.
+- **Borders show on NDI, recordings and streams.** A border you gave a text box or shape in a template appeared on the
+  screen outputs only. It is now drawn in the same colour, width and rounding everywhere.
+- **Shapes look the same on NDI, recordings and streams.** Lines, circles, triangles, arrows, stars and hexagons came out
+  there as plain filled boxes.
+- **Clocks and timers show on NDI, recordings and streams.** A clock or timer you put in a template was missing there.
+- **Clocks and timers keep running on screens.** On screen outputs and monitor tiles they could stay at the time they
+  were first drawn.
+- **An item's Opacity setting is kept.** The value you set on a template item was lost when it was saved and never
+  reached the screens.
+- **The screen shows your words after Go Live.** With a template that has a single text box, an HDMI screen could show a
+  slide's heading in place of its words.
+- **Videos and audio files you play are heard in recordings,** and in streams and NDI, on every output that has media
+  switched on in Routing. They are heard there even when your speakers are muted.
+- **A source that can't be shown says so.** Clicking a bus source whose file has been moved or deleted, or a screen or
+  window that isn't open, did nothing. The app now tells you what is wrong.
+- **A folder no longer looks empty after viewing Buses.** Going from Buses to a media folder showed "nothing found" until
+  you pressed All and came back.
+- **Upright videos have a proper preview picture.** The still shown for some of them came out as slanted stripes.
+- **A paused record tile no longer records the wrong picture.** Starting a recording on it recorded the main screen; the
+  app now asks you to press play on the tile first.
+- **A microphone you add is heard.** Its sound now comes out of the speakers when they are not muted, and is included in
+  recordings.
+- **The sound effects now change the sound.** The equalizer did nothing, and the input delay was never applied.
+- **The volume number matches what you hear.** On an input, a camera or a bus, the number beside the slider and the sound
+  meters showed a much smaller cut than the one applied. They now agree, and the bottom of the slider is silent.
+- **A new microphone starts clean.** Extra gain, equalizer, compressor and reverb are no longer switched on for you.
+  Microphones you added before keep their settings.
+- **Videos and audio files follow the speakers' effects.** They used the speakers' device and volume only. When you give
+  the speakers effects, delay or a balance between sides, what you play on air now gets them too.
+- **You are warned about a likely whistle.** If a computer's own microphone is playing through its own speakers, the app
+  tells you, so you can mute one or use headphones.
+- **Your effect choices are remembered.** They were lost every time the app restarted.
+- **The sound stays whole when it goes to two places.** The same source used twice could sound broken up.
+- **The limiter holds its ceiling,** the noise gate and compressor act more smoothly, and the delay effect is now called
+  Echo, which is what it does.
+- **Your stream key stays private.** It is no longer copied into the routing setup, and is not written to the log or to
+  problem reports.
+- **A new recording never replaces an old one.** Each file is named with its date and time.
+- **Pausing a recording leaves the pause out of the file.**
+- **Quitting while recording keeps the recording.** The file is finished properly before the app closes.
+- **A large disk with room to spare no longer refuses to record,** and the low-space notice no longer quotes a wrong
+  percentage.
+- **The first microphone in the list switches off when you are done with it.** Its sound meter could be closed on
+  screen while the app went on listening to it.
+- **A microphone or speaker that drops out is picked up again.** The app now keeps trying to reopen it, so it returns
+  when the device does, without restarting VGRPresenter.
+- **A camera that comes back is reopened.** When a camera in use shows up again in the device list, its picture is
+  started again by itself, including when it is the input you have taken on air.
+- **Plugging devices in or out no longer mixes them up.** Microphones and speakers keep their identity when the list
+  changes, so the meter or input you chose does not jump to its neighbour.
+- **Sound goes to the speaker you chose.** The output device is now found by its name, not by its place in a list that
+  Windows can order differently.
+- **Audio interfaces with many inputs are safe.** A device with more than sixteen channels could crash the app.
+- **Switching cameras and sound off and on is safer.** We closed several moments where turning a camera off, removing a
+  video preview, or starting and stopping sound quickly could crash the app.
+- **A missing camera no longer makes memory creep up** while the app keeps asking for its picture.
+- **An NDI source is only received once.** Opening the same source from two places at the same moment could start a
+  second, unnecessary receiver.
 
 ## Windows downloads
 
-- **VGRPresenter-Setup-0.1.5.exe** (recommended installer).
+- **VGRPresenter-Setup-0.1.6.exe** (recommended installer).
 - **VGRPresenter-win64.zip** (portable version; unzip it and open the app). It starts empty — no shows, Bibles or
   sermon library come with it; use the installer for those.
 

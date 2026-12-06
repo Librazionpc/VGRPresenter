@@ -11,14 +11,19 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QImage>
 #include <QStringList>
 #include <QImageReader>
 #include <QJSEngine>
 #include <QQmlEngine>
 #include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 
+#include <map>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace bm = bps::media;
@@ -52,6 +57,18 @@ QString leafName(const QString &path)
         name = name.left(dot);
     return name.isEmpty() ? path : name;
 }
+
+// What a folder holds, file by file: size and date, to tell whether anything changed.
+std::map<std::string, std::pair<uint64_t, int64_t>> stampsOf(const std::vector<bm::LibraryItem> &items)
+{
+    std::map<std::string, std::pair<uint64_t, int64_t>> out;
+    for (const bm::LibraryItem &it : items)
+        out.emplace(it.path, std::make_pair(it.sizeBytes, it.modifiedMs));
+    return out;
+}
+
+// How often the folders are looked over by the app itself.
+constexpr int kLookEveryMs = 10000;
 } // namespace
 
 MediaLibraryService::MediaLibraryService(QObject *parent)
@@ -69,8 +86,31 @@ MediaLibraryService::MediaLibraryService(QObject *parent)
     if (auto loaded = library_->Load(); !loaded.ok())
         report(tr("Media"), tr("The media folder list could not be read: %1").arg(qstr(loaded.error().message)));
     // The folder list is remembered; what is in the folders is read again on every start.
+    clock_.start();
     for (const bm::LibraryFolder &f : library_->Folders())
         startScan(qstr(f.path));
+    // ...and again by itself while the app runs, and the moment the operator comes back to it from wherever
+    // they were changing the files. (Looking, not a folder watch: a watch holds the folders open, so Windows
+    // refuses to rename them, and it misses a file saved over in place.)
+    looking_ = new QTimer(this);
+    connect(looking_, &QTimer::timeout, this, [this] { lookAgain(false); });
+    looking_->start(kLookEveryMs);
+    if (auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
+        connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive)
+                lookAgain(true);
+        });
+}
+
+void MediaLibraryService::lookAgain(bool now)
+{
+    if (!library_)
+        return;
+    for (const bm::LibraryFolder &f : library_->Folders()) {
+        const QString path = qstr(f.path);
+        if (!reading_.contains(path) && (now || clock_.elapsed() >= dueMs_.value(path)))
+            startScan(path, true);
+    }
 }
 
 MediaLibraryService::~MediaLibraryService() = default;
@@ -184,6 +224,8 @@ QVariantList MediaLibraryService::items(const QString &folderPath, const QString
                                                                           : QStringLiteral("image") },
             { QStringLiteral("folder"), qstr(it.folder) },
             { QStringLiteral("fit"), qstr(it.fit) },
+            // changes when the file is saved over, so the grid draws it again
+            { QStringLiteral("stamp"), QStringLiteral("%1-%2").arg(it.modifiedMs).arg(qulonglong(it.sizeBytes)) },
         });
     return out;
 }
@@ -452,22 +494,49 @@ void MediaLibraryService::editItem(const QString &path, ItemOp op, const QString
     });
 }
 
-void MediaLibraryService::startScan(const QString &path)
+void MediaLibraryService::startScan(const QString &path, bool quiet)
 {
     VGR_CALL_TRACE("MediaLibraryService.startScan");
     if (!library_)
         return;
-    scanning_.insert(path);
-    emit foldersChanged();
+    if (!quiet && !scanning_.contains(path)) {
+        scanning_.insert(path);
+        emit foldersChanged();
+    }
+    if (reading_.contains(path)) {   // one read of a folder at a time
+        again_.insert(path);
+        return;
+    }
+    reading_.insert(path);
+    const qint64 began = clock_.elapsed();
 
     // The engine's scan is safe on any thread (its slow part runs outside its lock).
-    QThreadPool::globalInstance()->start([this, path] {
-        auto scanned = library_->Scan(path.toStdString());
+    QThreadPool::globalInstance()->start([this, path, began] {
+        const std::string folder = path.toStdString();
+        const auto before = stampsOf(library_->Items(folder));
+        auto scanned = library_->Scan(folder);
+        const auto after = stampsOf(library_->Items(folder));
+        // A file saved over loses its old pictures (a copy can bring an OLDER date than its cached picture).
+        for (const auto &[file, stamp] : after)
+            if (const auto held = before.find(file); held != before.end() && held->second != stamp)
+                thumbnails_->Invalidate(file);
+        const bool changed = before != after;
         const QString failure = scanned.ok() ? QString() : qstr(scanned.error().message);
-        QMetaObject::invokeMethod(this, [this, path, failure] {
-            scanning_.remove(path);
-            emit foldersChanged();
-            if (!failure.isEmpty() && !failure.contains(QLatin1String("not in the library")))
+        QMetaObject::invokeMethod(this, [this, path, failure, changed, began] {
+            reading_.remove(path);
+            const qint64 now = clock_.elapsed();
+            // (a folder that takes long to read, a big one or a slow drive, is looked at less often)
+            dueMs_.insert(path, now + qMax(qint64(kLookEveryMs) - 500, (now - began) * 50));
+            if (again_.remove(path)) {
+                if (changed)
+                    emit foldersChanged();
+                startScan(path, true);   // (a spinner asked for meanwhile stays until this one ends)
+                return;
+            }
+            const bool shown = scanning_.remove(path);
+            if (shown || changed)
+                emit foldersChanged();
+            if (shown && !failure.isEmpty() && !failure.contains(QLatin1String("not in the library")))
                 report(tr("Media"), failure);
         }, Qt::QueuedConnection);
     });
@@ -475,5 +544,7 @@ void MediaLibraryService::startScan(const QString &path)
 
 void MediaLibraryService::shutdown()
 {
+    if (looking_)
+        looking_->stop();
     (void)QThreadPool::globalInstance()->waitForDone(2000);
 }

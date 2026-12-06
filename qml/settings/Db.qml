@@ -18,6 +18,19 @@ Item {
         return dbPct(linearPct / 100)
     }
 
+    // ---- An input's or a bus's volume fader --------------------------------
+    // 0..100 → the gain the mixer applies: 100 is unchanged, the steps are even in
+    // decibels down to −60 dB, and 0 is silent. (The speakers' volume and a played
+    // file's are a straight percentage instead.) The models push the same curve.
+    readonly property real faderRangeDb: 60
+    function faderGain(level) {
+        const v = Math.max(0, Math.min(100, Number(level) || 0))
+        return v <= 0 ? 0 : Math.pow(10, (v / 100 - 1) * faderRangeDb / 20)
+    }
+    function faderFromDb(db) {
+        return Math.max(0, Math.min(100, (db / faderRangeDb + 1) * 100))
+    }
+
     // ---- The channel-state vocabulary: off / trimmed / at unity -------------
     readonly property real unityTolerance: 0.005
 

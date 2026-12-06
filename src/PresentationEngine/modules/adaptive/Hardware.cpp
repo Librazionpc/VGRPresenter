@@ -60,11 +60,12 @@ void HardwareProfiler::Refresh() {
     } catch (...) {
     }
 
-    // GPU name: only for the dashboard; never used for decisions.
+    // GPU name: shown on the dashboard, and used to rule out another maker's video encoders.
     try {
         info.gpuName = platform.Environment().Current().gpuName;
     } catch (...) {
     }
+    info.video = QueryVideoEncoders(info.gpuName);
 
     // Publish the finished view: the lock covers the assignment only.
     std::lock_guard<std::mutex> lock(mutex_);
@@ -122,8 +123,12 @@ bool CapabilityDetector::Supports(Capability c) const {
             return CpuHas(c);
         case Capability::Hdr:
             return hw_.hdrSupported;
-        case Capability::HardwareVideoDecode:
         case Capability::HardwareVideoEncode:
+            // What this install can really do, when the media library could say; the guess below only
+            // when it could not.
+            if (hw_.video.known) return hw_.video.OnGraphicsCard() != nullptr;
+            [[fallthrough]];
+        case Capability::HardwareVideoDecode:
             // GPU present + enough VRAM ⇒ hardware media pipelines are viable.
             return hw_.gpuDetected && hw_.gpuVramTotalBytes >= (256ull << 20);
         case Capability::Cuda:

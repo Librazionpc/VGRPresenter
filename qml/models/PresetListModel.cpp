@@ -44,6 +44,7 @@ const QStringList kStreamingKeys = {
     QStringLiteral("platform"), QStringLiteral("serverUrl"), QStringLiteral("streamKey"),
     QStringLiteral("videoBitrate"), QStringLiteral("audioBitrate"), QStringLiteral("frameRate"),
     QStringLiteral("resolution"), QStringLiteral("encoder"),
+    QStringLiteral("feed"),   // "av" = picture and sound, "audio" = sound only
 };
 
 bool isKind(const QString &kind)
@@ -191,6 +192,7 @@ QVariantMap PresetListModel::defaults(const QString &kind)
             { "frameRate", "60 fps" },
             { "resolution", "1080p" },
             { "encoder", "Software" },
+            { "feed", "av" },
         };
     }
     return {
@@ -238,7 +240,9 @@ QVariantMap PresetListModel::fieldErrors(const QString &kind, const QVariantMap 
             errors.insert(QStringLiteral("audioBitrate"), tr("Use a number of kbps, like 192."));
         return errors;
     }
-    if (!positive("videoBitrate"))
+    const bool soundOnlyStream = kind == QLatin1String("streaming")
+        && config.value(QStringLiteral("feed")).toString() == QLatin1String("audio");
+    if (!soundOnlyStream && !positive("videoBitrate"))
         errors.insert(QStringLiteral("videoBitrate"), tr("Use a number of kbps, like 6000."));
     if (!positive("audioBitrate"))
         errors.insert(QStringLiteral("audioBitrate"), tr("Use a number of kbps, like 192."));
@@ -282,6 +286,11 @@ QString PresetListModel::summaryFor(const QString &kind, const QVariantMap &conf
         return format == QLatin1String("WAV") ? shown + QStringLiteral(" · lossless")
                                               : shown + QStringLiteral(" · ") + kbps + QStringLiteral(" kbps");
     }
+    if (kind == QLatin1String("streaming")
+        && config.value(QStringLiteral("feed")).toString() == QLatin1String("audio"))
+        return platformLabel(config.value(QStringLiteral("platform")).toString())
+               + QStringLiteral(" · Sound only · ") + config.value(QStringLiteral("audioBitrate")).toString()
+               + QStringLiteral(" kbps");
     const QString res = config.value(QStringLiteral("resolution")).toString();
     const QString kbps = config.value(QStringLiteral("videoBitrate")).toString();
     const QString rate = kbps.isEmpty() ? QString() : kbps + QStringLiteral(" kbps");
@@ -289,8 +298,7 @@ QString PresetListModel::summaryFor(const QString &kind, const QVariantMap &conf
     if (kind == QLatin1String("streaming")) {
         parts << platformLabel(config.value(QStringLiteral("platform")).toString());
     } else {
-        parts << config.value(QStringLiteral("container")).toString()
-              << config.value(QStringLiteral("encoder")).toString();
+        parts << config.value(QStringLiteral("container")).toString();
     }
     parts << res << rate;
     parts.removeAll(QString());

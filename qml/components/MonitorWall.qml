@@ -124,6 +124,136 @@ Item {
         return false
     }
 
+    // ---- A TILE'S RIGHT-CLICK MENU ------------------------------------------
+    // The quick actions for one output, from its picture or its name plate: pause / play, what its transport can do
+    // (restart an NDI sender, drive a recording), its style, and the way into its settings.
+    property int menuRow: -1
+
+    function openTileMenu(source, x, y, row) {
+        const o = OutputListModel.getOutput(row)
+        if (!o || o.id === undefined)
+            return
+        root.menuRow = row
+        tileMenu.model = root.tileMenuModel(o)
+        tileMenu.openAt(source, x, y)
+    }
+    function tileMenuModel(o) {
+        const kind = String(o.kind || "").toUpperCase()
+        const paused = o.isEnabled !== true
+        const items = [{ id: "pause", label: paused ? qsTr("Play output") : qsTr("Pause output"),
+                         icon: paused ? "play" : "pause" }]
+        if (kind === "NDI") {
+            items.push({ id: "restartNdi", label: qsTr("Restart NDI"), icon: "cloudSync", disabled: paused })
+        } else if (kind === "REC") {
+            items.push({ divider: true })
+            const node = "out:" + String(o.id)
+            if (RecordingService.recording && RecordingService.recordingNode === node) {
+                items.push(RecordingService.paused
+                           ? { id: "recResume", label: qsTr("Resume recording"), icon: "play" }
+                           : { id: "recPause", label: qsTr("Pause recording"), icon: "pause" })
+                items.push({ id: "recStop", label: qsTr("Stop recording"), icon: "stop", color: Theme.dangerLight })
+            } else if (RecordingService.recording) {
+                // one recording at a time
+                items.push({ id: "none", label: qsTr("Recording elsewhere"), icon: "playCircle", disabled: true })
+            } else if (root.recordingPresetOf(o) === "") {
+                items.push({ id: "outputSettings", label: qsTr("Pick a preset…"), icon: "playCircle" })
+            } else {
+                items.push({ id: "recStart", label: qsTr("Start recording"), icon: "playCircle", color: Theme.dangerLight })
+            }
+            items.push({ id: "recFolder", label: qsTr("Open folder"), icon: "folder" })
+        } else if (kind === "STREAM") {
+            items.push({ divider: true })
+            const stream = StreamingService.streams["out:" + String(o.id)]
+            if (stream !== undefined && stream.state !== "failed") {
+                items.push({ id: "streamStop", label: qsTr("Stop streaming"), icon: "stop", color: Theme.dangerLight })
+            } else if (root.streamPresetOf(o) === "") {
+                items.push({ id: "outputSettings", label: qsTr("Pick a preset…"), icon: "activity" })
+            } else {
+                items.push({ id: "streamStart",
+                             label: stream !== undefined ? qsTr("Try streaming again") : qsTr("Start streaming"),
+                             icon: "activity", color: Theme.dangerLight })
+                if (stream !== undefined)
+                    items.push({ id: "streamStop", label: qsTr("Clear the failure"), icon: "stop" })
+            }
+        }
+        items.push({ divider: true })
+        const styleId = String(o.styleId || "")
+        const styles = []
+        for (let i = 0; i < StyleListModel.rowCount(); ++i) {
+            const s = StyleListModel.getStyle(i)
+            styles.push({ id: "style", arg: String(s.id), label: String(s.name), checked: String(s.id) === styleId })
+        }
+        items.push({ id: "editStyle", label: qsTr("Edit style"), icon: "edit",
+                     disabled: StyleListModel.rowForId(styleId) < 0 })
+        items.push({ id: "pickStyle", label: qsTr("Change style"), icon: "layers", children: styles })
+        items.push({ divider: true })
+        items.push({ id: "outputSettings", label: qsTr("Output settings"), icon: "settings" })
+        items.push({ id: "routing", label: qsTr("Open routing"), icon: "link" })
+        return items
+    }
+    // The preset a recording output records with ("" when it has none that can record).
+    function recordingPresetOf(o) {
+        const id = String(o.presetId || "")
+        const kind = PresetListModel.kindOf(id)
+        return kind === "recording" || kind === "audio" ? id : ""
+    }
+    // The preset a stream output streams with ("" when it has no streaming preset).
+    function streamPresetOf(o) {
+        const id = String(o.presetId || "")
+        return PresetListModel.kindOf(id) === "streaming" ? id : ""
+    }
+    function openRecordingFolder(o) {
+        const preset = root.recordingPresetOf(o)
+        let folder = preset === "" ? "" : String(PresetListModel.configOf(preset).outputFolder || "").trim()
+        if (folder === "")
+            folder = PresetListModel.kindOf(preset) === "audio" ? RecordingService.defaultAudioFolder
+                                                                : RecordingService.defaultFolder
+        if (folder === "" || !Qt.openUrlExternally("file:///" + folder.replace(/\\/g, "/")))
+            EventBus.notify(qsTr("That folder is not there yet — it is made when the first recording starts."),
+                            "info", qsTr("Recording"), "recording.folder")
+    }
+    function tileAction(id, arg) {
+        const row = root.menuRow
+        const o = row < 0 ? null : OutputListModel.getOutput(row)
+        if (!o || o.id === undefined)
+            return
+        if (id === "pause") {
+            root.setOutputPaused(row, o.isEnabled === true)
+        } else if (id === "restartNdi") {
+            LiveOutputService.restartNdiSender(String(o.name))
+            EventBus.notify(qsTr("NDI restarted for “%1”.").arg(String(o.name)), "info", qsTr("Monitor"), "ui.monitor.ndi")
+        } else if (id === "recStart") {
+            RecordingService.startRecordingOn("out:" + String(o.id), PresetListModel.configOf(root.recordingPresetOf(o)))
+        } else if (id === "recPause") {
+            RecordingService.pauseRecording()
+        } else if (id === "recResume") {
+            RecordingService.resumeRecording()
+        } else if (id === "recStop") {
+            RecordingService.stopRecording()
+        } else if (id === "recFolder") {
+            root.openRecordingFolder(o)
+        } else if (id === "streamStart") {
+            StreamingService.start("out:" + String(o.id))
+        } else if (id === "streamStop") {
+            StreamingService.stop("out:" + String(o.id))
+        } else if (id === "editStyle") {
+            EventBus.publish("ui.navigate", { section: "styles", styleId: String(o.styleId) })
+        } else if (id === "style") {
+            OutputListModel.setStyle(row, String(arg))
+        } else if (id === "outputSettings") {
+            EventBus.publish("ui.navigate", { section: "routing", outputRow: row })
+        } else if (id === "routing") {
+            EventBus.publish("ui.navigate", { section: "routing" })
+        }
+    }
+
+    SlideContextMenu {
+        id: tileMenu
+        objectName: "selfTestTileMenu"
+        menuWidth: 280
+        onChosen: (id, arg) => root.tileAction(id, arg)
+    }
+
     // The wall's total height: the paged tiles, then (when shown) the transport toolbar. One expression, used by the declarative height AND the re-assertion at the
     // bottom of this file, so the two can never disagree.
     readonly property real belowWallY: wall.height + (wall.pageCount > 1 ? 22 : 8)
@@ -293,6 +423,7 @@ Item {
             model: OutputListModel
 
             delegate: OutputMonitorTile {
+                id: tileItem
                 required property int index
                 objectName: "selfTestMonitorTile" + index
                 readonly property int displayIndex: wall.enabledIndex(index)
@@ -309,6 +440,13 @@ Item {
                 readonly property bool solo: wall.isSoloPage(page)
                 height: wall.slotHeightForPage(page) - wall.headerH
                 fillHeight: solo
+
+                MouseArea {   // right-click anywhere on the picture (left clicks pass through)
+                    anchors.fill: parent
+                    z: 1000
+                    acceptedButtons: Qt.RightButton
+                    onClicked: (mouse) => root.openTileMenu(this, mouse.x, mouse.y, tileItem.index)
+                }
             }
         }
 
@@ -326,8 +464,29 @@ Item {
                 required property bool active
                 required property bool isEnabled
                 required property bool isPaused
+                required property var outputId
                 readonly property int displayIndex: wall.enabledIndex(index)
                 visible: displayIndex >= 0
+
+                // THE LIGHT ON A RECORDING OR STREAMING TILE MEANS "IT IS GOING SOMEWHERE": steady while the output is
+                // merely on, blinking red only while its take runs (a stream: only while data is really leaving),
+                // amber while the take is paused or the stream is not getting through.
+                readonly property bool takeTile: ["REC", "STREAM"].indexOf(kind.toUpperCase()) >= 0
+                // This output's stream (undefined = not streaming): { state, sending, … } from StreamingService.
+                readonly property var stream: StreamingService.streams["out:" + String(outputId)]
+                readonly property bool taking: stream !== undefined
+                                               || (RecordingService.recording
+                                                   && RecordingService.recordingNode === "out:" + String(outputId))
+                readonly property bool takeRunning: stream !== undefined ? stream.sending === true
+                                                    : taking && !RecordingService.paused
+                // What a stream that is not getting through says where the tile names its transport.
+                readonly property string streamWord: {
+                    const state = stream === undefined ? "" : String(stream.state)
+                    return state === "connecting" ? qsTr("CONNECTING")
+                         : state === "stalled" ? qsTr("STALLED")
+                         : state === "reconnecting" ? qsTr("DROPPED")
+                         : state === "failed" ? qsTr("FAILED") : ""
+                }
 
                 readonly property int page: wall.count === 1 || displayIndex < 0 ? 0 : Math.floor(displayIndex / wall.perPage)
                 readonly property int slot: wall.count === 1 || displayIndex < 0 ? 0 : displayIndex % wall.perPage
@@ -381,28 +540,50 @@ Item {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: OutputListModel.setActive(nameCard.index)
                 }
+                // Right-click anywhere on the plate: the output's menu.
+                MouseArea {
+                    anchors.fill: parent
+                    z: 101
+                    acceptedButtons: Qt.RightButton
+                    onClicked: (mouse) => root.openTileMenu(this, mouse.x, mouse.y, nameCard.index)
+                }
 
                 // The state dot, with a soft halo of its own colour while the output is live.
                 Rectangle {
                     anchors.centerIn: stateDot
                     width: 14; height: 14; radius: 7
-                    color: Theme.success
-                    opacity: (nameCard.isEnabled && root.live) ? 0.16 : 0
+                    color: nameCard.taking ? stateDot.color : Theme.success
+                    opacity: nameCard.taking ? 0.35 * stateDot.opacity
+                             : (nameCard.isEnabled && root.live) ? 0.16 : 0
                     Behavior on opacity { NumberAnimation { duration: 160 } }
                 }
                 Rectangle {
                     id: stateDot
+                    objectName: "selfTestTileLight" + nameCard.index
                     x: 9
                     anchors.verticalCenter: parent.verticalCenter
                     width: 6; height: 6; radius: 3
-                    color: !nameCard.isEnabled ? Theme.border
+                    color: nameCard.taking ? (nameCard.takeRunning ? Theme.dangerLight : Theme.warning)
+                         : !nameCard.isEnabled ? Theme.border
                          : root.live ? Theme.success : Theme.textMuted
                     Behavior on color { ColorAnimation { duration: Theme.hoverFade } }
-                    SequentialAnimation on opacity {
-                        running: nameCard.isEnabled && root.live
+                    // A screen or NDI output breathes while it is live.
+                    SequentialAnimation {
+                        running: nameCard.isEnabled && root.live && !nameCard.takeTile
                         loops: Animation.Infinite
-                        NumberAnimation { to: 0.35; duration: 800 }
-                        NumberAnimation { to: 1.0; duration: 800 }
+                        onRunningChanged: if (!running) stateDot.opacity = 1
+                        NumberAnimation { target: stateDot; property: "opacity"; to: 0.35; duration: 800 }
+                        NumberAnimation { target: stateDot; property: "opacity"; to: 1.0; duration: 800 }
+                    }
+                    // A running take blinks hard, on and off, so it reads from across the room.
+                    SequentialAnimation {
+                        running: nameCard.takeRunning
+                        loops: Animation.Infinite
+                        onRunningChanged: if (!running) stateDot.opacity = 1
+                        PropertyAction { target: stateDot; property: "opacity"; value: 1.0 }
+                        PauseAnimation { duration: 550 }
+                        PropertyAction { target: stateDot; property: "opacity"; value: 0.1 }
+                        PauseAnimation { duration: 450 }
                     }
                 }
 
@@ -455,13 +636,17 @@ Item {
                     height: 13
                     width: kindLabel.implicitWidth + 10
                     radius: 3.5
-                    color: nameCard.isPaused ? Qt.alpha(Theme.warning, 0.22) : Qt.alpha(Theme.chip, 0.75)
+                    readonly property bool warns: nameCard.isPaused || nameCard.streamWord !== ""
+                    color: warns ? Qt.alpha(Theme.warning, 0.22) : Qt.alpha(Theme.chip, 0.75)
                     Text {
                         id: kindLabel
+                        objectName: "selfTestTileKind" + nameCard.index
                         anchors.centerIn: parent
-                        // A paused output says so where its transport (HDMI / NDI …) is named.
-                        text: nameCard.isPaused ? qsTr("PAUSED") : nameCard.kind.toUpperCase()
-                        color: nameCard.isPaused ? Theme.warning : Theme.textMuted
+                        // A paused output, or a stream that is not getting through, says so where its transport
+                        // (HDMI / NDI …) is named.
+                        text: nameCard.streamWord !== "" ? nameCard.streamWord
+                              : nameCard.isPaused ? qsTr("PAUSED") : nameCard.kind.toUpperCase()
+                        color: kindChip.warns ? Theme.warning : Theme.textMuted
                         font.family: Theme.fontFamily
                         font.pixelSize: 8
                         font.weight: Font.Bold
@@ -928,13 +1113,14 @@ Item {
                 }
             }
 
-            // ---- Audio transport -----------------------------------------
+            // ---- Media transport: the one timeline for whatever file plays on air, sound or video --------
             Item {
                 id: audioBar
                 objectName: "selfTestWallAudioBar"
                 width: parent.width
                 height: visible ? root.actionButtonHeight : 0
-                visible: root.showClearControls && LiveOutputService.mediaOnAir && LiveOutputService.mediaIsAudio
+                visible: root.showClearControls && LiveOutputService.mediaOnAir
+                         && (LiveOutputService.mediaIsAudio || LiveOutputService.mediaIsVideo)
 
                 readonly property bool playing: LiveOutputService.mediaState === "playing"
                 readonly property real progress: LiveOutputService.mediaDuration > 0

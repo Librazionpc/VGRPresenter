@@ -70,45 +70,15 @@ bool CarriesVariables(const OutputStyleSpec& style) {
 }
 } // namespace
 
+// THE DESIGN IS FINAL. Every block sits over the camera or the video on air, in the colour and see-through the
+// template gave it, whatever its size: a box that fills the screen covers the picture exactly as much as its
+// colour does. (The app used to move such a box behind the picture, so a colour set behind the text never showed.)
+// Only a block whose design says "underVideo": true goes behind.
 SceneBuilder::BlockLayerPlan SceneBuilder::PlanBlockLayers(const std::vector<ContentBlock>& blocks) {
-    constexpr double kBlockStageW = bps::library::kStageWidth, kBlockStageH = bps::library::kStageHeight;
     BlockLayerPlan plan;
-    plan.underVideo.assign(blocks.size(), false);
-    double accX0 = 0.0, accY0 = 0.0, accX1 = 0.0, accY1 = 0.0;
-    bool any = false, covered = false;
-    for (size_t i = 0; i < blocks.size() && !covered; ++i) {
-        const ContentBlock& b = blocks[i];
-        if (b.kind == "text" && !HasOwnBox(b))
-            continue;                 // the design's text: no backdrop, run goes on
-        if (!IsBoxKind(b) && !HasOwnBox(b))
-            break;                    // clock/timer/image/media: the run ends here
-        if (!MetaBoolToken(b.metaJson, "underVideo").empty())
-            continue;                 // the author decided this one — not the rule
-        const double bx0 = b.x, by0 = b.y;
-        const double bx1 = b.x + b.width, by1 = b.y + b.height;
-        if (!any) {
-            accX0 = bx0; accY0 = by0; accX1 = bx1; accY1 = by1;
-            any = true;
-        } else {
-            accX0 = std::min(accX0, bx0);
-            accY0 = std::min(accY0, by0);
-            accX1 = std::max(accX1, bx1);
-            accY1 = std::max(accY1, by1);
-        }
-        constexpr double kStageTolX = 0.02 * kBlockStageW;
-        constexpr double kStageTolY = 0.02 * kBlockStageH;
-        covered = accX0 <= kStageTolX && accY0 <= kStageTolY
-            && accX1 >= kBlockStageW - kStageTolX
-            && accY1 >= kBlockStageH - kStageTolY;
-        if (covered) {
-            // The whole leading run IS the backdrop — every block that got it
-            // there, not just the last one.
-            for (size_t j = 0; j <= i; ++j)
-                if (IsBoxKind(blocks[j]) || HasOwnBox(blocks[j]))
-                    plan.underVideo[j] = true;
-        }
-    }
-    plan.stageCovered = covered;
+    plan.underVideo.reserve(blocks.size());
+    for (const ContentBlock& b : blocks)
+        plan.underVideo.push_back(MetaBoolToken(b.metaJson, "underVideo") == "true");
     return plan;
 }
 

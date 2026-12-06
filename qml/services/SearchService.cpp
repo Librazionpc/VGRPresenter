@@ -323,7 +323,9 @@ SearchService *SearchService::create(QQmlEngine *engine, QJSEngine *jsEngine)
 
 QStringList SearchService::bibles() const
 {
-    if (!biblesInFlight_ && biblesCache_.isEmpty())
+    // Only until the first answer: an empty list is an answer, and every later change
+    // (a first-run load, an import) asks for a new read itself.
+    if (!biblesInFlight_ && !biblesLoaded_)
         refreshBiblesOffThread();
     return biblesCache_;
 }
@@ -340,8 +342,12 @@ QStringList SearchService::readBibles() const
 
 void SearchService::refreshBiblesOffThread() const
 {
-    if (biblesInFlight_ || !EngineBridge::instance().booted())
+    if (!EngineBridge::instance().booted())
         return;
+    if (biblesInFlight_) {
+        biblesAgain_ = true;   // the read under way may have started before this change
+        return;
+    }
     biblesInFlight_ = true;
     QPointer<SearchService> guard(const_cast<SearchService *>(this));
     vgr::EngineWorker::instance().runPooledOffThread([guard]() {
@@ -354,7 +360,11 @@ void SearchService::refreshBiblesOffThread() const
                 return;
             self->biblesInFlight_ = false;
             self->biblesCache_ = ids;
+            self->biblesLoaded_ = true;
+            const bool again = std::exchange(self->biblesAgain_, false);
             emit self->bibleChanged();
+            if (again)
+                self->refreshBiblesOffThread();
         }, Qt::QueuedConnection);
     });
 }

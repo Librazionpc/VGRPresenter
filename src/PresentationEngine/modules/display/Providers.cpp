@@ -175,6 +175,10 @@ Result<std::vector<DisplayDevice>> PhysicalDisplayProvider::Probe() {
     std::vector<DisplayDevice> changed;
     std::map<std::string, DisplayDevice, std::less<>> nowMap;
     for (const auto& d : now) nowMap[d.id] = d;
+    // The screens were asked for above, unlocked. Two probes can be here at once (waking from sleep brings the
+    // hot-plug tick and the monitor events together), and one walking the last list while the other replaced it
+    // crashed the app.
+    std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& [id, d] : lastSeen_)
         if (!nowMap.count(id)) changed.push_back(d);
     for (const auto& d : now) {
@@ -277,7 +281,7 @@ Result<void> NdiDisplayProvider::SendFrame(const RenderFrameView& frame) {
     return SendRgbaFrame(MakeNdiRgbaFrame(frame.pixels, frame.width, frame.height), fps);
 }
 
-Result<void> NdiDisplayProvider::SendRgbaFrame(std::shared_ptr<const NdiRgbaFrame> frame, float fps) {
+Result<void> NdiDisplayProvider::SendRgbaFrame(std::shared_ptr<const NdiRgbaFrame> frame, float fps, float beatFps) {
     if (!frame || frame->bytes.empty() || frame->width <= 0 || frame->height <= 0)
         return Error::Make(Err::InvalidArgument, "NdiDisplayProvider", "empty frame");
 
@@ -310,6 +314,12 @@ Result<void> NdiDisplayProvider::SendRgbaFrame(std::shared_ptr<const NdiRgbaFram
         cfg.clockVideo = false;
         auto id = bc.CreateNdiSender(senderName, cfg);
         if (!id.ok()) return id.error();
+        // A new sender starts a new telemetry window: the time since the last one sent is not time it fell behind.
+        sendWindowStart_ = {};
+        sendWindowFrames_ = 0;
+        sendWindowBytes_ = 0;
+        sendWindowBeatSeconds_ = 0.0;
+        lastBeatFps_ = 0.0f;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (senderId_.empty()) senderId_ = id.value();
@@ -339,26 +349,44 @@ Result<void> NdiDisplayProvider::SendRgbaFrame(std::shared_ptr<const NdiRgbaFram
         // is the honest drop signal on this side — frames the output cadence asked for that never
         // reached the SDK, which is what the far machine shows as stutter and drift. A sender that is
         // keeping up logs ~target fps and 0 short; lagging ones show the gap directly.
+        // THE TARGET IS THE BEAT THE FEED ASKED FOR, not always the set rate: a still picture is sent slower on
+        // purpose, and measured against the set rate it read as "45 short of 60" every second it did not move.
+        const float beat = beatFps > 0.0f && beatFps < frameRate ? beatFps : frameRate;
+        const float gapBeat = lastBeatFps_ > 0.0f ? lastBeatFps_ : beat;   // the gap this frame ends
+        lastBeatFps_ = beat;
+        coveredMilliframes_.fetch_add(static_cast<uint64_t>(std::llround(1000.0 * frameRate / gapBeat)));
         const auto tickNow = std::chrono::steady_clock::now();
         if (sendWindowStart_ == std::chrono::steady_clock::time_point{})
             sendWindowStart_ = tickNow;
+        else
+            sendWindowBeatSeconds_ += 1.0 / gapBeat;
         sendWindowFrames_ += 1;
         sendWindowBytes_ += rgbaBytes;
         const double windowSec = std::chrono::duration<double>(tickNow - sendWindowStart_).count();
         if (windowSec >= 1.0) {
             const double fps = static_cast<double>(sendWindowFrames_) / windowSec;
             const double mbit = static_cast<double>(sendWindowBytes_) * 8.0 / windowSec / 1.0e6;
-            const double target = static_cast<double>(frameRate);
-            const double wanted = (target - fps) * windowSec;   // frames the cadence asked for
+            // The average beat asked for across the window, and the frames of it that the window had time for
+            // and did not get.
+            const double asked = sendWindowBeatSeconds_ > 0.0
+                ? std::min(static_cast<double>(sendWindowFrames_) / sendWindowBeatSeconds_,
+                           static_cast<double>(frameRate))
+                : static_cast<double>(beat);
+            const double wanted = (windowSec - sendWindowBeatSeconds_) * asked;
             const long long short_ = wanted > 0.0 ? static_cast<long long>(std::lround(wanted)) : 0LL;
-            char line[256];
+            char slower[64] = "";
+            if (asked < static_cast<double>(frameRate) - 0.5)
+                std::snprintf(slower, sizeof(slower), " (set to %.1f, slower while the picture is still)",
+                              static_cast<double>(frameRate));
+            char line[320];
             std::snprintf(line, sizeof(line),
-                          "%.1f fps, %.1f Mbit/s to the SDK, %.2f MB/frame (RGBA), %lld short of %.1f fps",
-                          fps, mbit, static_cast<double>(rgbaBytes) / (1024.0 * 1024.0), short_, target);
+                          "%.1f fps, %.1f Mbit/s to the SDK, %.2f MB/frame (RGBA), %lld short of %.1f fps%s",
+                          fps, mbit, static_cast<double>(rgbaBytes) / (1024.0 * 1024.0), short_, asked, slower);
             Logger::Instance().Info("NdiSender '" + senderName + "': " + line, "Display");
             sendWindowStart_ = tickNow;
             sendWindowFrames_ = 0;
             sendWindowBytes_ = 0;
+            sendWindowBeatSeconds_ = 0.0;
         }
         return r;
     }
@@ -432,5 +460,9 @@ std::string NdiDisplayProvider::SenderId() const {
 
 uint64_t NdiDisplayProvider::FramesSent() const {
     return framesSent_.load();
+}
+
+uint64_t NdiDisplayProvider::FramesCovered() const {
+    return coveredMilliframes_.load() / 1000u;
 }
 } // namespace bps::display

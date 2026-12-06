@@ -9,6 +9,7 @@
 #include <QtGlobal>
 
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <cstring>
 
@@ -100,6 +101,7 @@ static const Suite kSuites[] = {
     {"styles", "block-scenes", TestBlockScenes},
     {"styles", "block-text-box", TestBlockTextBox},
     {"styles", "block-corner-radius", TestBlockCornerRadius},
+    {"styles", "clock-and-timer-blocks", TestClockAndTimerBlocks},
     {"styles", "auto-size-vocabulary", TestAutoSizeVocabulary},
     {"styles", "placeholder-binding", TestPlaceholderBinding},
     {"styles", "placeholder-body-not-first-slot", TestPlaceholderBodyNotFirstSlot},
@@ -249,6 +251,7 @@ static const Suite kSuites[] = {
     {"production", "graph", TestProductionGraph},
     {"production", "engine", TestProductionEngine},
     {"production", "audio-mixer", TestProductionAudioMixer},
+    {"production", "audio-effects", TestProductionAudioEffects},
     {"production", "output-signals", TestProductionOutputSignalEdges},
     {"production", "display-output-audio", TestProductionDisplayOutputAudioPlays},
     {"production", "audio-dsp", TestProductionAudioDsp},
@@ -271,6 +274,7 @@ static const Suite kSuites[] = {
     {"recording", "dispatch-scope", TestRecordingDispatchOutsideLock},
     {"recording", "real-encode", TestRecordingRealEncode},
     {"core", "resource-dispatch-scope", TestResourceDispatchOutsideLock},
+    {"core", "monitor-probe-race", TestMonitorProbeRace},
     {"core", "kernel-degrade", TestKernelDegrade},
 };
 static bool Matches(const char* phase, const char* name,
@@ -330,6 +334,11 @@ int main(int argc, char** argv) {
     size_t ran = 0;
     const char* lastPhase = "";
     const char* last = "";
+    // Takes the tests start go to a scratch folder: left to the default ("recordings", wherever the
+    // runner was started from) they leave empty .mp4 files that look like recordings that will not open.
+    const std::filesystem::path testTakes = std::filesystem::temp_directory_path() / "vgr-unit-recordings";
+    { std::error_code ec; std::filesystem::create_directories(testTakes, ec); }
+    (void)bps::recording::RecordingEngine::Instance().SetDefaultDirectory(testTakes.string());
     BootPhaseFixture();
     for (const auto& s : kSuites) {
         if (!Matches(s.phase, s.name, filters)) continue;
@@ -343,6 +352,7 @@ int main(int argc, char** argv) {
             last = s.name;
         }
         bps::recording::RecordingEngine::Instance().SetSimulatedFreeBytes(kTestFreeBytes);
+        (void)bps::recording::RecordingEngine::Instance().SetDefaultDirectory(testTakes.string());
         s.fn();
         ++ran;
     }

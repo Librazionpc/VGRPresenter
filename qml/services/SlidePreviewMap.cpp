@@ -164,6 +164,17 @@ QVariantMap slideToVariantMap(const pl::Slide *slide)
     return slideToVariantMap(slide, pl::PresentationEngine::Instance().ActiveOutputStyle());
 }
 
+QVariantMap slideToRawVariantMap(const pl::Slide *slide)
+{
+    QVariantMap raw = slideToVariantMap(slide, pl::OutputStyleSpec{});
+    // With no style, a slide without blocks is composed into the default heading + words regions. Handed on as
+    // the slide's own blocks, a template with one text box took the first of them: after GO LIVE the HDMI window
+    // showed the heading where NDI and the recording (composed from the real slide) showed the words.
+    if (slide && slide->blocks.empty() && raw.contains(QStringLiteral("blocks")))
+        raw.insert(QStringLiteral("blocks"), QVariantList{});
+    return raw;
+}
+
 void setSlideReadingFlow(QVariantMap &slide, bool enabled, const QString &flowText, qreal flowChar)
 {
     if (enabled && !flowText.isEmpty()) {

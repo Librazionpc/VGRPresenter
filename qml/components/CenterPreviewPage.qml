@@ -7,6 +7,10 @@ import VGRPresenterUI
 // frame it is handed, so the frame stays live — a template or option change in the pushing pane reaches this
 // page through the pane's own bindings.
 //
+// A host with a picture that is not composed from blocks (CentreMediaPlayer: media files, cameras, screens, NDI)
+// hands a black frame and declares its surfaces as children: they are laid exactly over the fitted stage, or over
+// the whole page with `edgeToEdge`.
+//
 // The frame object is anything exposing:
 //   blocks          []      — the composed blocks to draw (already built by the pusher)
 //   background      string  — the slide's background ("" / "transparent" draws the checkerboard)
@@ -20,6 +24,12 @@ Item {
     id: root
 
     property var frame: null
+    default property alias stageContent: stageSlot.data
+    // A host whose picture covers the page itself (media, feeds), not the fitted stage.
+    property bool edgeToEdge: false
+    // The pointer is on the page: what shows the page's Close, for a host's own controls to show with it.
+    readonly property alias pageHovered: pageHover.hovered
+    property string previewName: "selfTestCenterPreview"
     // The hint inside an empty frame; the pusher's tab can word it ("Pick a verse", "Pick a paragraph", ...).
     property string emptyText: qsTr("Pick something")
 
@@ -134,7 +144,17 @@ Item {
             animateLineSteps: LiveOutputService.scrollMode
             // The pusher's own surface key: this page walks the very lines that tab's own preview walks.
             readingStyleId: root.frame ? String(root.frame.readingStyleId ?? "") : ""
-            objectName: "selfTestCenterPreview"
+            objectName: root.previewName
+        }
+
+        // The host's own surfaces, on the very rectangle the stage is fitted into (under the page's controls).
+        Item {
+            id: stageSlot
+            x: root.edgeToEdge ? 0 : designPreview.stageX
+            y: root.edgeToEdge ? 0 : designPreview.stageY
+            width: root.edgeToEdge ? frameBox.width : designPreview.stageW * designPreview.unit
+            height: root.edgeToEdge ? frameBox.height : designPreview.stageH * designPreview.unit
+            clip: true
         }
 
         // ---- THE MOUSE WHEEL ------------------------------------------------------------------------------------------

@@ -58,6 +58,9 @@ struct OutputItem
     // on the wall, greyed on its last picture. Switching the output off in Settings · Routing clears it — that is the
     // only thing that takes the tile off the wall.
     bool paused = false;
+    // A DRAFT: kept switched off because it was more than this computer could carry when it was set up, so it takes
+    // nothing from the machine until the operator switches it on (see CapacityService).
+    bool draft = false;
     QString styleId;
     // Legacy persisted routing mode. GO LIVE always renders the on-air program;
     // this field is retained for compatibility with existing show files.
@@ -114,6 +117,7 @@ public:
         OverlayGateRole,
         MediaGateRole,
         PausedRole,
+        DraftRole,
     };
     Q_ENUM(Role)
 
@@ -134,9 +138,12 @@ public:
     Q_INVOKABLE void adoptStyleRoster(StyleListModel *styles);
     static StyleListModel *adoptedStyleRoster();
 
+    // `asDraft` adds the row already switched off (see OutputItem::draft): it is never on for a moment.
     Q_INVOKABLE void addScreen(const QString &name, const QString &type,
                                const QString &resolution, const QString &refresh,
-                               const QString &testPattern = QStringLiteral("none"));
+                               const QString &testPattern = QStringLiteral("none"), bool asDraft = false);
+    // Switches a row off and marks it a draft. Same refusal as setEnabled when it would leave no running output.
+    Q_INVOKABLE bool saveAsDraft(int index);
     Q_INVOKABLE void addOutput();
     // Refuses for the Main Output — the UI hides the Delete affordance for it;
     // this is the model-side backstop.

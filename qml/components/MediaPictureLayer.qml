@@ -63,7 +63,8 @@ Item {
 
     Item {
         anchors.fill: parent
-        opacity: root.filter.opacity ?? 1
+        // (an imported picture keeps its opacity beside the filters; the engine reads either)
+        opacity: root.media.opacity ?? root.filter.opacity ?? 1
         layer.enabled: root.filterActive && root.canShader
         layer.effect: SlideFilterEffect {
             filters: root.filter

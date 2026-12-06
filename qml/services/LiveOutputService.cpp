@@ -97,6 +97,7 @@ using services::diagnostics::g_pressTimeline;
 using services::diagnostics::pressTimelineStep;
 using services::preview::outputStyleForPreview;
 using services::preview::setSlideReadingFlow;
+using services::preview::slideToRawVariantMap;
 using services::preview::slideToVariantMap;
 
 namespace {
@@ -975,7 +976,7 @@ QVariantList LiveOutputService::onAirSlidesRaw() const
     for (const pl::Slide &s : slides) {
         if (s.hidden)
             continue;
-        out.append(slideToVariantMap(&s, pl::OutputStyleSpec{}));
+        out.append(slideToRawVariantMap(&s));
     }
     return out;
 }
@@ -988,7 +989,7 @@ void LiveOutputService::refreshOnAirSlide()
     const pl::Slide *slide = haveSlide ? &current : nullptr;
     onAirSlide_ = slide ? slideToVariantMap(slide, pl::PresentationEngine::Instance().ActiveOutputStyle())
                         : QVariantMap{};
-    onAirSlideRaw_ = slide ? slideToVariantMap(slide, pl::OutputStyleSpec{}) : QVariantMap{};
+    onAirSlideRaw_ = slideToRawVariantMap(slide);
     // THIS slide's own NEXT TIMER, which is the wall's timer pace (0 = the slide waits for a hand).
     onAirDurationMs_ = slide ? slide->durationMs : 0.0;
     // THE SHOW IS THE SOURCE OF TRUTH FOR THE PACE. The set on air holds its OWN copy of the slides, so a
@@ -1518,8 +1519,7 @@ void LiveOutputService::pollTick()
             const QVariantMap next = slide
                 ? slideToVariantMap(slide, pl::PresentationEngine::Instance().ActiveOutputStyle())
                 : QVariantMap{};
-            const QVariantMap nextRaw = slide ? slideToVariantMap(slide, pl::OutputStyleSpec{})
-                                              : QVariantMap{};
+            const QVariantMap nextRaw = slideToRawVariantMap(slide);
             if (next != onAirSlide_ || nextRaw != onAirSlideRaw_) {
                 onAirSlide_ = next;
                 onAirSlideRaw_ = nextRaw;

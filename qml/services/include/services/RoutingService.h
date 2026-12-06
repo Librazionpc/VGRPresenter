@@ -105,6 +105,8 @@ private:
         // REC / STREAM rows: the name of the row's OWN rendered picture, which the recording
         // engine captures instead of the single on-air frame (node meta "recordBuffer").
         QString recordBuffer;
+        // Routing's media layer for this row: its mix carries the played file's sound.
+        bool showMedia = false;
     };
 
     // Build the specs here, on the interface thread, from the roster.

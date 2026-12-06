@@ -551,8 +551,8 @@ void VideoSourceListModel::pushAudioOffThread(int index)
         if (auto cur = graph.Volume(nodeStd); cur.ok())
             vol = cur.value();
         // UI 0..100 → engine gain, the SAME mapping the audio roster and a bus
-        // fader use (0 = −60 dB silence, 100 = unity).
-        vol.gainDb = -60.0 + (level / 100.0) * 60.0;
+        // fader use (0 = silent, 100 = unity, evenly in dB from −60; Db.faderGain draws it).
+        vol.gainDb = level > 0.0 ? -60.0 + (level / 100.0) * 60.0 : -120.0;
         vol.mute = muted;
         (void)graph.SetVolume(nodeStd, vol);
 

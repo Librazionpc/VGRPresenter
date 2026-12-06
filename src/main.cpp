@@ -42,6 +42,7 @@
 
 #include "services/CallTrace.h"
 #include "services/CrashHandler.h"
+#include "services/CapacityService.h"
 #include "services/FieldReportService.h"
 #include "services/FontService.h"
 #include "services/GuardedApplication.h"
@@ -53,6 +54,7 @@
 #include "services/LiveOutputService.h"
 #include "services/TelemetryService.h"
 #include "services/RecordingService.h"
+#include "services/StreamingService.h"
 #include "services/SettingsService.h"
 #include "services/MediaThumbnailProvider.h"
 #include "services/EventBus.h"
@@ -830,6 +832,10 @@ int main(int argc, char *argv[])
         stepsClock.start();
         // A Bible import may still be running on its own thread; let it finish before
         // the engine's systems are torn down under it.
+        // A take still running is finished FIRST, while the outputs and the engine it records
+        // from are all still there.
+        timeExitStep("RecordingService.shutdown", [] { RecordingService::instance().shutdown(); });
+        timeExitStep("StreamingService.shutdown", [] { StreamingService::instance().shutdown(); });
         timeExitStep("SearchService.shutdown", [] { SearchService::instance().shutdown(); });
         timeExitStep("MediaLibraryService.shutdown", [] { MediaLibraryService::instance().shutdown(); });   // folder scans in progress
         timeExitStep("TheTableService.shutdownIndexing", [] { TheTableService::instance().shutdownIndexing(); });
@@ -862,6 +868,9 @@ int main(int argc, char *argv[])
     QElapsedTimer bootClock;
     bootClock.start();
     (void)EngineBridge::instance().boot();
+    // Reads what the engine measured now (off the interface thread), so "can this computer carry another
+    // output?" has its answer the first time it is asked.
+    (void)CapacityService::instance();
     bootSplash.engineReady();
     EngineBridge::write(QStringLiteral("info"), QStringLiteral("App"),
                         QStringLiteral("engine boot finished in %1 ms (native splash; interface loads after boot)")
@@ -1466,7 +1475,6 @@ int main(int argc, char *argv[])
         gExitClock.start();
         EngineBridge::write(QStringLiteral("info"), QStringLiteral("StartupTrace"),
                             QStringLiteral("app event loop returned with code %1").arg(code));
-        timeExitStep("RecordingService.shutdown", [] { RecordingService::instance().shutdown(); });
         EngineBridge::write(QStringLiteral("info"), QStringLiteral("Exit"),
                             QStringLiteral("main: leaving at +%1 ms — the stack teardown (QML engine, windows, Qt) is next")
                                 .arg(gExitClock.elapsed()));

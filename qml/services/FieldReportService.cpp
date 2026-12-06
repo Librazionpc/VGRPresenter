@@ -742,7 +742,8 @@ void FieldReportService::exportReport(const QString &note)
                     ++hangs;
                 if (line.contains(u"[PcFreeze]"))
                     ++pcFreezes;
-                if (line.contains(u"short of"))
+                // (every sender writes its line every second, "0 short of" included: only the ones behind count)
+                if (line.contains(u"short of") && ndiShortOfRate(line.toUtf8().toStdString()))
                     ++shortRate;
                 if (line.contains(u"[WARN]") || line.contains(u"[ERROR]") || line.contains(u"[FATAL]"))
                     ++shapes[messageShape(line.toString())];

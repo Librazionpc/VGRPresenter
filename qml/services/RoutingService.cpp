@@ -16,6 +16,7 @@
 #include <QSet>
 #include <QStringList>
 #include <QTimer>
+#include <QUrl>
 
 #include <cstdint>
 
@@ -196,14 +197,17 @@ QVector<RoutingService::RowSpec> RoutingService::rowSpecs() const
         spec.kind = outputs->data(index, OutputListModel::KindRole).toString();
         spec.name = outputs->data(index, OutputListModel::NameRole).toString();
         spec.enabled = outputs->data(index, OutputListModel::EnabledRole).toBool();
+        spec.showMedia = outputs->data(index, OutputListModel::MediaGateRole).toBool();
         spec.screen = IsScreenKind(spec.kind);
         // WHERE THIS ROW'S AUDIO PLAYS (Settings · Outputs' picker). Snapshotted
         // here because the worker must not read a QAbstractListModel.
         spec.audioDevice = outputs->data(index, OutputListModel::AudioDeviceRole).toString();
         spec.nodeId = nodeIdFor(outputs->data(index, OutputListModel::IdRole).toString(),
                                 spec.kind);
-        // A STREAM row's destination comes from its PRESET (url + "/" + key), read
-        // here from the kernel store because the worker must not read a model.
+        // A STREAM row's destination comes from its PRESET, read here from the kernel store
+        // because the worker must not read a model. The graph is told the SERVER only: it is
+        // saved to disk and logged, and the stream key stays in the preset (StreamingService
+        // reads it there when the operator starts the stream).
         if (IsStreamKind(spec.kind) || spec.kind.compare(QLatin1String("REC"), Qt::CaseInsensitive) == 0)
             spec.recordBuffer = outputs->frameBufferFor(r);
         if (IsStreamKind(spec.kind)) {
@@ -214,8 +218,7 @@ QVector<RoutingService::RowSpec> RoutingService::rowSpecs() const
                 const QString url = cfg.value(QStringLiteral("serverUrl")).toString().trimmed();
                 const QString key = cfg.value(QStringLiteral("streamKey")).toString().trimmed();
                 if (!url.isEmpty() && !key.isEmpty())
-                    spec.networkTarget = url.endsWith(QLatin1Char('/')) ? url + key
-                                                                         : url + QLatin1Char('/') + key;
+                    spec.networkTarget = url;
                 spec.hardwareEncoder = cfg.value(QStringLiteral("encoder")).toString()
                                        != QLatin1String("Software");
             }
@@ -284,6 +287,8 @@ void RoutingService::rebuildRows()
             entry.insert(QStringLiteral("enabled"),
                          outputs->data(index, OutputListModel::EnabledRole).toBool()
                              || outputs->data(index, OutputListModel::PausedRole).toBool());
+            // Saved switched off because the computer could not be expected to carry it.
+            entry.insert(QStringLiteral("draft"), outputs->data(index, OutputListModel::DraftRole).toBool());
             entry.insert(QStringLiteral("screen"), screen);
             entry.insert(QStringLiteral("system"), false);
             const auto caps = CapsFor(kind).caps;
@@ -604,10 +609,8 @@ void RoutingService::refresh()
                 }();
                 (void)graph.SetOutputNetworkTarget(nodeId, spec.networkTarget.toStdString());   // no-op when unchanged
                 if (!hadTarget) {
-                    // The server only — the key is the secret half of the target.
-                    const QString server = spec.networkTarget.left(
-                        spec.networkTarget.lastIndexOf(QLatin1Char('/')) > 0
-                            ? spec.networkTarget.lastIndexOf(QLatin1Char('/')) : 0);
+                    // The host only: a hand-typed server address can carry a token or the key itself.
+                    const QString server = QUrl(spec.networkTarget).host();
                     qInfo("RoutingService: STREAM '%s' now targets %s", qUtf8Printable(spec.name),
                           server.isEmpty() ? "(nothing — no preset or no key yet)" : qUtf8Printable(server));
                 }
@@ -639,6 +642,11 @@ void RoutingService::refresh()
                 const auto flag = nodeInfo.value().meta.find("playsLocally");
                 if (flag == nodeInfo.value().meta.end() || flag->second != wantLocal)
                     (void)graph.SetMeta(nodeId, "playsLocally", wantLocal);
+                // A played file is heard where it is seen (see AudioMixer's taps).
+                const std::string wantMedia = spec.showMedia ? "1" : "0";
+                const auto media = nodeInfo.value().meta.find(kMediaOutputMeta);
+                if (media == nodeInfo.value().meta.end() || media->second != wantMedia)
+                    (void)graph.SetMeta(nodeId, kMediaOutputMeta, wantMedia);
             }
 
             auto cfg = graph.GetOutputConfig(nodeId);

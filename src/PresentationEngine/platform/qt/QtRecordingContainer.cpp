@@ -161,6 +161,8 @@ const Support& CachedSupport() {
     return *cache;
 }
 
+} // namespace
+
 // ---------------------------------------------------------------------------------------------
 // Audio: the block the engine hands over -> 48 kHz float at the file's channel count.
 // ---------------------------------------------------------------------------------------------
@@ -207,6 +209,8 @@ std::vector<float> ConvertAudio(const AudioBlockIn& in, uint32_t dstRate, uint32
     }
     return out;
 }
+
+namespace {
 
 // ---------------------------------------------------------------------------------------------
 // The container.
@@ -288,7 +292,21 @@ public:
     Result<void> Close(bool) override {
         if (!thread_) return Ok();
         if (open_) {
+            // A take stopped before any picture reached it still gets one: without a picture the video encoder never
+            // starts the file, and what was heard is lost with it.
+            if (!audioOnly_ && shared_->sentVideo.load() == 0 && shared_->queuedVideo.load() == 0) {
+                const std::vector<uint32_t> black(static_cast<size_t>(width_) * static_cast<size_t>(height_), 0xFF000000u);
+                VideoFrameIn still;
+                still.pixels = black.data();
+                still.width = width_;
+                still.height = height_;
+                (void)WriteVideo(still);
+            }
             open_ = false;
+            qInfo("QtRecording: closing %s - encoder took %llu pictures and %llu blocks of sound (%d / %d still waiting)",
+                  path_.c_str(), static_cast<unsigned long long>(shared_->sentVideo.load()),
+                  static_cast<unsigned long long>(shared_->sentAudio.load()), shared_->queuedVideo.load(),
+                  shared_->queuedAudio.load());
             // Let the encoder take everything that is still queued BEFORE stopping: a slow encoder (the MP3 one) is
             // still working through a burst when the stop arrives, and a stop with buffers queued cuts the file short.
             // The recording thread keeps feeding it on every readyToSend signal while this waits.
@@ -372,6 +390,8 @@ private:
         std::atomic<int> queuedVideo{0};
         std::atomic<int> queuedAudio{0};
         std::atomic<uint64_t> droppedVideo{0};
+        std::atomic<uint64_t> sentVideo{0};
+        std::atomic<uint64_t> sentAudio{0};
     };
 
     // The Qt objects: created, used and destroyed ONLY on the recording thread.
@@ -454,6 +474,7 @@ private:
             if (!worker_->videoIn->sendVideoFrame(worker_->videoQueue.front())) break;   // not ready: wait for the signal
             worker_->videoQueue.pop_front();
             shared_->queuedVideo.fetch_sub(1, std::memory_order_relaxed);
+            shared_->sentVideo.fetch_add(1, std::memory_order_relaxed);
         }
     }
     void PumpAudio() {
@@ -462,6 +483,7 @@ private:
             if (!worker_->audioIn->sendAudioBuffer(worker_->audioQueue.front())) break;
             worker_->audioQueue.pop_front();
             shared_->queuedAudio.fetch_sub(1, std::memory_order_relaxed);
+            shared_->sentAudio.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -524,6 +546,12 @@ private:
 
 std::vector<ContainerKind> QtSupportedContainers() {
     return CachedSupport().containers;
+}
+
+bool QtContainerTakesH264(ContainerKind kind) {
+    if (!QCoreApplication::instance()) return false;
+    return QMediaFormat(FileFormatFor(kind)).supportedVideoCodecs(QMediaFormat::Encode)
+        .contains(QMediaFormat::VideoCodec::H264);
 }
 
 std::shared_ptr<IRecordingContainer> MakeQtRecordingContainer(ContainerKind kind) {

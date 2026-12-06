@@ -6,8 +6,9 @@
 #include <QEventLoop>
 #include <QTimer>
 
+#include "core/threading/QtThread.hpp"
+
 #include <atomic>
-#include <thread>
 #include <utility>
 
 namespace bpstest {
@@ -18,7 +19,8 @@ void RunWithEventLoop(F&& work) {
         return;
     }
     std::atomic<bool> done{false};
-    std::thread worker([&] {
+    // A Qt thread: the work makes Qt objects, and a std::thread that has done so crashes as it ends.
+    bps::QtThread worker([&] {
         work();
         done.store(true);
     });

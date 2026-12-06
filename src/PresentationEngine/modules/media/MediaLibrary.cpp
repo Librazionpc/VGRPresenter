@@ -408,11 +408,21 @@ Result<size_t> MediaLibrary::Scan(std::string_view path) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (MatchKey(key).empty())   // removed while it was being scanned
             return Error::Make(Err::NotFound, kModule, "that folder is not in the library");
-        items_[folder] = std::move(found);
+        // Folders are looked over again and again while the app runs: an unchanged one writes nothing.
+        const auto held = items_.find(folder);
+        const bool unchanged = held != items_.end()
+            && std::equal(held->second.begin(), held->second.end(), found.begin(), found.end(),
+                          [](const LibraryItem& a, const LibraryItem& b) {
+                              return a.path == b.path && a.sizeBytes == b.sizeBytes && a.modifiedMs == b.modifiedMs;
+                          });
+        if (!unchanged) {
+            items_[folder] = std::move(found);
+            index = BuildIndexLocked();
+        }
         scanned_[folder] = true;
-        index = BuildIndexLocked();
     }
-    SaveIndex(index);   // written outside the lock: it can be a few MB for a big library
+    if (!index.empty())
+        SaveIndex(index);   // written outside the lock: it can be a few MB for a big library
     return count;
 }
 

@@ -8,6 +8,8 @@ Item {
     property string path: ""
     property string kind: "image"   // "image" | "video" | "audio"
     property string fit: ""
+    // The file's size and date: part of the picture's address, so a file that changed is drawn again.
+    property string stamp: ""
 
     readonly property bool isVideo: kind === "video"
     readonly property bool isAudio: kind === "audio"
@@ -29,13 +31,16 @@ Item {
     // -1 = the still; 0..frameSteps-1 = the moving frame under the pointer.
     property int frameStep: -1
     readonly property int steps: MediaLibraryService.frameSteps
-    readonly property bool scrubbing: isVideo && hover.hovered && frameStep >= 0
+    // (not over the file on air: its card shows the live picture, which the pointer must not cover)
+    readonly property bool scrubbing: isVideo && !onAir && hover.hovered && frameStep >= 0
+    readonly property bool playing: onAir && LiveOutputService.mediaState === "playing"
     // The provider answers a picture it cannot make with a 1x1 transparent image (a null one would make
     // Image log a warning per tile) - that is "no picture": show the placeholder.
     readonly property bool hasPicture: still.status === Image.Ready && still.sourceSize.width > 1
 
     function pictureUrl(step) {
-        return "image://mediathumb/" + root.pictureSize + "/" + step + "/" + encodeURIComponent(root.path)
+        return "image://mediathumb/" + root.pictureSize + "/" + step + (root.stamp !== "" ? "~" + root.stamp : "")
+               + "/" + encodeURIComponent(root.path)
     }
 
     // Off the tile, back to the poster.
@@ -173,22 +178,34 @@ Item {
                 fontSize: Theme.textXs - 1
             }
 
-            // Marks a video or an audio file (the picture alone looks like a photo).
+            // A video's or sound file's button, under the pointer only: play (put it on air, or resume),
+            // or pause while it plays. Off the tile a sound file keeps its music mark.
             Rectangle {
-                visible: (root.isVideo && !root.scrubbing && !hover.hovered) || root.isAudio
+                id: playBadge
+                objectName: "selfTestMediaTilePlay"
+                visible: (root.isVideo && hover.hovered) || root.isAudio
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.margins: 6
-                width: 26; height: 26; radius: 13
-                color: "#b0000000"
+                width: 30; height: 30; radius: 15
+                color: badgePress.hovered ? "#e0000000" : "#b0000000"
                 IconGlyph {
+                    readonly property string glyph: !hover.hovered ? "music" : root.playing ? "pause" : "play"
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.verticalCenter: parent.verticalCenter
-                    anchors.horizontalCenterOffset: root.isAudio ? 0 : 1   // a triangle looks centred a little right of its box centre
-                    name: root.isAudio ? "music" : "play"
+                    anchors.horizontalCenterOffset: glyph === "play" ? 1 : 0   // a triangle looks centred a little right of its box centre
+                    name: glyph
                     color: Theme.controlInk
                     fit: true
-                    width: 12; height: 12
+                    width: 13; height: 13
+                }
+                PositionHoverArea {
+                    id: badgePress
+                    anchors.fill: parent
+                    enabled: hover.hovered
+                    checkAncestors: false
+                    // (off air: the tile's own double-click gesture, so a file is put on air one way)
+                    onClicked: root.onAir ? LiveOutputService.mediaTogglePlay() : root.opened()
                 }
             }
         }

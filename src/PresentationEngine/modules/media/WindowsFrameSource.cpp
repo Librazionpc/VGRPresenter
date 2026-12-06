@@ -176,31 +176,76 @@ Result<Picture> GrabVideo(const std::string& path, double fraction, int targetWi
     if (!sample)
         return Error::Make(Err::IoError, kModule, "no frame could be read");
 
+    // The decoder may only settle on its real picture size with the first frame, so ask again.
+    Com<IMFMediaType> settled;
+    if (SUCCEEDED(reader->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), settled.put()))) {
+        UINT32 w = 0, h = 0;
+        if (SUCCEEDED(MFGetAttributeSize(settled.get(), MF_MT_FRAME_SIZE, &w, &h)) && w && h) {
+            width = w;
+            height = h;
+            stride = static_cast<LONG>(MFGetAttributeUINT32(settled.get(), MF_MT_DEFAULT_STRIDE, 0));
+            if (stride == 0) stride = static_cast<LONG>(width) * 4;
+        }
+    }
+
     Com<IMFMediaBuffer> buffer;
     if (FAILED(sample->ConvertToContiguousBuffer(buffer.put())))
         return Error::Make(Err::IoError, kModule, "no frame buffer");
-    BYTE* data = nullptr;
-    DWORD length = 0;
-    if (FAILED(buffer->Lock(&data, nullptr, &length)) || !data)
-        return Error::Make(Err::IoError, kModule, "cannot lock the frame");
 
-    // Re-pack to a top-down BGRA image (a negative stride means the rows are bottom-up).
-    const size_t absStride = static_cast<size_t>(stride < 0 ? -stride : stride);
-    std::vector<uint8_t> topDown(static_cast<size_t>(width) * height * 4);
-    bool ok = (absStride * height <= length) || (absStride * (height - 1) + width * 4 <= length);
-    if (ok) {
-        for (UINT32 y = 0; y < height; ++y) {
-            const size_t srcRow = stride < 0 ? (height - 1 - y) : y;
-            std::memcpy(topDown.data() + static_cast<size_t>(y) * width * 4, data + srcRow * absStride,
-                        static_cast<size_t>(width) * 4);
+    // Re-pack to a top-down BGRA image.
+    const size_t rowBytes = static_cast<size_t>(width) * 4;
+    std::vector<uint8_t> topDown(rowBytes * height);
+    bool ok = false;
+
+    // A picture buffer knows its own row spacing, and it is the one to believe: the media type's default
+    // stride can differ from it (a tall phone video came out as slanted stripes).
+    Com<IMF2DBuffer> picture;
+    BYTE* firstRow = nullptr;
+    LONG pitch = 0;
+    if (SUCCEEDED(buffer->QueryInterface(IID_PPV_ARGS(picture.put())))
+        && SUCCEEDED(picture->Lock2D(&firstRow, &pitch))) {
+        ok = firstRow && static_cast<size_t>(pitch < 0 ? -pitch : pitch) >= rowBytes;
+        if (ok) {
+            for (UINT32 y = 0; y < height; ++y)   // a negative pitch walks a bottom-up picture
+                std::memcpy(topDown.data() + y * rowBytes, firstRow + static_cast<ptrdiff_t>(y) * pitch, rowBytes);
         }
+        picture->Unlock2D();
+    } else {
+        BYTE* data = nullptr;
+        DWORD length = 0;
+        if (FAILED(buffer->Lock(&data, nullptr, &length)) || !data)
+            return Error::Make(Err::IoError, kModule, "cannot lock the frame");
+        // (a negative stride means the rows are bottom-up)
+        const size_t absStride = static_cast<size_t>(stride < 0 ? -stride : stride);
+        ok = absStride >= rowBytes && absStride * (height - 1) + rowBytes <= length;
+        if (ok) {
+            for (UINT32 y = 0; y < height; ++y) {
+                const size_t srcRow = stride < 0 ? (height - 1 - y) : y;
+                std::memcpy(topDown.data() + y * rowBytes, data + srcRow * absStride, rowBytes);
+            }
+        }
+        buffer->Unlock();
     }
-    buffer->Unlock();
     if (!ok)
         return Error::Make(Err::IoError, kModule, "the frame buffer is smaller than its size");
 
-    Picture frame = ScaleToRgba(topDown.data(), static_cast<int>(width), static_cast<int>(height),
-                              static_cast<size_t>(width) * 4, targetWidth);
+    // Decoders work in blocks, so a picture can carry padding beyond what is meant to be seen (a green
+    // edge on some tall videos). The type says which part is the picture.
+    UINT32 left = 0, upper = 0, shownW = width, shownH = height;
+    MFVideoArea area = {};
+    if (settled && SUCCEEDED(settled->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, reinterpret_cast<UINT8*>(&area),
+                                              sizeof(area), nullptr))
+        && area.OffsetX.value >= 0 && area.OffsetY.value >= 0 && area.Area.cx > 0 && area.Area.cy > 0
+        && area.OffsetX.value + area.Area.cx <= static_cast<LONG>(width)
+        && area.OffsetY.value + area.Area.cy <= static_cast<LONG>(height)) {
+        left = static_cast<UINT32>(area.OffsetX.value);
+        upper = static_cast<UINT32>(area.OffsetY.value);
+        shownW = static_cast<UINT32>(area.Area.cx);
+        shownH = static_cast<UINT32>(area.Area.cy);
+    }
+
+    Picture frame = ScaleToRgba(topDown.data() + upper * rowBytes + static_cast<size_t>(left) * 4,
+                                static_cast<int>(shownW), static_cast<int>(shownH), rowBytes, targetWidth);
     if (frame.empty()) return Error::Make(Err::IoError, kModule, "empty frame");
     return Result<Picture>{std::move(frame)};
 }

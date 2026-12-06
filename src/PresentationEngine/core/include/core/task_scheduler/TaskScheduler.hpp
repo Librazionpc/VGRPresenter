@@ -88,6 +88,7 @@ private:
         CronSpec cron;
         bool expired = false;                        // Countdown finished (timer thread)
         std::atomic<int> paused{0};
+        std::atomic<bool> busy{false};               // a run of `fn` is queued or going
     };
 
     struct TaskOrder {

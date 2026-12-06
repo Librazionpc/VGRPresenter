@@ -537,8 +537,19 @@ Item {
     implicitHeight: StageGrid.heightForWidth(width)
     clip: true
 
-    // The canvas's clock/timer formatting, shared (this one never ticks; the host feeds `now`).
-    LiveClock { id: fmt; running: false }
+    // The canvas's clock/timer formatting, shared. It ticks only while this picture holds a clock or timer and is
+    // seen: a screen output or monitor tile used to show the time it was created at, for ever.
+    readonly property bool holdsTime: {
+        const items = root.blocks
+        for (let i = 0; items && i < items.length; ++i) {
+            const k = items[i] ? items[i].kind : ""
+            if (k === "clock" || k === "timer")
+                return true
+        }
+        return false
+    }
+    LiveClock { id: fmt; running: root.holdsTime && root.visible; interval: 200 }
+    readonly property date shownNow: fmt.running ? fmt.now : root.now
     property var probeSink: null
     // Fully transparent? Works for "transparent", "#00000000" (what a live colour reads back as) and real colours alike.
     function isClear(c) { return c === undefined || c === null || c === "" || Qt.color(c).a === 0 }
@@ -1115,7 +1126,7 @@ Item {
 
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: fmt.formatClock(root.now, el.meta.format !== "24", el.meta.showSeconds !== false)
+                        text: fmt.formatClock(root.shownNow, el.meta.format !== "24", el.meta.showSeconds !== false)
                         color: el.meta.color ?? "#9b8ff5"
                         font.family: Theme.fontFamily
                         font.weight: Font.DemiBold
@@ -1124,7 +1135,7 @@ Item {
                     Text {
                         visible: el.meta.showDate === true
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: Qt.formatDate(root.now, "dddd, MMMM d")
+                        text: Qt.formatDate(root.shownNow, "dddd, MMMM d")
                         color: el.meta.color !== undefined ? Qt.alpha(el.meta.color, 0.7) : Theme.textMuted
                         font.family: Theme.fontFamily
                         font.pixelSize: 10
@@ -1148,7 +1159,7 @@ Item {
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.verticalCenter
                         transformOrigin: Item.Bottom
-                        rotation: (root.now.getHours() % 12 + root.now.getMinutes() / 60) * 30
+                        rotation: (root.shownNow.getHours() % 12 + root.shownNow.getMinutes() / 60) * 30
                     }
                     Rectangle {   // minute
                         width: 3; height: parent.height * 0.34; radius: 1.5
@@ -1156,7 +1167,7 @@ Item {
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.verticalCenter
                         transformOrigin: Item.Bottom
-                        rotation: (root.now.getMinutes() + root.now.getSeconds() / 60) * 6
+                        rotation: (root.shownNow.getMinutes() + root.shownNow.getSeconds() / 60) * 6
                     }
                     Rectangle {   // second
                         visible: el.meta.showSeconds !== false
@@ -1165,7 +1176,7 @@ Item {
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.verticalCenter
                         transformOrigin: Item.Bottom
-                        rotation: root.now.getSeconds() * 6
+                        rotation: root.shownNow.getSeconds() * 6
                     }
                     Rectangle {   // pin
                         anchors.centerIn: parent
@@ -1185,8 +1196,8 @@ Item {
 
                     Text {
                         anchors.centerIn: parent
-                        text: fmt.formatDuration(fmt.timerSeconds(root.now, el.meta.mode ?? "countdown", el.meta.durationSeconds ?? 300,
-                                                                  el.meta.startedAt ?? root.now.getTime()))
+                        text: fmt.formatDuration(fmt.timerSeconds(root.shownNow, el.meta.mode ?? "countdown", el.meta.durationSeconds ?? 300,
+                                                                  el.meta.startedAt ?? root.shownNow.getTime()))
                         color: "#9b8ff5"
                         font.family: Theme.fontFamily
                         font.weight: Font.DemiBold

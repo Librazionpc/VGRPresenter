@@ -247,7 +247,7 @@ Result<void> BibleEngine::Initialize() {
         ScheduleStoreCacheWrite(disk.stamp, carriedUserData, storeSchema, seqAtLoad);
     if (!reindex.empty()) {
         if (reindexThread_.joinable()) reindexThread_.join();   // a prior restore's re-index
-        reindexThread_ = std::thread([this, bibles = std::move(reindex)] {
+        reindexThread_ = QtThread([this, bibles = std::move(reindex)] {
             // NO RE-INDEX WHEN NOTHING CHANGED: the saved index of these Bibles is loaded as it is (no tokenizing).
             if (LoadSavedSearchIndex(bibles)) return;
             const auto t0 = std::chrono::steady_clock::now();
@@ -936,16 +936,16 @@ void BibleEngine::ScheduleStoreCacheWrite(const cache::SourceStamp& source, bool
     // worker — the running worker takes the newest when it finishes (RunStoreCacheWriter).
     storeCachePending_ = StoreCacheRequest{source, carriedUserData, schema, corpusSeq};
     if (storeCacheBusy_) return;
-    // A worker that has finished leaves its std::thread joinable until here (it cleared storeCacheBusy_ under this same
+    // A worker that has finished leaves its thread joinable until here (it cleared storeCacheBusy_ under this same
     // mutex and only returns after that, so this join waits at most for its last instruction). NOT JoinStoreCacheWriter:
     // that takes storeCacheMutex_, which this already holds.
     if (storeCacheThread_.joinable()) storeCacheThread_.join();
     storeCacheBusy_ = true;
-    storeCacheThread_ = std::thread([this] { RunStoreCacheWriter(); });
+    storeCacheThread_ = QtThread([this] { RunStoreCacheWriter(); });
 }
 
 void BibleEngine::JoinStoreCacheWriter() {
-    std::thread worker;
+    QtThread worker;
     {
         std::lock_guard<std::mutex> lock(storeCacheMutex_);
         worker = std::move(storeCacheThread_);
@@ -1072,11 +1072,11 @@ void BibleEngine::SaveSearchIndex() {
 void BibleEngine::ScheduleSearchIndexSave() {
     std::lock_guard<std::mutex> lock(searchSaveMutex_);
     if (searchSaveThread_.joinable()) searchSaveThread_.join();   // the previous save (a fraction of a second) first
-    searchSaveThread_ = std::thread([this] { SaveSearchIndex(); });
+    searchSaveThread_ = QtThread([this] { SaveSearchIndex(); });
 }
 
 void BibleEngine::JoinSearchIndexSave() {
-    std::thread worker;
+    QtThread worker;
     {
         std::lock_guard<std::mutex> lock(searchSaveMutex_);
         worker = std::move(searchSaveThread_);

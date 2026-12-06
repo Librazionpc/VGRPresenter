@@ -95,6 +95,7 @@ public:
 private:
     // Convert PAL MonitorInfo -> DisplayDevice (also used by Probe).
     static std::vector<DisplayDevice> FromPlatform();
+    std::mutex mutex_;   // Probe() comes from the hot-plug tick and from monitor events, on different threads
     mutable std::map<std::string, DisplayDevice, std::less<>> lastSeen_;
 };
 
@@ -114,7 +115,9 @@ public:
     // Send a frame already copied to RGBA, preserving alpha for transparent template backgrounds.
     // The provider keeps `frame` alive until it hands the runtime the NEXT one — that is the async send's
     // own contract, and why the shared frame is a shared_ptr rather than a borrowed pointer.
-    Result<void> SendRgbaFrame(std::shared_ptr<const NdiRgbaFrame> frame, float fps);
+    // `fps` is the rate the output is set to (and what the sender advertises). `beatFps` is the rate the feed is
+    // sending at RIGHT NOW when that is slower on purpose (a picture that is not changing); 0 = `fps`.
+    Result<void> SendRgbaFrame(std::shared_ptr<const NdiRgbaFrame> frame, float fps, float beatFps = 0.0f);
 
     // Sender name used for the NDI source ("VGR Program" by default).
     void SetSenderName(std::string name);
@@ -126,6 +129,9 @@ public:
     std::string SenderId() const;
     std::string SenderName() const;
     uint64_t FramesSent() const;
+    // The sends counted in frames of the SET rate: one sent on a slower beat stands for all the set-rate frames
+    // of that beat. This, not FramesSent(), says whether the sender is keeping up.
+    uint64_t FramesCovered() const;
 
 private:
     mutable std::mutex mutex_;
@@ -135,6 +141,7 @@ private:
     float frameRate_ = 30.0f;       // advertised fps (SetFrameRate; legacy default)
     std::string senderId_;          // BroadcastEngine sender id (lazily created)
     std::atomic<uint64_t> framesSent_{0};
+    std::atomic<uint64_t> coveredMilliframes_{0};
     int sendFailStreak_ = 0;
     std::chrono::steady_clock::time_point lastHeal_{};
     // The last converted frame handed to an async send. It stays ALIVE here until the next one replaces
@@ -143,10 +150,15 @@ private:
     std::shared_ptr<const NdiRgbaFrame> lastShared_;
     // ---- PER-SECOND SEND TELEMETRY (SendFrame) -------------------------------------------
     // What this sender is actually putting on the wire, summed over the current one-second window
-    // (sendMutex_ guards all three). Logged as one line per second so a bandwidth/lag report can be
+    // (sendMutex_ guards them all). Logged as one line per second so a bandwidth/lag report can be
     // answered from engine.log instead of guessed at.
     std::chrono::steady_clock::time_point sendWindowStart_{};
     uint64_t sendWindowFrames_ = 0;
     uint64_t sendWindowBytes_ = 0;
+    // How much of the window the beats of the frames sent account for: what is left over is frames that were
+    // asked for and never went.
+    double sendWindowBeatSeconds_ = 0.0;
+    // The beat asked for when the last frame went, i.e. the gap the next one is measured against (0 = no frame yet).
+    float lastBeatFps_ = 0.0f;
 };
 } // namespace bps::display

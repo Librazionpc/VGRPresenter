@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/common/Common.hpp"
+#include "modules/adaptive/VideoEncoders.hpp"
 #include "platform/IPlatform.hpp"
 #include "platform/PlatformAccessor.hpp"
 
@@ -24,6 +25,7 @@ struct HardwareInfo {
     uint64_t gpuVramTotalBytes = 0;
     std::string gpuName;                 // best effort (for the dashboard only)
     bool gpuDetected = false;
+    VideoEncoders video;                 // what video can be encoded with, and where
 
     int displayCount = 0;
     int maxRefreshRateHz = 0;            // across all monitors (0 = unknown)

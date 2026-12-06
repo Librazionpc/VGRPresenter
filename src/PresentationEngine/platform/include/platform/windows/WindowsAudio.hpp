@@ -2,6 +2,7 @@
 
 #include "platform/IAudio.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -65,20 +66,25 @@ private:
     struct MeterTable;   // the pimpl: mutex + one tap per waveIn/waveOut device id
     struct RenderStream;
     static void MeterThread(MeterTap &tap, std::mutex &publishMutex, bool loopback);
+    // One open of the device: false = it could not be opened, true = it ran and has now been lost or stopped.
+    static bool CaptureUntilLost(MeterTap &tap, std::mutex &publishMutex, bool loopback);
     static void StreamThread(MeterTap &tap, MeterTable &table, std::string source);
     static Result<void> PushToTapTable(MeterTable &table, uint32_t tapId,
                                        const float *interleaved, uint32_t channels,
                                        uint32_t frames, uint32_t rate);
     static void RenderThread(RenderStream &stream);
+    static bool RenderUntilLost(RenderStream &stream);   // as CaptureUntilLost
 
+    // Both made in the constructor and never replaced: other threads read them without a lock.
     std::unique_ptr<MeterTable> meters_;
 
     std::unique_ptr<MeterTable> streams_;
 
     // The render stream (pimpl'd like the meter table: the thread handle and
     // its stop flag live out-of-line). The PROGRAM stream — one at a time.
+    std::mutex renderControlMutex_;   // start/stop of every render stream; the render threads never take it
+    std::atomic<bool> programRendering_{false};
     std::unique_ptr<RenderStream> render_;
-    std::mutex renderStreamsMutex_;
     std::map<uint64_t, std::unique_ptr<RenderStream>> renderStreams_;
 };
 } // namespace bps::platform

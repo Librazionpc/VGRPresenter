@@ -100,6 +100,9 @@ bp::ContentBlock blockFromVariant(const QVariantMap &b)
     const QVariantMap s = b.value(QStringLiteral("style")).toMap();
     out.style.padding = s.value(QStringLiteral("padding")).toDouble();
     out.style.backgroundColor = utf8(s.value(QStringLiteral("backgroundColor"), QStringLiteral("transparent")).toString());
+    // The item's own Opacity (%). Absent is fully opaque, never 0 (an invisible item).
+    const QVariant opacity = s.value(QStringLiteral("opacity"));
+    out.style.opacity = opacity.isValid() && !opacity.isNull() ? qBound(0.0, opacity.toDouble(), 1.0) : 1.0;
     out.style.cornerRadius = s.value(QStringLiteral("cornerRadius")).toDouble();
     out.style.borderEnabled = s.value(QStringLiteral("borderEnabled")).toBool();
     out.style.borderWidth = s.value(QStringLiteral("borderWidth"), 2).toDouble();
@@ -118,12 +121,12 @@ QVariantMap blockToVariant(const bp::ContentBlock &b)
         { QStringLiteral("borderWidth"), b.style.borderWidth },
         { QStringLiteral("borderStyle"), qstr(b.style.borderStyle) },
         { QStringLiteral("borderColor"), qstr(b.style.borderColor) },
+        // The item's own. A picture's opacity (meta.media) is a different setting, drawn by the picture itself.
+        { QStringLiteral("opacity"), b.style.opacity },
     };
     const QVariantMap media = metaFromJson(b.metaJson).value(QStringLiteral("media")).toMap();
     if (media.contains(QStringLiteral("fit")))
         style.insert(QStringLiteral("mediaFit"), media.value(QStringLiteral("fit")));
-    if (media.contains(QStringLiteral("opacity")))
-        style.insert(QStringLiteral("opacity"), media.value(QStringLiteral("opacity")));
 
     return {
         { QStringLiteral("key"), qstr(b.id) },

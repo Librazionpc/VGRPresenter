@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
 #include <QSet>
 #include <QString>
@@ -15,6 +17,7 @@ class ThumbnailCache;
 
 class QQmlEngine;
 class QJSEngine;
+class QTimer;
 
 class MediaLibraryService : public QObject
 {
@@ -83,12 +86,21 @@ signals:
 
 private:
     explicit MediaLibraryService(QObject *parent = nullptr);
-    void startScan(const QString &path);
+    // Reads one folder on a worker. `quiet` (the app looking by itself) shows no spinner and says nothing
+    // unless what is in the folder changed.
+    void startScan(const QString &path, bool quiet = false);
+    // Looks over every folder again, quietly: files added, removed or saved over show by themselves.
+    void lookAgain(bool now);
     // Which file operation editItem() runs on the pool.
     enum class ItemOp { Rename, Move, Remove, Fit };
     void editItem(const QString &path, ItemOp op, const QString &argument);
 
     std::unique_ptr<bps::media::MediaLibrary> library_;
     std::unique_ptr<bps::media::ThumbnailCache> thumbnails_;
-    QSet<QString> scanning_;
+    QSet<QString> scanning_;   // folders showing a spinner
+    QSet<QString> reading_;    // folders a worker is reading now
+    QSet<QString> again_;      // asked for while being read: read once more
+    QHash<QString, qint64> dueMs_;   // when each folder is next worth a quiet look (a slow one waits longer)
+    QElapsedTimer clock_;
+    QTimer *looking_ = nullptr;
 };

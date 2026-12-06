@@ -60,10 +60,6 @@ float BisectFittedSize(const std::string& text, const rendering::TextStyle& styl
 bool IsBoxKind(const ContentBlock& b) {
     return b.kind == "box" || b.kind == "shape" || b.kind == "rectangle";
 }
-bool HasOwnBox(const ContentBlock& b) {
-    return b.kind == "text"
-        && StyleBuilder::ParseColor(b.style.backgroundColor).a > 0.0f;
-}
 
 rendering::Rect BlockRect(const ContentBlock& block, const rendering::Size& size) {
     constexpr double kStageW = bps::library::kStageWidth, kStageH = bps::library::kStageHeight;
@@ -75,6 +71,28 @@ rendering::Rect BlockRect(const ContentBlock& block, const rendering::Size& size
 }
 
 void ReportLayerState(const std::string& sceneId, const std::string& label, std::string state);
+
+namespace {
+// The design's border: `borderWidth` stage px inside the item's edge, in whole output pixels. Every border
+// style is a solid line, as the editor and the screen windows draw it.
+void ApplyBorder(rendering::ShapeObject& shape, const ContentBlock& block, const rendering::Size& size) {
+    if (!block.style.borderEnabled || block.style.borderWidth <= 0.0)
+        return;
+    const float width = std::max(1.0f, std::round(static_cast<float>(
+        block.style.borderWidth / bps::library::kStageWidth * size.width)));
+    shape.SetBorder(StyleBuilder::ParseColor(block.style.borderColor.empty() ? "#ffffff" : block.style.borderColor),
+                    width);
+}
+
+// The shapes the canvas and the screens draw as a symbol; nullptr for the ones drawn as a rectangle.
+const char* ShapeSymbol(const std::string& shapeType) {
+    if (shapeType == "triangle") return "▲";
+    if (shapeType == "arrow") return "→";
+    if (shapeType == "star") return "★";
+    if (shapeType == "hexagon") return "⬡";
+    return nullptr;
+}
+}   // namespace
 
 int AddStageBlocks(rendering::RenderEngine& engine, const std::string& sceneId,
                    const std::vector<ContentBlock>& blocks,
@@ -90,8 +108,6 @@ int AddStageBlocks(rendering::RenderEngine& engine, const std::string& sceneId,
     constexpr double kDefaultTextFontSize = 16.0;
     constexpr double kNaturalLineHeight = template_text_metrics::kNaturalLineHeight;
     const SceneBuilder::BlockLayerPlan plan = SceneBuilder::PlanBlockLayers(blocks);
-    const std::vector<bool>& isBackdrop = plan.underVideo;
-    const bool stageCovered = plan.stageCovered;
     int n = 0;
     int demoted = 0;
     size_t blockIndex = 0;
@@ -120,10 +136,7 @@ int AddStageBlocks(rendering::RenderEngine& engine, const std::string& sceneId,
         const float blockOpacity = static_cast<float>(std::clamp(block.style.opacity, 0.0, 1.0));
         const bool boxKind = IsBoxKind(block);
         const bool mediaKind = (block.kind == "image" || block.kind == "video");
-        const std::string underVideo = MetaBoolToken(block.metaJson, "underVideo");
-        bool backgroundSlab = isBackdrop[blockIndex];
-        if (!underVideo.empty())   // the design's own statement on this block
-            backgroundSlab = (underVideo == "true");
+        const bool backgroundSlab = plan.underVideo[blockIndex];
         ++blockIndex;
         const std::string_view blockLayer =
             (backgroundSlab && layer == "text") ? std::string_view("bg") : layer;
@@ -132,10 +145,11 @@ int AddStageBlocks(rendering::RenderEngine& engine, const std::string& sceneId,
         if (block.kind == "text") {
             const rendering::Color boxFill =
                 StyleBuilder::ParseColor(block.style.backgroundColor);
-            if (boxFill.a > 0.0f) {
+            if (boxFill.a > 0.0f || block.style.borderEnabled) {   // a box of no fill is still its border
                 const std::string boxId = objId + "box";
                 auto box = std::make_shared<rendering::ShapeObject>(boxId, boxId);
                 box->SetRectangle(boxFill, radiusOut);
+                ApplyBorder(*box, block, size);
                 box->SetBounds(rect);
                 box->SetOpacity(blockOpacity);
                 box->SetLayer(std::string(blockLayer));
@@ -357,13 +371,99 @@ int AddStageBlocks(rendering::RenderEngine& engine, const std::string& sceneId,
                 image->SetBlendMode(rendering::ParseBlendMode(media.blend));
                 (void)engine.AddObject(sceneId, image, std::string(blockLayer));
             }
+        } else if (block.kind == "clock" || block.kind == "timer") {
+            rendering::TimeFace face;
+            if (block.kind == "timer") {
+                face.kind = rendering::TimeFace::Kind::Timer;
+                const std::string mode = MetaString(block.metaJson, "mode");
+                face.count = mode == "countup" ? rendering::TimeFace::Count::Up
+                    : mode == "timeofday" ? rendering::TimeFace::Count::ToTimeOfDay
+                    : rendering::TimeFace::Count::Down;
+                face.durationSeconds = MetaNumber(block.metaJson, "durationSeconds", 300.0);
+                face.startedAtMs = static_cast<int64_t>(MetaNumber(block.metaJson, "startedAt", 0.0));
+            } else {
+                face.kind = MetaString(block.metaJson, "style") == "analog" ? rendering::TimeFace::Kind::Analog
+                                                                           : rendering::TimeFace::Kind::Digital;
+                face.hour12 = MetaString(block.metaJson, "format") != "24";
+                face.showSeconds = MetaBoolToken(block.metaJson, "showSeconds") != "false";
+                face.showDate = MetaBool(block.metaJson, "showDate");
+            }
+            const std::string ink = MetaString(block.metaJson, "color");
+            face.hasColor = !ink.empty();
+            if (face.hasColor)
+                face.color = StyleBuilder::ParseColor(ink);
+            face.background = StyleBuilder::ParseColor(block.style.backgroundColor);
+            face.borderEnabled = block.style.borderEnabled;
+            face.borderWidth = static_cast<float>(std::max(0.0, block.style.borderWidth));
+            face.borderColor = StyleBuilder::ParseColor(
+                block.style.borderColor.empty() ? "#ffffff" : block.style.borderColor);
+            face.radius = static_cast<float>(std::max(0.0, block.style.cornerRadius));
+            face.width = static_cast<float>(block.width);
+            face.height = static_cast<float>(block.height);
+            face.scaleX = static_cast<float>(size.width / kBlockStageW);
+            face.scaleY = static_cast<float>(size.height / kBlockStageH);
+            // A clock whose plate sits under the video leaves the plate down there and keeps its digits on top.
+            if (blockLayer != layer && block.kind == "clock"
+                    && (face.background.a > 0.0f || face.borderEnabled)) {
+                const std::string boxId = objId + "box";
+                auto box = std::make_shared<rendering::ShapeObject>(boxId, boxId);
+                box->SetRectangle(face.background, radiusOut);
+                ApplyBorder(*box, block, size);
+                box->SetBounds(rect);
+                box->SetOpacity(blockOpacity);
+                box->SetLayer(std::string(blockLayer));
+                (void)engine.AddObject(sceneId, box, std::string(blockLayer));
+                face.box = false;
+            }
+            auto item = std::make_shared<rendering::TimeFaceObject>(objId, objId, face);
+            item->SetBounds(rendering::Rect(std::round(rect.x), std::round(rect.y),
+                                            std::round(rect.width), std::round(rect.height)));
+            item->SetOpacity(blockOpacity);
+            item->SetLayer(std::string(layer));
+            (void)engine.AddObject(sceneId, item, std::string(layer));
         } else if (boxKind) {
+            const std::string shapeType = MetaString(block.metaJson, "shapeType");
+            const rendering::Color fill = StyleBuilder::ParseColor(
+                block.style.backgroundColor.empty() ? "#66000000" : block.style.backgroundColor);
+            const float side = std::min(rect.width, rect.height);
+            if (const char* symbol = ShapeSymbol(shapeType)) {
+                // A symbol in the item's colour, 70% of its shorter side, centred. It has no border.
+                rendering::RgbaImage picture =
+                    rendering::RenderEngine::Instance().Fonts().SymbolImage(symbol, side * 0.7f, fill);
+                if (!picture.empty()) {
+                    const float w = static_cast<float>(picture.width), h = static_cast<float>(picture.height);
+                    const std::string asset = std::format("symbol:{}:{}x{}:{:08x}", shapeType, picture.width,
+                                                          picture.height, fill.Pack());
+                    auto image = std::make_shared<rendering::ImageObject>(objId, objId);
+                    image->SetBounds(rendering::Rect(std::round(rect.x + (rect.width - w) * 0.5f),
+                                                     std::round(rect.y + (rect.height - h) * 0.5f), w, h));
+                    image->SetImage(std::move(picture), asset);
+                    image->SetOpacity(blockOpacity);
+                    image->SetLayer(std::string(blockLayer));
+                    (void)engine.AddObject(sceneId, image, std::string(blockLayer));
+                }
+                continue;
+            }
             auto shape = std::make_shared<rendering::ShapeObject>(objId, objId);
-            shape->SetRectangle(StyleBuilder::ParseColor(
-                block.style.backgroundColor.empty() ? "#66000000"
-                                                    : block.style.backgroundColor),
-                                radiusOut);
-            shape->SetBounds(rect);
+            rendering::Rect shapeRect = rect;
+            float shapeRadius = radiusOut;
+            if (shapeType == "circle") {
+                // The square that fits the item's box, centred, rounded all the way.
+                shapeRect = rendering::Rect(rect.x + (rect.width - side) * 0.5f, rect.y + (rect.height - side) * 0.5f,
+                                            side, side);
+                shapeRadius = side * 0.5f;
+            } else if (shapeType == "line") {
+                // A bar across the middle: as thick as the border width when one is set (2 at least), else 3.
+                const double set = block.style.borderEnabled ? block.style.borderWidth : 0.0;
+                const float thick = std::max(1.0f, std::round(static_cast<float>(
+                    std::max(2.0, set != 0.0 ? set : 3.0) / kBlockStageH * size.height)));
+                shapeRect = rendering::Rect(rect.x, rect.y + (rect.height - thick) * 0.5f, rect.width, thick);
+                shapeRadius = 0.0f;
+            }
+            shape->SetRectangle(fill, shapeRadius);
+            if (shapeType != "line")
+                ApplyBorder(*shape, block, size);
+            shape->SetBounds(shapeRect);
             shape->SetOpacity(blockOpacity);
             shape->SetLayer(std::string(blockLayer));
             (void)engine.AddObject(sceneId, shape, std::string(blockLayer));
@@ -371,8 +471,7 @@ int AddStageBlocks(rendering::RenderEngine& engine, const std::string& sceneId,
     }
     if (layer == "text")
         ReportLayerState(sceneId, "backdrop",
-                         std::format("{} of {} blocks under the video layer (stage covered: {})",
-                                     demoted, n, stageCovered ? "yes" : "no"));
+                         std::format("{} of {} blocks under the video layer", demoted, n));
     return n;
 }
 

@@ -153,7 +153,7 @@ void LiveOutputService::silenceNdiOutput(const std::shared_ptr<NdiAudio> &audio)
 
 void LiveOutputService::ndiWorkerSendFrame(void *providerVoid,
                                            std::shared_ptr<const bps::display::NdiRgbaFrame> frame,
-                                           QString senderName, float fps)
+                                           QString senderName, float fps, float beatFps)
 {
     auto *provider = static_cast<bps::display::NdiDisplayProvider *>(providerVoid);
     auto &svc = LiveOutputService::instance();
@@ -166,7 +166,7 @@ void LiveOutputService::ndiWorkerSendFrame(void *providerVoid,
 
     QElapsedTimer clock;
     clock.start();
-    const bool sent = provider->SendRgbaFrame(frame, fps).ok();
+    const bool sent = provider->SendRgbaFrame(frame, fps, beatFps).ok();
     const qint64 sendMs = clock.elapsed();
 
     const QString senderKey = QString::fromStdString(provider->SenderName());
@@ -374,7 +374,9 @@ void LiveOutputService::ndiWorkerTick()
                 nextDue = nowMs + periodMs;
             wakeInMs = std::min(wakeInMs, nextDue - nowMs);
             ndiInFlight_.insert(plan.outputName);
-            due[plan.buffer.get()].push_back(plan);
+            NdiSendPlan send = plan;
+            send.beatFps = float(1000.0 / periodMs);   // so the sender measures itself against this beat
+            due[plan.buffer.get()].push_back(std::move(send));
         }
     }
     for (auto &group : due) {
@@ -453,7 +455,7 @@ void LiveOutputService::postNdiSendGroup(std::shared_ptr<bps::rendering::FrameBu
             ndiPool_->start(QRunnable::create([this, frame, plan] {
                 if (plan.provider)
                     ndiWorkerSendFrame(plan.provider.get(), frame, plan.senderName,
-                                       plan.fps > 0.0f ? plan.fps : 30.0f);
+                                       plan.fps > 0.0f ? plan.fps : 30.0f, plan.beatFps);
                 std::lock_guard<std::mutex> lock(ndiInFlightMutex_);
                 ndiInFlight_.remove(plan.outputName);
             }));
@@ -633,6 +635,7 @@ bool LiveOutputService::AnnounceNdiOutputStates(const std::vector<NdiSendRequest
             continue;
         ndiOutputStates_.insert(request.name, QVariantMap{
             { QStringLiteral("frames"), QVariant::fromValue<qulonglong>(request.provider->FramesSent()) },
+            { QStringLiteral("covered"), QVariant::fromValue<qulonglong>(request.provider->FramesCovered()) },
             { QStringLiteral("sending"), false },
             { QStringLiteral("warming"), true },
             { QStringLiteral("fps"), request.fps }
@@ -757,6 +760,8 @@ void LiveOutputService::AddNdiPlanFor(const NdiProbeResult &result, const QSet<Q
     const bool sending = ready && result.hasFrame;
     QVariantMap status;
     status.insert(QStringLiteral("frames"), QVariant::fromValue<qulonglong>(count));
+    status.insert(QStringLiteral("covered"),
+                  QVariant::fromValue<qulonglong>(result.provider ? result.provider->FramesCovered() : 0));
     status.insert(QStringLiteral("sending"), sending);
     status.insert(QStringLiteral("warming"), !sending);
     status.insert(QStringLiteral("fps"), result.fps);
@@ -1758,8 +1763,9 @@ void LiveOutputService::checkNdiFeedRate()
         const QString name = it.key();
         NdiRateWindow &w = ndiRateWindows_[name];
         double measured = 0.0;
+        double kept = 0.0;
         float configured = 0.0f;
-        if (!MeasureNdiRateWindow(name, it.value().toMap(), w, &measured, &configured))
+        if (!MeasureNdiRateWindow(name, it.value().toMap(), w, &measured, &kept, &configured))
             continue;
         windowClosed = true;
         if (configured <= 0.0f) {
@@ -1768,7 +1774,7 @@ void LiveOutputService::checkNdiFeedRate()
             continue;
         }
         w.measured = measured;   // what it actually sent — the figure the per-output record is built from
-        ReportNdiRateStep(name, measured, configured, w);
+        ReportNdiRateStep(name, kept, configured, w);   // behind or not: a still picture's slow beat is not behind
     }
 
     // Nothing below can change until a window closes: every figure it reads is a window's `measured`. It used to
@@ -1820,19 +1826,22 @@ void LiveOutputService::PruneNdiRateWindows()
 }
 
 bool LiveOutputService::MeasureNdiRateWindow(const QString &name, const QVariantMap &status,
-                                             NdiRateWindow &w, double *measured, float *configured)
+                                             NdiRateWindow &w, double *measured, double *kept, float *configured)
 {
     const bool sending = status.value(QStringLiteral("sending")).toBool();
     const qulonglong frames = status.value(QStringLiteral("frames")).toULongLong();
+    const qulonglong covered = status.value(QStringLiteral("covered")).toULongLong();
     *configured = status.value(QStringLiteral("fps")).toFloat();
 
     if (!sending) {
         w.clock.invalidate();
         w.frames = frames;
+        w.covered = covered;
         return false;
     }
     if (!w.clock.isValid()) {
         w.frames = frames;
+        w.covered = covered;
         w.clock.start();
         return false;
     }
@@ -1841,7 +1850,9 @@ bool LiveOutputService::MeasureNdiRateWindow(const QString &name, const QVariant
         return false;
 
     const qulonglong delta = frames >= w.frames ? frames - w.frames : 0;
+    const qulonglong coveredDelta = covered >= w.covered ? covered - w.covered : 0;
     w.frames = frames;
+    w.covered = covered;
     w.clock.restart();
 
     if (delta > 0) {
@@ -1852,6 +1863,7 @@ bool LiveOutputService::MeasureNdiRateWindow(const QString &name, const QVariant
     }
 
     *measured = double(delta) * 1000.0 / double(elapsed);
+    *kept = double(coveredDelta) * 1000.0 / double(elapsed);
     return true;
 }
 

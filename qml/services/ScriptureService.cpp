@@ -247,7 +247,9 @@ bool ScriptureService::loading() const
 // called from a worker.
 QVariantList ScriptureService::bibles() const
 {
-    if (!biblesInFlight_ && biblesCache_.isEmpty())
+    // "Read, and there are none" is an answer too: asking again whenever the list is
+    // empty made an install with no Bible read it and announce it without end.
+    if (!biblesInFlight_ && !biblesLoaded_)
         refreshBiblesOffThread();
     return biblesCache_;
 }
@@ -293,6 +295,7 @@ QString ScriptureService::referenceCacheKey(const QString &bibleId, const QStrin
 void ScriptureService::dropCorpusCaches() const
 {
     biblesCache_.clear();
+    biblesLoaded_ = false;
     booksCache_.clear();
     // The reader's rows are cited from those books, and an import can replace them.
     record_.invalidateRows();
@@ -338,6 +341,7 @@ void ScriptureService::refreshBiblesOffThread() const
                 return;
             }
             biblesCache_ = rows;
+            biblesLoaded_ = true;
             corpusDiag(QStringLiteral("bibles: %1 answered").arg(rows.size()));
             // The const_cast is the .cpp's standing idiom for a signal from a
             // const reader (see publishMarks): the reader is const because it

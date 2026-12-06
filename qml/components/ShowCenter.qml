@@ -26,11 +26,9 @@ Item {
             console.log("[PEEKCOST] peekShow " + peekMs + " ms for " + item.ref)
         return peekAnswer
     }
-    readonly property string imageFit: {
-        const fileFit = root.type === "image" && root.item
-            ? MediaLibraryService.itemFit(String(root.item.ref)) : ""
-        return fileFit !== "" ? fileFit : LiveOutputService.defaultMediaFit
-    }
+    // Drawn by the one centre player (CentreMediaPlayer), pictures and buses included.
+    readonly property bool isMediaItem:
+        ["media", "image", "video", "audio", "camera", "screen", "ndi", "bus"].indexOf(type) >= 0
     readonly property var show: loaded && loaded.ok ? loaded.show : null
     readonly property var slides: show ? show.slides : []
     // THE SLIDES AS THIS PAGE PRESENTS AND PLAYS THEM. With Shows · Slide options "Split long verses" on, a slide
@@ -687,7 +685,7 @@ Item {
     // ---- the header (FreeShow's ShowHeader): 30px over the slides, the name on the left, the dots on the right --------------------
     Item {
         id: bar
-        visible: root.item !== null
+        visible: root.item !== null && !root.isMediaItem   // media is shown on its own, to the edges
         z: 10
         x: 0; y: 0; width: parent.width; height: 30
         clip: true
@@ -1367,59 +1365,6 @@ Item {
         color: Theme.dangerLight; font.family: Theme.fontFamily; font.pixelSize: 15
     }
 
-    // ---- a picture ----
-    Image {
-        visible: root.type === "image"
-        // Start below the 30px preview header so its dark surface never covers
-        // the image; use the dock divider as the lower edge to avoid a gutter.
-        anchors.fill: parent
-        anchors.leftMargin: 16
-        anchors.rightMargin: 16
-        anchors.topMargin: 40
-        anchors.bottomMargin: 0
-        fillMode: root.imageFit === "cover" ? Image.PreserveAspectCrop
-                 : root.imageFit === "fill" ? Image.Stretch : Image.PreserveAspectFit
-        asynchronous: true
-        source: root.type === "image" && root.item ? "file:///" + String(root.item.ref).replace(/\\/g, "/") : ""
-
-        // A single click previews the picture here; a double-click sends it
-        // to the monitor output, matching the media library's take gesture.
-        TapHandler {
-            acceptedButtons: Qt.LeftButton
-            onDoubleTapped: {
-                if (root.item)
-                    LiveOutputService.takeMedia(String(root.item.ref), String(root.item.name ?? ""))
-            }
-        }
-
-        // Still images also need an obvious take-to-monitor control in the
-        // centre preview, matching the play/take affordance on video previews.
-        Rectangle {
-            visible: root.item !== null
-                     && !(LiveOutputService.mediaOnAir
-                          && LiveOutputService.mediaPath === String(root.item.ref))
-            anchors.centerIn: parent
-            width: 64; height: 64; radius: 32
-            color: "#b0000000"
-            border.width: 2
-            border.color: Theme.accent
-            IconGlyph {
-                anchors.centerIn: parent
-                name: "play"
-                color: Theme.controlInk
-                fit: true
-                width: 26; height: 26
-            }
-            PositionHoverArea {
-                anchors.fill: parent
-                onClicked: {
-                    if (root.item)
-                        LiveOutputService.takeMedia(String(root.item.ref), String(root.item.name ?? ""))
-                }
-            }
-        }
-    }
-
     // ---- an overlay ----
     Item {
         visible: root.type === "overlay"
@@ -1459,213 +1404,24 @@ Item {
         }
     }
 
-    // ---- a video: the live frame + the on-air transport -----------------
-    Item {
-        id: mediaView
-        visible: root.type === "media" || root.type === "video"
-        anchors.fill: parent; anchors.margins: 16; anchors.topMargin: 56
-
-        readonly property string filePath: root.item ? String(root.item.ref) : ""
-        readonly property bool onAir: LiveOutputService.mediaOnAir
-                                      && LiveOutputService.mediaPath === filePath
-        readonly property bool isVideoFile: {
-            const e = filePath.substring(filePath.lastIndexOf(".") + 1).toLowerCase()
-            return ["mp4", "mov", "mkv", "avi", "webm", "m4v", "wmv"].indexOf(e) >= 0
-        }
-        // On air the shared live-media surface draws the file (see LiveMediaSurface); off air this is
-        // the file's poster.
-        readonly property url previewSource: onAir
-            ? ""
-            : "image://mediathumb/500/-1/" + encodeURIComponent(filePath)
-        readonly property bool playing: LiveOutputService.mediaState === "playing"
-
-        property int fitPulse: 0
-        Connections {
-            target: MediaLibraryService
-            function onFoldersChanged() { mediaView.fitPulse++ }
-        }
-        // While the file is on air, use the compositor's effective fit;
-        // otherwise use this file's optional override.
-        readonly property string storedFit: {
-            Deps.on(mediaView.fitPulse)
-            return MediaLibraryService.itemFit(mediaView.filePath)
-        }
-        readonly property string shownFit: mediaView.onAir ? LiveOutputService.mediaFit
-            : (mediaView.storedFit !== "" ? mediaView.storedFit : LiveOutputService.defaultMediaFit)
-        readonly property int previewFill: mediaView.shownFit === "cover" ? Image.PreserveAspectCrop
-                                            : mediaView.shownFit === "fill" ? Image.Stretch
-                                                                            : Image.PreserveAspectFit
-
-        // The media preview follows the saved file override or Outputs default.
-        Rectangle {
-            id: videoBox
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.top: parent.top
-            width: Math.min(parent.width, parent.height * 16 / 9)
-            height: Math.round(width * 9 / 16)
-            // Letterboxed media uses the preview surface, not a black box
-            // that appears around the image when it is taken to output.
-            color: root.cDarkest
-            radius: 4
-            clip: true
-
-            Image {
-                anchors.fill: parent
-                visible: !mediaView.onAir
-                source: mediaView.previewSource
-                // The picture laid out by ITS OWN fill, so the preview answers
-                // the same question the outputs do.
-                fillMode: mediaView.previewFill
-                cache: false
-                asynchronous: true
-            }
-
-            // On air: the one shared surface — GPU frames from the player that decodes the file
-            // (the provider path on a machine with no GPU).
-            LiveMediaSurface {
-                anchors.fill: parent
-                active: mediaView.onAir
-                fit: mediaView.shownFit
-            }
-
-            // Not on air: the centre overlay IS the take button.
-            Rectangle {
-                visible: !mediaView.onAir
-                anchors.centerIn: parent
-                width: 64; height: 64; radius: 32
-                color: "#b0000000"
-                border.width: 2
-                border.color: Theme.accent
-                IconGlyph {
-                    anchors.centerIn: parent
-                    name: "play"
-                    color: Theme.controlInk
-                    fit: true
-                    width: 26; height: 26
-                }
-                PositionHoverArea {
-                    anchors.fill: parent
-                    showCursor: false
-                    onClicked: {
-                        if (mediaView.isVideoFile)
-                            LiveOutputService.takeMedia(mediaView.filePath, root.item.name)
-                        else
-                            root.editRequested(mediaView.filePath)
-                    }
-                }
-            }
-        }
-
-        // ---- the transport (videos only; an on-air still shows just OFF AIR)
-        Column {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.top: videoBox.bottom
-            anchors.topMargin: 10
-            width: Math.min(videoBox.width, 560)
-            spacing: 8
-            visible: mediaView.isVideoFile
-
-            // Seek scrubber + time readout. mediaPosition pulses at the
-            // player's rate while playing — the scrubber tracks it.
-            Item {
-                id: seekBar
-                width: parent.width
-                height: 22
-
-                readonly property real frac: mediaView.onAir && LiveOutputService.mediaDuration > 0
-                    ? Math.max(0, Math.min(1, LiveOutputService.mediaPosition / LiveOutputService.mediaDuration)) : 0
-
-                // Track.
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width
-                    height: 4
-                    radius: 2
-                    color: Theme.toggleOffTrack
-                }
-                // Fill + thumb.
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width * seekBar.frac
-                    height: 4
-                    radius: 2
-                    color: Theme.accent
-                }
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    x: Math.max(0, parent.width * seekBar.frac - 6)
-                    width: 12; height: 12; radius: 6
-                    color: Theme.controlInk
-                    visible: mediaView.onAir
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    enabled: mediaView.onAir
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: (mouse) => LiveOutputService.mediaSeek(mouse.x / width)
-                }
-                Text {
-                    anchors.right: parent.right
-                    anchors.top: parent.bottom
-                    color: Theme.textMuted
-                    font.family: Theme.fontFamily; font.pixelSize: 11
-                    text: mediaView.onAir
-                        ? LiveOutputService.formatMediaTime(LiveOutputService.mediaPosition)
-                          + " / " + LiveOutputService.formatMediaTime(LiveOutputService.mediaDuration)
-                        : ""
-                }
-            }
-
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 10
-                Rectangle {
-                    visible: mediaView.onAir
-                    width: 34; height: 34; radius: 17
-                    color: Theme.chip
-                    IconGlyph {
-                        anchors.centerIn: parent
-                        name: mediaView.playing ? "pause" : "play"
-                        color: Theme.textPrimary
-                        fit: true; width: 15; height: 15
-                    }
-                    PositionHoverArea {
-                        anchors.fill: parent
-                        showCursor: false
-                        onClicked: LiveOutputService.mediaTogglePlay()
-                    }
-                }
-                Rectangle {
-                    visible: mediaView.onAir
-                    width: 34; height: 34; radius: 17
-                    color: Theme.chip
-                    IconGlyph {
-                        anchors.centerIn: parent
-                        name: LiveOutputService.mediaMuted ? "close" : "volume2"
-                        color: LiveOutputService.mediaMuted ? Theme.dangerLight : Theme.textPrimary
-                        fit: true; width: 15; height: 15
-                    }
-                    PositionHoverArea {
-                        anchors.fill: parent
-                        showCursor: false
-                        onClicked: LiveOutputService.mediaToggleMuted()
-                    }
-                }
-            }
-        }
+    // ---- any media: a picture, a video or sound file, a bus ----
+    CentreMediaPlayer {
+        visible: root.isMediaItem
+        item: root.isMediaItem ? root.item : null
+        anchors.fill: parent
+        onCloseRequested: root.closeRequested()
     }
 
     // ---- everything else: what it is ----
     Column {
-        visible: root.item !== null && root.type !== "show" && root.type !== "image" && root.type !== "overlay"
-                 && root.type !== "media" && root.type !== "video"
+        visible: root.item !== null && root.type !== "show" && root.type !== "overlay"
+                 && !root.isMediaItem
                  && !(root.type === "scripture" && scriptureView.ready)
         anchors.centerIn: parent
         spacing: 10
         IconGlyph {
             anchors.horizontalCenter: parent.horizontalCenter
-            name: root.type === "audio" ? "music" : root.type === "video" || root.type === "media" ? "play" : root.type === "scripture" ? "bible"
-                : root.type === "camera" ? "camera" : root.type === "pdf" ? "fileText" : "layoutDashboard"
+            name: root.type === "scripture" ? "bible" : root.type === "pdf" ? "fileText" : "layoutDashboard"
             color: Theme.textMuted; fit: true; width: 40; height: 40
         }
         Text {

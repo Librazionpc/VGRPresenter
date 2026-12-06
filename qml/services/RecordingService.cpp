@@ -9,6 +9,7 @@
 
 #include "modules/production/ProductionEngine.hpp"
 #include "modules/production/ProductionGraph.hpp"
+#include "modules/recording/QtRecordingContainer.hpp"
 #include "modules/recording/RecordingEngine.hpp"
 #include "modules/recording/RecordingTypes.hpp"
 #include "platform/PlatformAccessor.hpp"
@@ -17,9 +18,11 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
+#include <QTemporaryFile>
 #include <QThreadPool>
 #include <QTimer>
 
@@ -29,6 +32,8 @@ namespace bpr = bps::production;
 namespace {
 void toast(const QString &message, const QString &level = QStringLiteral("error"))
 {
+    // In the log too: a take that did not start must be explainable afterwards, not only while its notice was up.
+    qWarning("RecordingService: %s", qUtf8Printable(message));
     EventBus::instance().notify(message, level, QStringLiteral("Recording"),
                                 QStringLiteral("recording.transport"));
 }
@@ -46,10 +51,39 @@ QVariantMap storageToVariant(const rr::StorageInfo &info)
     };
 }
 
-std::string defaultRecordingDir(bool audioOnly = false)
+// The takes live in the app's own folder: <app>/recordings. Where the app cannot write there (a read-only install,
+// or inside a macOS app bundle, which a signed app must not change) they go with the user's data instead.
+// Touches the disk the first time: worker threads only.
+const std::string &appRecordingsRoot()
 {
-    return bps::platform::PlatformAccessor::Get().Paths().UserDataDir() + "/recording/" +
-           (audioOnly ? "audio" : "video");
+    static const std::string root = [] {
+        auto &paths = bps::platform::PlatformAccessor::Get().Paths();
+        const QString app = QDir::fromNativeSeparators(QString::fromStdString(paths.ExecutableDir()));
+        const QString beside = QDir::cleanPath(app + QStringLiteral("/recordings"));
+        if (!app.contains(QStringLiteral(".app/Contents/")) && QDir().mkpath(beside)) {
+            QTemporaryFile probe(beside + QStringLiteral("/.writable-XXXXXX"));
+            if (probe.open())
+                return beside.toStdString();
+        }
+        return paths.UserDataDir() + "/recordings";
+    }();
+    return root;
+}
+
+// Where a take goes when its preset names no folder: the folder chosen on Settings · Recording, else the app's own
+// recordings/video (picture) or recordings/audio (sound only). Worker threads only (see above).
+std::string takesFolder(const QString &chosen, bool audioOnly)
+{
+    if (!chosen.isEmpty())
+        return chosen.toStdString();
+    return appRecordingsRoot() + (audioOnly ? "/audio" : "/video");
+}
+
+QString chosenFolder(bool audioOnly)
+{
+    return SettingsService::instance()
+        .value(audioOnly ? QStringLiteral("recording.audioFolder") : QStringLiteral("recording.videoFolder"))
+        .toString().trimmed();
 }
 
 // Settings-map → engine profile. The screen's free-text fields (resolution,
@@ -75,8 +109,8 @@ rr::RecordingProfile profileFromSettings(const QVariantMap &settings)
         p.audioChannels = 2;
         p.encoderPreference = rr::EncoderKind::Software;   // no picture, so no picture encoder to pick
         p.priority = rr::RecordingPriority::Critical;
-        const QString folder = settings.value(QStringLiteral("outputFolder")).toString().trimmed();
-        p.directory = folder.isEmpty() ? defaultRecordingDir(true) : folder.toStdString();
+        // Empty = the preset names no folder: filled in by takesFolder() as the take starts.
+        p.directory = settings.value(QStringLiteral("outputFolder")).toString().trimmed().toStdString();
         return p;
     }
 
@@ -110,14 +144,9 @@ rr::RecordingProfile profileFromSettings(const QVariantMap &settings)
     p.audioBitrateKbps = aKbps > 0 ? aKbps : 192;
     p.audioChannels = 2;
 
-    const QString enc = settings.value(QStringLiteral("encoder")).toString();
-    // What the preset names is what the take gets: "Software" is the software encoder (not
-    // "whatever is best"), and only a preset with no encoder at all means Auto.
-    p.encoderPreference = enc == QLatin1String("NVENC")   ? rr::EncoderKind::NVENC
-                          : enc == QLatin1String("AMF")   ? rr::EncoderKind::AMF
-                          : enc == QLatin1String("QuickSync") ? rr::EncoderKind::QuickSync
-                          : enc == QLatin1String("Software")  ? rr::EncoderKind::Software
-                                                              : rr::EncoderKind::Auto;
+    // The media library picks the video encoder itself, so there is nothing to choose. A preset saved when the
+    // screen still offered encoder names carries one in "encoder"; asking the engine for it would refuse the take.
+    p.encoderPreference = rr::EncoderKind::Auto;
 
     p.multitrack = false;
     p.quality = rr::QualityPreset::Broadcast;
@@ -125,10 +154,7 @@ rr::RecordingProfile profileFromSettings(const QVariantMap &settings)
     p.segmentDurationMs = 0;       // single file per session (MKV recommended)
     p.priority = rr::RecordingPriority::Critical;   // protect the service
 
-    const QString folder = settings.value(QStringLiteral("outputFolder")).toString().trimmed();
-    p.directory = folder.isEmpty()
-        ? defaultRecordingDir()
-        : folder.toStdString();
+    p.directory = settings.value(QStringLiteral("outputFolder")).toString().trimmed().toStdString();   // as above
 
     return p;
 }
@@ -143,9 +169,12 @@ RecordingService::RecordingService(QObject *parent)
 
     connect(&SettingsService::instance(), &SettingsService::changed,
             this, [this] {
-                refreshStorage();
+                // (this fires for every setting: the folders are only looked up again when one of the two moved)
+                if (chosenFolder(false) != chosenVideo_ || chosenFolder(true) != chosenAudio_)
+                    refreshCapabilities();
+                else
+                    refreshStorage();
             });
-    refreshStorage();
     // The engine registers its encoders / containers while it boots, which is after
     // this singleton exists: ask now, and again when boot completes.
     connect(&EngineBridge::instance(), &EngineBridge::bootedChanged, this,
@@ -156,43 +185,45 @@ RecordingService::RecordingService(QObject *parent)
 void RecordingService::refreshCapabilities()
 {
     QPointer<RecordingService> guard(this);
-    QThreadPool::globalInstance()->start([this, guard] {
+    chosenVideo_ = chosenFolder(false);
+    chosenAudio_ = chosenFolder(true);
+    const QString video = chosenVideo_, audio = chosenAudio_;
+    const int ask = ++capabilityAsk_;   // two of these can finish out of order: only the latest one's answer counts
+    QThreadPool::globalInstance()->start([this, guard, video, audio, ask] {
         auto &rec = rr::RecordingEngine::Instance();
-        // The encoder list is the engine's own: Qt Multimedia picks a hardware encoder itself when it has one.
-        QStringList encoders;
-        for (const rr::EncoderKind kind : rec.DetectEncoders()) {
-            switch (kind) {
-            case rr::EncoderKind::NVENC: encoders << QStringLiteral("NVENC"); break;
-            case rr::EncoderKind::AMF: encoders << QStringLiteral("AMF"); break;
-            case rr::EncoderKind::QuickSync: encoders << QStringLiteral("QuickSync"); break;
-            case rr::EncoderKind::Software: encoders << QStringLiteral("Software"); break;
-            default: break;
-            }
-        }
         QStringList containers;
         for (const std::string &name : rec.ContainerNames())
             containers << QString::fromStdString(name).toUpper();
+        // Said under the preset's file type: here an MKV file may not be able to hold H.264.
+        QStringList withoutH264;
+        if (containers.contains(QStringLiteral("MKV")) && !rr::QtContainerTakesH264(rr::ContainerKind::MKV))
+            withoutH264 << QStringLiteral("MKV");
         const QString folder = QDir::toNativeSeparators(
-            QDir::cleanPath(QString::fromStdString(defaultRecordingDir())));
+            QDir::cleanPath(QString::fromStdString(takesFolder(video, false))));
         const QString audioFolder = QDir::toNativeSeparators(
-            QDir::cleanPath(QString::fromStdString(defaultRecordingDir(true))));
+            QDir::cleanPath(QString::fromStdString(takesFolder(audio, true))));
         // Both exist from the start, so the operator can find where takes will land.
         QDir().mkpath(folder);
         QDir().mkpath(audioFolder);
         if (!guard)
             return;
-        vgr::EngineWorker::onInterfaceThread(guard.data(), [this, encoders, containers, folder, audioFolder] {
-            if (encoders == availableEncoders_ && containers == availableContainers_
-                && folder == defaultFolder_ && audioFolder == defaultAudioFolder_)
+        vgr::EngineWorker::onInterfaceThread(guard.data(), [this, ask, containers, withoutH264, folder, audioFolder] {
+            if (ask != capabilityAsk_)
                 return;
-            availableEncoders_ = encoders;
-            availableContainers_ = containers;
-            defaultFolder_ = folder;
-            defaultAudioFolder_ = audioFolder;
-            qInfo("RecordingService: this machine records with encoders [%s], containers [%s]",
-                  qUtf8Printable(encoders.join(QStringLiteral(", "))),
-                  qUtf8Printable(containers.join(QStringLiteral(", "))));
-            emit capabilitiesChanged();
+            if (containers != availableContainers_ || withoutH264 != containersWithoutH264_
+                || folder != defaultFolder_ || audioFolder != defaultAudioFolder_) {
+                availableContainers_ = containers;
+                containersWithoutH264_ = withoutH264;
+                defaultFolder_ = folder;
+                defaultAudioFolder_ = audioFolder;
+                qInfo("RecordingService: this machine records containers [%s], without H.264 [%s]",
+                      qUtf8Printable(containers.join(QStringLiteral(", "))),
+                      qUtf8Printable(withoutH264.join(QStringLiteral(", "))));
+                qInfo("RecordingService: video takes go to %s, sound takes to %s",
+                      qUtf8Printable(folder), qUtf8Printable(audioFolder));
+                emit capabilitiesChanged();
+            }
+            refreshStorage();
         });
     });
 }
@@ -224,6 +255,8 @@ bool RecordingService::startPrimaryRecording()
 {
     auto *outputs = OutputListModel::instance();
     QString unpicked;   // the first Recording output that still has no preset
+    QString pausedNode;   // the first one that could record but is paused
+    QVariantMap pausedSettings;
     for (int r = 0; outputs && r < outputs->rowCount(); ++r) {
         const QModelIndex index = outputs->index(r);
         if (outputs->data(index, OutputListModel::KindRole).toString().toUpper()
@@ -238,10 +271,18 @@ bool RecordingService::startPrimaryRecording()
                 unpicked = name;
             continue;
         }
-        return startRecordingOn(
-            QStringLiteral("out:%1").arg(outputs->data(index, OutputListModel::IdRole).toString()),
-            preset.value(QStringLiteral("config")).toMap());
+        const QString node =
+            QStringLiteral("out:%1").arg(outputs->data(index, OutputListModel::IdRole).toString());
+        const QVariantMap settings = preset.value(QStringLiteral("config")).toMap();
+        if (outputs->data(index, OutputListModel::EnabledRole).toBool())
+            return startRecordingOn(node, settings);
+        if (pausedNode.isEmpty()) {
+            pausedNode = node;
+            pausedSettings = settings;
+        }
     }
+    if (!pausedNode.isEmpty())
+        return startRecordingOn(pausedNode, pausedSettings);   // which says why it cannot
     toast(unpicked.isEmpty()
               ? QStringLiteral("There is no Recording output yet — add one in Settings · Routing "
                                "(Outputs +), picking a recording preset made in Settings · Recording.")
@@ -256,13 +297,31 @@ bool RecordingService::startRecordingOn(const QString &nodeId, const QVariantMap
     const QString node = nodeId.trimmed();
     if (node.isEmpty())
         return false;
+    // A paused Recording output draws no picture of its own, so a take started on it
+    // would film the main screen instead of what its tile shows.
+    auto *outputs = OutputListModel::instance();
+    for (int r = 0; outputs && r < outputs->rowCount(); ++r) {
+        const QModelIndex index = outputs->index(r);
+        if (node != QStringLiteral("out:%1").arg(outputs->data(index, OutputListModel::IdRole).toString()))
+            continue;
+        if (outputs->data(index, OutputListModel::KindRole).toString().toUpper() == QLatin1String("REC")
+            && !outputs->data(index, OutputListModel::EnabledRole).toBool()) {
+            toast(QStringLiteral("“%1” is paused. Press play on its tile, then start recording.")
+                      .arg(outputs->data(index, OutputListModel::NameRole).toString()),
+                  QStringLiteral("warning"));
+            return false;
+        }
+    }
     return beginRecording(settings, node);
 }
 
 bool RecordingService::beginRecording(const QVariantMap &settings, const QString &nodeId)
 {
-    const rr::RecordingProfile profile = profileFromSettings(settings);
+    rr::RecordingProfile profile = profileFromSettings(settings);
     const QString pid = QStringLiteral("ui-program");
+    // THE PROFILE IS FILED UNDER THE ID IT IS STARTED BY. Without it the engine named it "profile_N" and the start
+    // looked for "ui-program": every recording started from the app ended in "profile not found".
+    profile.id = pid.toStdString();
     const QString stamp = QDateTime::currentDateTime().toString(Qt::ISODate);
     if (!pump_) {
         // A QTimer belongs to the thread that made it: created here, started on
@@ -271,9 +330,13 @@ bool RecordingService::beginRecording(const QVariantMap &settings, const QString
         pump_->setInterval(1000);
         connect(pump_, &QTimer::timeout, this, &RecordingService::pumpTick);
     }
+    const QString chosen = chosenFolder(profile.videoCodec == rr::VideoCodec::None);
     vgr::EngineWorker::instance().runOffThread(
-        [this, settings, profile, pid, stamp, nodeId] {
+        [this, settings, wanted = profile, chosen, pid, stamp, nodeId] {
         auto &rec = rr::RecordingEngine::Instance();
+        rr::RecordingProfile profile = wanted;
+        if (profile.directory.empty())
+            profile.directory = takesFolder(chosen, profile.videoCodec == rr::VideoCodec::None);
         const auto refuse = [this](const QString &message) {
             vgr::EngineWorker::onInterfaceThread(this, [message] {
                 toast(QStringLiteral("Recording refused: %1").arg(message));
@@ -298,8 +361,10 @@ bool RecordingService::beginRecording(const QVariantMap &settings, const QString
         }
 
         const QString directory = QString::fromStdString(profile.directory);
-        if (!QDir().mkpath(directory)) {
-            refuse(QStringLiteral("the folder %1 cannot be created").arg(directory));
+        // (the capability refresh may be making this very folder on another thread: what counts is that it is there)
+        if (!QDir().mkpath(directory) && !QDir(directory).exists()) {
+            refuse(QStringLiteral("the folder %1 cannot be used. Choose another one in Settings · Recording")
+                       .arg(QDir::toNativeSeparators(directory)));
             return;
         }
 
@@ -368,21 +433,62 @@ void RecordingService::stopRecording()
     if (!recording_)
         return;
     const QString id = recordingId_;
+    const QString file = status_.value(QStringLiteral("filePath")).toString();
     recordingId_.clear();
     recordingNode_.clear();
+    // Stopped as far as the operator is concerned: the file is finished on the worker, behind this.
+    recording_ = false;
+    paused_ = false;
     if (pump_)
         pump_->stop();
     emit recordingChanged();
-    vgr::EngineWorker::instance().runOffThread([this, id] {
+    vgr::EngineWorker::instance().runOffThread([this, id, file] {
         auto &rec = rr::RecordingEngine::Instance();
         auto r = rec.StopRecording(id.toStdString(), QStringLiteral("operator").toStdString());
-        vgr::EngineWorker::onInterfaceThread(this, [this, r] {
+        vgr::EngineWorker::onInterfaceThread(this, [this, r, file] {
             if (!r.ok())
                 toast(QStringLiteral("Stop failed: %1")
                           .arg(QString::fromStdString(r.error().message)));
+            else if (!file.isEmpty())   // WHERE IT WENT: the file the operator will go looking for
+                EventBus::instance().notify(tr("Saved “%1” in %2")
+                                                .arg(QFileInfo(file).fileName(),
+                                                     QDir::toNativeSeparators(QFileInfo(file).absolutePath())),
+                                            QStringLiteral("info"), tr("Recording"),
+                                            QStringLiteral("recording.saved"));
             refreshStatus();
             refreshStorage();
             emit recordingChanged();
+        });
+    });
+}
+
+void RecordingService::pauseRecording()
+{
+    setPausedOffThread(true);
+}
+
+void RecordingService::resumeRecording()
+{
+    setPausedOffThread(false);
+}
+
+void RecordingService::setPausedOffThread(bool pause)
+{
+    if (!recording_ || paused_ == pause)
+        return;
+    const QString id = recordingId_;
+    // Shown at once: the engine's answer (refreshStatus) confirms or corrects it.
+    paused_ = pause;
+    emit recordingChanged();
+    vgr::EngineWorker::instance().runOffThread([this, id, pause] {
+        auto &rec = rr::RecordingEngine::Instance();
+        auto r = pause ? rec.PauseRecording(id.toStdString()) : rec.ResumeRecording(id.toStdString());
+        vgr::EngineWorker::onInterfaceThread(this, [this, r, pause] {
+            if (!r.ok())
+                toast(QStringLiteral("%1 failed: %2")
+                          .arg(pause ? QStringLiteral("Pause") : QStringLiteral("Resume"),
+                               QString::fromStdString(r.error().message)));
+            refreshStatus();
         });
     });
 }
@@ -420,8 +526,12 @@ QString RecordingService::pickFolder(const QString &title)
 
 void RecordingService::refreshStorage()
 {
-    vgr::EngineWorker::instance().runOffThread([this] {
-        auto info = rr::RecordingEngine::Instance().GetStorageInfo();
+    // The disk the takes land on: the running one's, else where the next video take would go.
+    const QString take = recording_ ? status_.value(QStringLiteral("filePath")).toString() : QString();
+    const QString folder = defaultFolder_;
+    vgr::EngineWorker::instance().runOffThread([this, take, folder] {
+        const QString where = take.isEmpty() ? folder : QFileInfo(take).absolutePath();
+        auto info = rr::RecordingEngine::Instance().GetStorageInfo(where.toStdString());
         if (!info.ok())
             return;
         const QVariantMap next = storageToVariant(info.value());
@@ -478,35 +588,21 @@ void RecordingService::refreshStatus()
             }
         }
 
-        // Stream state from the graph: some output node holds a destination (a STREAM
-        // row whose preset has a server + key — RoutingService writes it).
-        bool streaming = false;
-        {
-            auto &graph = bpr::ProductionEngine::Instance().Graph();
-            for (const std::string &outId : graph.OutputIds()) {
-                const auto cfg = graph.GetOutputConfig(outId);
-                if (cfg.ok() && !cfg.value().networkTarget.empty()) {
-                    streaming = true;
-                    break;
-                }
-            }
-        }
-        if (streaming)
-            next.insert(QStringLiteral("streaming"), true);
-
-        vgr::EngineWorker::onInterfaceThread(this, [this, id, active, paused, gone, streaming, next] {
+        vgr::EngineWorker::onInterfaceThread(this, [this, id, active, paused, gone, next] {
             // The answer belongs to the session it was asked about: a stop whose
             // status was still in flight must not resurrect it.
             if (id != recordingId_)
                 return;
             recording_ = active;
             paused_ = paused;
-            streaming_ = streaming;
             if (gone) {
                 recordingId_.clear();
                 recordingNode_.clear();   // the session ended engine-side
             }
             status_ = next;
+            // Said HERE, when the answer is in: a caller that announced the change before it left the screens showing
+            // "recording" after a stop, until something else changed.
+            emit recordingChanged();
         });
     });
 }

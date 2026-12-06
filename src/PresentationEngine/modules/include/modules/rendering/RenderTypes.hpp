@@ -197,6 +197,7 @@ enum class ObjectKind : int {
     Countdown,
     Clock,
     Custom,
+    TimeFace,   // a design's clock or timer item
 };
 
 // ---------------------------------------------------------------------------

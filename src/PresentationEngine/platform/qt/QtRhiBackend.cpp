@@ -33,6 +33,7 @@
 #include "modules/rendering/RhiBackend.hpp"
 
 #include "core/logging/Logger.hpp"
+#include "core/threading/QtThread.hpp"
 #include "modules/rendering/RenderTypes.hpp"
 #include "platform/PlatformAccessor.hpp"
 
@@ -144,7 +145,8 @@ Pipe PipeFor(BlendMode m) {
 // ---------------------------------------------------------------------------------------------
 class GpuExecutor {
 public:
-    GpuExecutor() { thread_ = std::thread([this] { Loop(); }); }
+    // A Qt thread: QRhi makes Qt objects there, and a std::thread that has done so crashes as it ends.
+    GpuExecutor() { thread_ = QtThread([this] { Loop(); }); }
     ~GpuExecutor() { Stop(); }
     GpuExecutor(const GpuExecutor&) = delete;
     GpuExecutor& operator=(const GpuExecutor&) = delete;
@@ -158,7 +160,7 @@ public:
         if (thread_.joinable() && !OnThread()) thread_.join();
     }
 
-    bool OnThread() const { return std::this_thread::get_id() == thread_.get_id(); }
+    bool OnThread() const { return std::this_thread::get_id() == id_.load(); }
 
     template <class F>
     auto Run(F&& fn) -> decltype(fn()) {
@@ -177,6 +179,7 @@ public:
 
 private:
     void Loop() {
+        id_.store(std::this_thread::get_id());
         (void)platform::PlatformAccessor::Get().Threading().SetCurrentThreadName("gpu-rhi");
         // Same priority the render thread runs at: the GPU thread is on the frame's critical path.
         auto& threading = platform::PlatformAccessor::Get().Threading();
@@ -199,7 +202,8 @@ private:
     std::condition_variable cv_;
     std::deque<std::function<void()>> queue_;
     bool stop_ = false;
-    std::thread thread_;
+    std::atomic<std::thread::id> id_{};
+    QtThread thread_;
 };
 
 // A QOffscreenSurface belongs to the GUI thread (Qt: create and destroy it there), but the engine
@@ -737,19 +741,20 @@ private:
 
     // One quad = one command (the D3D11 backend's DrawQuad).
     void Quad(Plan& plan, int mode, const Rect& rect, const Rect& uv, const Color& color, float radius,
-              QRhiTexture* tex, BlendMode blend) const {
-        PushDraw(plan, mode, rect, uv, color, radius, tex, nullptr, PipeFor(blend), IRect{0, 0, frameWidth_, frameHeight_});
+              QRhiTexture* tex, BlendMode blend, float ring = 0.0f) const {
+        PushDraw(plan, mode, rect, uv, color, radius, tex, nullptr, PipeFor(blend), IRect{0, 0, frameWidth_, frameHeight_},
+                 0.0f, ring);
     }
 
     // The blend pass: composite the object against a copy of the frame under it (the D3D11 BlendQuad).
     void BlendQuad(Plan& plan, int shape, const Rect& rect, const Rect& uv, const Color& color, float radius,
-                   QRhiTexture* tex, BlendMode blend) const {
+                   QRhiTexture* tex, BlendMode blend, float ring = 0.0f) const {
         const IRect region = ClampScissor(rect);
         if (region.w <= 0 || region.h <= 0)
             return;
         PushCopy(plan, scratchB_.get());
         const float flags = static_cast<float>((tex ? 1 : 0) | (shape == kModeRounded ? 2 : 0));
-        PushDraw(plan, kModeBlend, rect, uv, color, radius, tex, scratchB_.get(), Pipe::Replace, region, 0.0f, 0.0f,
+        PushDraw(plan, kModeBlend, rect, uv, color, radius, tex, scratchB_.get(), Pipe::Replace, region, 0.0f, ring,
                  static_cast<float>(static_cast<int>(blend)), flags);
     }
 
@@ -846,14 +851,14 @@ private:
                 break;
             const Rect r = SnapRectToPixelEdges(cmd.rect);
             const BlendMode blend = static_cast<BlendMode>(cmd.blend);
-            const int shape = cmd.cornerRadius >= 0.5f ? kModeRounded : kModeSolid;
+            const int shape = (cmd.cornerRadius >= 0.5f || cmd.ringWidth > 0.0f) ? kModeRounded : kModeSolid;
             if (NeedsBlendPass(blend)) {
-                BlendQuad(plan, shape, r, Rect(0, 0, 0, 0), cmd.color, cmd.cornerRadius, nullptr, blend);
+                BlendQuad(plan, shape, r, Rect(0, 0, 0, 0), cmd.color, cmd.cornerRadius, nullptr, blend, cmd.ringWidth);
                 break;
             }
             // MULTIPLY needs the inverted form for shapes too (the D3D11 backend only inverts fills).
             Quad(plan, shape + (blend == BlendMode::Multiply ? kModeInvertAdd : 0), r, Rect(0, 0, 0, 0), cmd.color,
-                 cmd.cornerRadius, nullptr, blend);
+                 cmd.cornerRadius, nullptr, blend, cmd.ringWidth);
             break;
         }
         case DrawCommand::Type::PushEffect:

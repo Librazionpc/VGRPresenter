@@ -57,6 +57,8 @@ qreal levelFromDb(double db)
 
 double dbFromLevel(qreal level)
 {
+    if (level <= 0.0)
+        return -120.0;   // a closed fader is silent, not merely 60 dB down
     return kSilentDb + (level / 100.0) * (0.0 - kSilentDb);
 }
 
@@ -278,9 +280,13 @@ QString BusListModel::audioSourceNodeId(int rosterRow)
     AudioInputListModel *roster = AudioInputListModel::Instance();
     if (!roster)
         return {};
-    const QString id = roster->idForRow(rosterRow);
-    return id.isEmpty() ? QString()
-                        : QString::fromLatin1(kAudioSourcePrefix) + id;
+    return audioSourceNodeIdFor(roster->idForRow(rosterRow));
+}
+
+QString BusListModel::audioSourceNodeIdFor(const QString &stableId)
+{
+    return stableId.isEmpty() ? QString()
+                              : QString::fromLatin1(kAudioSourcePrefix) + stableId;
 }
 
 QString BusListModel::videoSourceNodeId(int rosterRow)

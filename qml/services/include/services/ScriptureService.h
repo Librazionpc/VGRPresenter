@@ -250,6 +250,7 @@ private:
     mutable int corpusGeneration_ = 0;
 
     mutable QVariantList biblesCache_;
+    mutable bool biblesLoaded_ = false;   // biblesCache_ is an answer, empty or not
     mutable bool biblesInFlight_ = false;
     mutable QHash<QString, QVariantList> booksCache_;      // bibleId -> outline
     mutable QSet<QString> booksInFlight_;

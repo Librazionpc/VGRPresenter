@@ -39,9 +39,10 @@ int ThumbnailCache::RoundSize(int requested) {
 
 std::string ThumbnailCache::CachePath(std::string_view mediaPath, int size, int step) const {
     auto& fs = platform::PlatformAccessor::Get().Filesystem();
+    // "v2": pictures cached before tall videos decoded correctly are made again.
     const std::string name = step < 0
-        ? std::format("{}-{}.png", MediaPathHash(mediaPath), size)
-        : std::format("{}-{}-f{}.png", MediaPathHash(mediaPath), size, step);
+        ? std::format("v2-{}-{}.png", MediaPathHash(mediaPath), size)
+        : std::format("v2-{}-{}-f{}.png", MediaPathHash(mediaPath), size, step);
     return fs.Join(cacheDir_, name);
 }
 

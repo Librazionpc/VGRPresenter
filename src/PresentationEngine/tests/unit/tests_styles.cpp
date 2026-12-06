@@ -179,6 +179,30 @@ void TestOutputStore() {
         }
     }
 
+    // DRAFT (saved switched off because the computer could not be expected to carry it) survives a save/reload and
+    // never rides along with an output that is on; a roster without it reads as an ordinary one.
+    {
+        std::vector<proj::StoredOutput> two;
+        proj::StoredOutput draft;
+        draft.id = "out-d";
+        draft.name = "Draft one";
+        draft.enabled = false;
+        draft.draft = true;
+        two.push_back(draft);
+        proj::StoredOutput on;
+        on.id = "out-n";
+        on.name = "On";
+        on.draft = true;   // (inconsistent on purpose: an output that is on is never a draft)
+        two.push_back(on);
+        CHECK(proj::OutputStore::Instance().Save(two).ok());
+        const auto reloaded = proj::OutputStore::Instance().Get();
+        CHECK(reloaded.size() == 2);
+        if (reloaded.size() == 2) {
+            CHECK(!reloaded[0].enabled && reloaded[0].draft);
+            CHECK(reloaded[1].enabled && !reloaded[1].draft);
+        }
+    }
+
     // Overwrite: the second save replaces the first (one roster document).
     std::vector<proj::StoredOutput> smaller;
     proj::StoredOutput c;
@@ -682,20 +706,25 @@ void TestBlankCarrierCompositorPixels() {
     struct Case {
         const char* name;
         bool withContent;
-        int templateKind;      // 0 none | 1 slab | 2 band | 3 slab over-feed | 4 band under-feed | 5 panel pair
+        int templateKind;      // 0 none | 1 slab | 2 band | 3 slab under-feed | 4 band under-feed | 5 panel pair
+                               // 6 text-item pair | 7 see-through slab | 8 slab at 25% item opacity
         bool mediaVisible;
         bool bandOnTop;
         bool bandHidden;
-        bool pairHidden;
+        bool pairOnTop;
     };
+    // THE DESIGN IS FINAL: a template's boxes are drawn over the feed in their own colour and see-through,
+    // however much of the screen they fill. Only "underVideo": true in the design puts one behind.
     const Case cases[] = {
         { "blank carrier", false, 0, true, false, false, false },
         { "blank carrier + slab template", false, 1, true, false, false, false },
-        { "carrier + content + slab template", true, 1, true, false, false, false },
-        { "carrier + content + panel pair", true, 5, true, false, false, true },
-        { "carrier + content + text-item pair", true, 6, true, false, false, true },
+        { "carrier + content + solid slab template", true, 1, false, false, false, false },
+        { "carrier + content + see-through slab", true, 7, true, false, false, false },
+        { "carrier + content + slab at 25% opacity", true, 8, true, false, false, false },
+        { "carrier + content + panel pair", true, 5, false, false, false, true },
+        { "carrier + content + text-item pair", true, 6, false, false, false, true },
         { "carrier + content + band template", true, 2, true, true, false, false },
-        { "carrier + content + slab over-feed", true, 3, false, false, false, false },
+        { "carrier + content + slab under-feed", true, 3, true, false, false, false },
         { "carrier + content + band under-feed", true, 4, true, false, true, false },
     };
     for (const Case& c : cases) {
@@ -711,13 +740,20 @@ void TestBlankCarrierCompositorPixels() {
         else if (c.templateKind == 2)
             caseStyle.templateBlocks = bandTemplate();
         else if (c.templateKind == 3)
-            caseStyle.templateBlocks = slabWithMeta("{\"underVideo\":false}");
+            caseStyle.templateBlocks = slabWithMeta("{\"underVideo\":true}");
         else if (c.templateKind == 4)
             caseStyle.templateBlocks = bandTemplate("{\"underVideo\":true}");
         else if (c.templateKind == 5)
             caseStyle.templateBlocks = panelPairTemplate(false);
         else if (c.templateKind == 6)
             caseStyle.templateBlocks = panelPairTemplate(true);
+        else if (c.templateKind == 7 || c.templateKind == 8) {
+            caseStyle.templateBlocks = slabTemplate();
+            if (c.templateKind == 7)
+                caseStyle.templateBlocks.front().style.backgroundColor = "#40000000";
+            else
+                caseStyle.templateBlocks.front().style.opacity = 0.25;
+        }
 
         p::SceneBuilder builder;
         setMedia(true);
@@ -768,14 +804,12 @@ void TestBlankCarrierCompositorPixels() {
                               << ": an underVideo band was painted over the feed ("
                               << band << " band pixels)\n";
             }
-            // A covering leading run is the design's background WHOLE — none of
-            // its panels may end up drawn over the live feed.
-            if (c.pairHidden) {
-                CHECK(pair == 0);
-                if (pair != 0)
+            // Panels that fill the screen between them are still the design: drawn over the feed.
+            if (c.pairOnTop) {
+                CHECK(pair > 0);
+                if (pair == 0)
                     std::cout << "[blank-carrier] " << c.name
-                              << ": a background panel is painted over the feed ("
-                              << pair << " panel pixels)\n";
+                              << ": the design's panels went missing under the video layer\n";
             }
             (void)red;
         }
@@ -1543,6 +1577,241 @@ void TestBlockCornerRadius() {
             CHECK(isBlack(corner));
         }
         (void)engine.DestroyScene(squareScene.value());
+    }
+
+    // BORDERS reach the engine's picture (NDI, recordings, streams), as the screen windows draw them: a line
+    // inside the item's edge that follows its corners, with or without a fill.
+    const auto bordered = [](p::ContentBlock b, double width, const char* color) {
+        b.style.borderEnabled = true;
+        b.style.borderWidth = width;
+        b.style.borderColor = color;
+        return b;
+    };
+    p::Slide lined = slide;
+    lined.id = "cr-3";
+    p::ContentBlock plate = bordered(band, 8, "#ff0000");           // square corners, solid fill
+    plate.style.cornerRadius = 0;
+    p::ContentBlock outline = bordered(boxed, 8, "#00ff00");        // rounded, no fill
+    outline.style.backgroundColor = "transparent";
+    outline.text = "a";
+    p::ContentBlock disc = bordered(band, 6, "#ff0000");            // a circle in a taller box
+    disc.id = "disc";
+    disc.x = 660; disc.width = 90;
+    disc.style.backgroundColor = "#0000ff";
+    disc.style.cornerRadius = 0;
+    disc.metaJson = R"({"shapeType":"circle"})";
+    p::ContentBlock veil = bordered(band, 8, "#80ff0000");          // see-through border on a black fill
+    veil.id = "veil";
+    veil.y = 370; veil.width = 200; veil.height = 50;
+    veil.style.cornerRadius = 0;
+    lined.blocks = { plate, outline, disc, veil };
+    auto linedScene = builder.BuildSlideScene(pres, lined, style, engine);
+    CHECK(linedScene.ok());
+    if (!linedScene.ok())
+        return;
+    auto linedImg = engine.Render(linedScene.value(), opts);
+    CHECK(linedImg.ok());
+    if (linedImg.ok() && !linedImg.value().empty()) {
+        const r::RgbaImage& lf = linedImg.value();
+        const auto px = [&lf](float stageX, float stageY, int dx = 0, int dy = 0) {
+            const int x = static_cast<int>(stageX / 754.0f * 1920.0f) + dx;
+            const int y = static_cast<int>(stageY / 428.0f * 1080.0f) + dy;
+            return r::Color::Unpack(lf.pixels[static_cast<size_t>(y) * lf.width + x]);
+        };
+        const auto isRed = [](const r::Color& c) { return c.r > 0.9f && c.g < 0.1f && c.b < 0.1f; };
+        const auto isGreen = [](const r::Color& c) { return c.g > 0.9f && c.r < 0.1f && c.b < 0.1f; };
+        const auto isBlue = [](const r::Color& c) { return c.b > 0.9f && c.r < 0.1f && c.g < 0.1f; };
+        // 8 stage px is 20 output px: the line is inside the edge, the fill inside the line.
+        CHECK(isRed(px(100, 110, 5)));
+        CHECK(isRed(px(100, 40, 5, 5)));
+        CHECK(isBlack(px(100, 110, 30)));
+        CHECK(isWhite(px(100, 110, -5)));
+        // No fill: the line alone, cut by the corner radius, and nothing in the middle.
+        CHECK(isGreen(px(654, 290, -5)));   // (the right side: the words start over the left one, as on screen)
+        CHECK(isGreen(px(377, 220, 0, 5)));
+        CHECK(isWhite(px(100, 220, 3, 3)));
+        CHECK(isWhite(px(377, 290)));
+        // The circle: its line, its fill, and the box's corners left clear.
+        CHECK(isBlue(px(705, 110)));
+        CHECK(isRed(px(660, 110, 5)));
+        CHECK(isWhite(px(660, 40, 5, 5)));
+        CHECK(isWhite(px(660, 65, 8, 8)));
+        // A see-through line shows what is behind the item, not the item's own fill.
+        const r::Color tinted = px(100, 395, 5);
+        CHECK(tinted.r > 0.9f && tinted.g > 0.35f && tinted.g < 0.65f);
+        CHECK(isBlack(px(200, 395)));
+    }
+    (void)engine.DestroyScene(linedScene.value());
+
+    // THE OTHER SHAPES reach the engine's picture as the screen windows draw them: a line is a bar across the
+    // middle; a triangle, arrow, star and hexagon are that symbol in the item's colour - never a filled box.
+    p::Slide figures = slide;
+    figures.id = "cr-4";
+    p::ContentBlock bar = band;
+    bar.id = "bar";
+    bar.style.cornerRadius = 0;
+    bar.style.backgroundColor = "#0000ff";
+    bar.metaJson = R"({"shapeType":"line"})";
+    figures.blocks = { bar };
+    const char* symbols[] = { "triangle", "arrow", "star", "hexagon" };
+    for (int i = 0; i < 4; ++i) {
+        p::ContentBlock s = bar;
+        s.id = symbols[i];
+        s.x = 40 + i * 175; s.y = 220; s.width = 150; s.height = 150;
+        s.metaJson = std::string(R"({"shapeType":")") + symbols[i] + "\"}";
+        figures.blocks.push_back(s);
+    }
+    auto figureScene = builder.BuildSlideScene(pres, figures, style, engine);
+    CHECK(figureScene.ok());
+    if (!figureScene.ok())
+        return;
+    auto figureImg = engine.Render(figureScene.value(), opts);
+    CHECK(figureImg.ok());
+    if (figureImg.ok() && !figureImg.value().empty()) {
+        const r::RgbaImage& ff = figureImg.value();
+        const auto at4 = [&ff](float stageX, float stageY) {
+            return r::Color::Unpack(ff.pixels[static_cast<size_t>(stageY / 428.0f * 1080.0f) * ff.width
+                                              + static_cast<size_t>(stageX / 754.0f * 1920.0f)]);
+        };
+        const auto blueInk = [](const r::Color& c) { return c.b > 0.9f && c.r < 0.5f && c.g < 0.5f; };
+        CHECK(blueInk(at4(377, 110)));        // the line, across the middle of its box...
+        CHECK(isWhite(at4(377, 60)));         // ...and nothing above or below it
+        CHECK(isWhite(at4(377, 160)));
+        for (int i = 0; i < 4; ++i) {
+            const float left = 40.0f + i * 175.0f;
+            int ink = 0, samples = 0;
+            for (float y = 222; y < 368; y += 2)
+                for (float x = left + 2; x < left + 148; x += 2, ++samples)
+                    if (blueInk(at4(x, y))) ++ink;
+            CHECK(ink > samples / 100);                  // a symbol is there...
+            CHECK(ink < samples / 2);                    // ...and it is not the whole box
+            CHECK(isWhite(at4(left + 3, 223)));
+            CHECK(isWhite(at4(left + 147, 367)));
+        }
+    }
+    (void)engine.DestroyScene(figureScene.value());
+}
+
+// A design's clock and timer reach the engine's picture (NDI, recordings, streams) - they were drawn on the
+// screens only - and the picture says when it next has to be made again.
+void TestClockAndTimerBlocks() {
+    r::RenderEngine& engine = r::RenderEngine::Instance();
+    CHECK(engine.Initialize().ok());
+    CHECK(engine.SetBackend("software").ok());
+
+    p::Presentation pres;
+    pres.id = "pres-time";
+    p::Slide slide;
+    slide.id = "time-1";
+
+    p::ContentBlock clock;
+    clock.id = "clock";
+    clock.kind = "clock";
+    clock.x = 40; clock.y = 40; clock.width = 300; clock.height = 120;
+    clock.style.backgroundColor = "#000000";
+    clock.metaJson = R"({"color":"#00ff00","format":"24","showSeconds":true,"showDate":true})";
+    p::ContentBlock timer;
+    timer.id = "timer";
+    timer.kind = "timer";
+    timer.x = 400; timer.y = 40; timer.width = 300; timer.height = 120;
+    timer.style.backgroundColor = "transparent";
+    timer.metaJson = R"({"mode":"countdown","durationSeconds":300})";   // never started: it rests
+    p::ContentBlock dial;
+    dial.id = "dial";
+    dial.kind = "clock";
+    dial.x = 300; dial.y = 220; dial.width = 160; dial.height = 160;
+    dial.style.backgroundColor = "transparent";
+    dial.metaJson = R"({"style":"analog","color":"#ff0000"})";
+    slide.blocks = { clock, timer, dial };
+
+    p::SceneBuilder builder;
+    p::OutputStyleSpec style;
+    style.templateKey = "fullscreen";
+    style.backgroundColor = "#ffffff";
+    auto built = builder.BuildSlideScene(pres, slide, style, engine);
+    CHECK(built.ok());
+    if (!built.ok())
+        return;
+
+    r::RenderOptions opts;
+    opts.capture = true;
+    opts.distribute = false;
+    const auto epochMs = [] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch()).count();
+    };
+    engine.ResetTimeFaceChange();
+    CHECK(engine.NextTimeFaceChangeMs() == INT64_MAX);
+    const int64_t before = epochMs();
+    auto first = engine.Render(built.value(), opts);
+    CHECK(first.ok());
+    if (!first.ok() || first.value().empty()) {
+        (void)engine.DestroyScene(built.value());
+        return;
+    }
+    // The running clock is due again at the next second.
+    CHECK(engine.NextTimeFaceChangeMs() > before);
+    CHECK(engine.NextTimeFaceChangeMs() <= epochMs() + 1000);
+
+    const r::RgbaImage a = first.value();
+    // Pixels inside a stage rectangle that satisfy `is`.
+    const auto count = [](const r::RgbaImage& f, float x, float y, float w, float h, auto is) {
+        int n = 0;
+        for (int py = static_cast<int>(y / 428.0f * 1080.0f); py < static_cast<int>((y + h) / 428.0f * 1080.0f); ++py)
+            for (int px = static_cast<int>(x / 754.0f * 1920.0f); px < static_cast<int>((x + w) / 754.0f * 1920.0f); ++px)
+                if (is(r::Color::Unpack(f.pixels[static_cast<size_t>(py) * f.width + px]))) ++n;
+        return n;
+    };
+    const auto white = [](const r::Color& c) { return c.r > 0.9f && c.g > 0.9f && c.b > 0.9f; };
+    const auto green = [](const r::Color& c) { return c.g > 0.5f && c.r < 0.2f && c.b < 0.2f; };
+    const auto red = [](const r::Color& c) { return c.r > 0.9f && c.g < 0.1f && c.b < 0.1f; };
+    const auto black = [](const r::Color& c) { return c.r < 0.02f && c.g < 0.02f && c.b < 0.02f; };
+    const auto plate = [](const r::Color& c) {
+        return std::abs(c.r - 18 / 255.0f) < 0.02f && std::abs(c.g - 19 / 255.0f) < 0.02f
+               && std::abs(c.b - 26 / 255.0f) < 0.02f;
+    };
+    const auto purple = [](const r::Color& c) { return c.b > 0.7f && c.r > 0.4f && c.g > 0.35f && c.g < 0.75f; };
+    // The digital clock: its black plate, green digits and a date under them; the slide around it untouched.
+    CHECK(count(a, 44, 44, 20, 20, black) > 0);
+    CHECK(count(a, 40, 40, 300, 120, green) > 200);
+    CHECK(count(a, 40, 110, 300, 30, [](const r::Color& c) { return c.g > 0.2f && c.r < 0.2f && c.b < 0.2f; }) > 20);
+    CHECK(count(a, 40, 20, 300, 16, white) == count(a, 40, 20, 300, 16, [](const r::Color&) { return true; }));
+    // The timer with no fill of its own: the dark plate and the count on it.
+    CHECK(count(a, 406, 46, 20, 20, plate) > 0);
+    CHECK(count(a, 400, 40, 300, 120, purple) > 200);
+    // The analog face with no background: a ring and hands in its colour, the slide showing through.
+    CHECK(count(a, 300, 220, 160, 160, red) > 300);
+    CHECK(count(a, 376, 296, 8, 8, red) > 0);                  // the pin in the middle
+    CHECK(count(a, 302, 222, 16, 16, white) > 0);
+
+    // A second later the clock reads differently while the resting timer does not.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    auto second = engine.Render(built.value(), opts);
+    CHECK(second.ok());
+    if (second.ok() && !second.value().empty()) {
+        const r::RgbaImage& b = second.value();
+        int clockMoved = 0, timerMoved = 0;
+        for (int py = 0; py < b.height / 2 - 40; ++py)
+            for (int px = 0; px < b.width; ++px) {
+                const size_t at = static_cast<size_t>(py) * b.width + px;
+                if (a.pixels[at] != b.pixels[at]) ++(px < b.width / 2 - 40 ? clockMoved : timerMoved);
+            }
+        CHECK(clockMoved > 0);
+        CHECK(timerMoved == 0);
+    }
+    (void)engine.DestroyScene(built.value());
+
+    // A picture with nothing that tells the time is never due.
+    p::Slide still = slide;
+    still.id = "time-2";
+    still.blocks = { timer };
+    auto stillScene = builder.BuildSlideScene(pres, still, style, engine);
+    CHECK(stillScene.ok());
+    if (stillScene.ok()) {
+        engine.ResetTimeFaceChange();
+        CHECK(engine.Render(stillScene.value(), opts).ok());
+        CHECK(engine.NextTimeFaceChangeMs() == INT64_MAX);
+        (void)engine.DestroyScene(stillScene.value());
     }
 }
 

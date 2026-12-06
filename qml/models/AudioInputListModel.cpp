@@ -7,6 +7,8 @@
 #include "services/SettingsService.h"
 #include "platform/PlatformAccessor.hpp"
 #include "modules/audio/AudioEngine.hpp"
+#include "modules/production/AudioMixer.hpp"
+#include "modules/production/EffectRack.hpp"
 #include "modules/production/ProductionEngine.hpp"
 #include "modules/production/ProductionTypes.hpp"
 
@@ -17,15 +19,21 @@
 #include <QJsonObject>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
+#include <vector>
 
-// The engine plays and captures a source by its row id, so each row's chosen device
-// name goes to the engine whenever it changes (empty removes the binding).
+// The engine plays and captures a source by its GRAPH NODE id, so each row's chosen device
+// name goes to the engine whenever it changes (empty removes the binding). Filed under the bare
+// row id ("a1") the engine never found it ("asrc:a1"): no microphone was ever opened, and the
+// speakers and recordings it was wired to got silence. Only a device row names a capture device.
 static void publishDeviceName(const AudioInputItem &item)
 {
-    bps::audio::AudioEngine::Instance().SetSourceDevice(item.id.toStdString(),
-                                                        item.sublabel.trimmed().toStdString());
+    const bool device = item.kind == QLatin1String("device");
+    bps::audio::AudioEngine::Instance().SetSourceDevice(
+        BusListModel::audioSourceNodeIdFor(item.id).toStdString(),
+        device ? item.sublabel.trimmed().toStdString() : std::string());
 }
 
 // The one instance, for C++ AND QML — see the header for why this is eager.
@@ -73,20 +81,33 @@ static QVariantList routingVariant(const QList<QList<int>> &routes)
 
 QList<AudioEffect> AudioInputListModel::defaultEffects()
 {
+    const QList<qreal> flat(bps::production::rack::kEqBands, 0.0);
     return {
-        { QStringLiteral("gain"),        QStringLiteral("Gain"),        true,  6,   -24, 24,  QStringLiteral(" dB") },
-        { QStringLiteral("eq"),          QStringLiteral("Equalizer"),   true,  3,   1,   5,   QStringLiteral("-band") },
-        { QStringLiteral("compressor"),  QStringLiteral("Compressor"),  true,  3,   1,   10,  QStringLiteral(":1") },
-        { QStringLiteral("reverb"),      QStringLiteral("Reverb"),      true,  24,  0,   100, QStringLiteral("%") },
-        { QStringLiteral("limiter"),     QStringLiteral("Limiter"),     false, -1,  -24, 0,   QStringLiteral(" dB") },
-        { QStringLiteral("noiseGate"),   QStringLiteral("Noise Gate"),  false, -50, -80, 0,   QStringLiteral(" dB") },
-        { QStringLiteral("delay"),       QStringLiteral("Delay"),       false, 120, 0,   500, QStringLiteral(" ms") },
+        // A new microphone is heard as it is: every effect starts off, and its value is
+        // what it begins at once the operator switches it on.
+        { QStringLiteral("gain"), QStringLiteral("Gain"), false, 6, -24, 24, QStringLiteral(" dB"),
+          QStringLiteral("Level"), QStringLiteral("Makes this sound louder or quieter."), {} },
+        { QStringLiteral("eq"), QStringLiteral("Equalizer"), false, 3, 1, 5, QStringLiteral("-band"),
+          QStringLiteral("Bands"), QStringLiteral("Turns the low, middle and high parts of the sound up or down."), flat },
+        { QStringLiteral("compressor"), QStringLiteral("Compressor"), false, 3, 1, 10, QStringLiteral(":1"),
+          QStringLiteral("Ratio"), QStringLiteral("Evens out loud and quiet moments by holding down the loud ones."), {} },
+        { QStringLiteral("reverb"), QStringLiteral("Reverb"), false, 24, 0, 100, QStringLiteral("%"),
+          QStringLiteral("Amount"), QStringLiteral("Adds the sound of a room."), {} },
+        { QStringLiteral("limiter"), QStringLiteral("Limiter"), false, -1, -24, 0, QStringLiteral(" dB"),
+          QStringLiteral("Ceiling"), QStringLiteral("Never lets the sound go above this level."), {} },
+        { QStringLiteral("noiseGate"), QStringLiteral("Noise Gate"), false, -50, -80, 0, QStringLiteral(" dB"),
+          QStringLiteral("Threshold"), QStringLiteral("Silences hiss and hum that is quieter than this level."), {} },
+        // The key stays "delay" (saved settings use it); on screen it is an echo, so it
+        // is not mistaken for the Delay that holds a source back.
+        { QStringLiteral("delay"), QStringLiteral("Echo"), false, 120, 0, 500, QStringLiteral(" ms"),
+          QStringLiteral("Time"), QStringLiteral("Repeats the sound once, this long after."), {} },
     };
 }
 
-static QVariantMap effectToVariant(const AudioEffect &effect)
+QVariantMap AudioInputListModel::effectToVariant(const AudioEffect &effect)
 {
-    return {
+    namespace rack = bps::production::rack;
+    QVariantMap map {
         { "key", effect.key },
         { "label", effect.label },
         { "enabled", effect.enabled },
@@ -94,7 +115,96 @@ static QVariantMap effectToVariant(const AudioEffect &effect)
         { "minValue", effect.minValue },
         { "maxValue", effect.maxValue },
         { "suffix", effect.suffix },
+        { "paramLabel", effect.paramLabel },
+        { "hint", effect.hint },
     };
+    if (effect.eqGains.isEmpty())
+        return map;
+
+    QVariantList gains, labels, slotsPerCount;
+    for (qreal gain : effect.eqGains)
+        gains.append(gain);
+    for (double hz : rack::kEqFrequenciesHz)
+        labels.append(hz >= 1000.0 ? QStringLiteral("%1 kHz").arg(hz / 1000.0)
+                                   : QStringLiteral("%1 Hz").arg(hz));
+    for (int count = 1; count <= rack::kEqBands; ++count) {
+        QVariantList used;
+        for (int slot : rack::EqSlots(count))
+            used.append(slot);
+        slotsPerCount.append(QVariant(used));
+    }
+    map.insert(QStringLiteral("gains"), gains);
+    map.insert(QStringLiteral("bandLabels"), labels);
+    map.insert(QStringLiteral("bandSlots"), slotsPerCount);
+    return map;
+}
+
+QJsonArray AudioInputListModel::effectsToJson(const QList<AudioEffect> &effects)
+{
+    QJsonArray list;
+    for (const AudioEffect &e : effects) {
+        QJsonObject row { { "key", e.key }, { "enabled", e.enabled }, { "value", e.value } };
+        if (!e.eqGains.isEmpty()) {
+            QJsonArray gains;
+            for (qreal gain : e.eqGains)
+                gains.append(gain);
+            row.insert(QStringLiteral("gains"), gains);
+        }
+        list.append(row);
+    }
+    return list;
+}
+
+// Restored over the DEFAULT template, so an effect added in code later keeps its
+// range and words, and one the save does not mention keeps its starting state.
+void AudioInputListModel::applyEffectsJson(const QJsonValue &saved, QList<AudioEffect> &effects)
+{
+    const QJsonArray list = saved.toArray();
+    for (const QJsonValue &entry : list) {
+        const QJsonObject row = entry.toObject();
+        for (AudioEffect &e : effects) {
+            if (e.key != row.value(QStringLiteral("key")).toString())
+                continue;
+            e.enabled = row.value(QStringLiteral("enabled")).toBool(e.enabled);
+            e.value = std::clamp(row.value(QStringLiteral("value")).toDouble(e.value),
+                                 e.minValue, e.maxValue);
+            const QJsonArray gains = row.value(QStringLiteral("gains")).toArray();
+            for (int slot = 0; slot < e.eqGains.size() && slot < gains.size(); ++slot)
+                e.eqGains[slot] = std::clamp(gains.at(slot).toDouble(),
+                                             -bps::production::rack::kEqMaxGainDb,
+                                             bps::production::rack::kEqMaxGainDb);
+        }
+    }
+}
+
+bool AudioInputListModel::changeEffectValue(QList<AudioEffect> &effects, const QString &key,
+                                            qreal value)
+{
+    for (AudioEffect &e : effects) {
+        if (e.key != key)
+            continue;
+        const qreal next = std::clamp(std::round(value), e.minValue, e.maxValue);
+        if (e.value == next)
+            return false;
+        e.value = next;
+        return true;
+    }
+    return false;
+}
+
+bool AudioInputListModel::changeEqGain(QList<AudioEffect> &effects, int slot, qreal gainDb)
+{
+    for (AudioEffect &e : effects) {
+        if (slot < 0 || slot >= e.eqGains.size())
+            continue;
+        const qreal next = std::clamp(std::round(gainDb), -bps::production::rack::kEqMaxGainDb,
+                                      bps::production::rack::kEqMaxGainDb);
+        if (e.eqGains[slot] == next)
+            return false;
+        e.eqGains[slot] = next;
+        return true;
+    }
+    return false;
 }
 
 AudioInputListModel::AudioInputListModel(QObject *parent)
@@ -319,6 +429,7 @@ void AudioInputListModel::setKind(int index, const QString &kind)
         return;
 
     m_inputs[index].kind = kind;
+    publishDeviceName(m_inputs[index]);
     const QModelIndex changed = this->index(index);
     emit dataChanged(changed, changed, { KindRole });
     scheduleSave();
@@ -397,10 +508,11 @@ void AudioInputListModel::pushEffectsOffThread(int index)
     const AudioInputItem &item = m_inputs.at(index);
     const qreal level = item.level;
     const bool muted = item.muted;
+    const int delayMs = item.delayMs;
     const QList<qreal> channelGains = item.channelGains;
     const QList<AudioEffect> effects = item.effects;
 
-    vgr::EngineWorker::instance().runOffThread([node, level, muted, channelGains, effects] {
+    vgr::EngineWorker::instance().runOffThread([node, level, muted, delayMs, channelGains, effects] {
         const std::string nodeStd = node.toStdString();
         auto &graph = bps::production::ProductionEngine::Instance().Graph();
         // Unrouted source: its node is never created (nodes appear with the
@@ -415,8 +527,8 @@ void AudioInputListModel::pushEffectsOffThread(int index)
         if (auto cur = graph.Volume(nodeStd); cur.ok())
             vol = cur.value();      // keep solo/pan; this model owns gain/mute
         // UI 0..100 → engine gain, the SAME mapping BusListModel's fader uses
-        // (0 = −60 dB silence, 100 = unity).
-        vol.gainDb = -60.0 + (level / 100.0) * 60.0;
+        // (0 = silent, 100 = unity, evenly in dB from −60; Db.faderGain draws it).
+        vol.gainDb = level > 0.0 ? -60.0 + (level / 100.0) * 60.0 : -120.0;
         vol.mute = muted;
         (void)graph.SetVolume(nodeStd, vol);
 
@@ -426,51 +538,30 @@ void AudioInputListModel::pushEffectsOffThread(int index)
                                 std::to_string(gain));
         }
 
+        (void)graph.SetMeta(nodeStd, bps::production::kDelayMeta, std::to_string(delayMs));
+
         // ---- Processing chain: rebuilt from the rack on every write ---------
-        (void)graph.ClearProcessing(nodeStd);
-        using PK = bps::production::ProcessKind;
-        for (const AudioEffect &e : effects) {
-            if (!e.enabled)
-                continue;
-            bps::production::ProcessingStage stage;
-            if (e.key == QLatin1String("gain")) {
-                // The rack's Gain is a trim in dB — the SAME domain as the fader.
-                stage.kind = PK::Gain;
-                stage.amount = e.value;
-            } else if (e.key == QLatin1String("eq")) {
-                // Bands 1..5 — the amount carries the band count.
-                stage.kind = PK::Eq;
-                stage.amount = e.value / 5.0;
-            } else if (e.key == QLatin1String("compressor")) {
-                // Ratio 1..10:1 — intensity as (ratio-1)/9 so 1:1 = 0, 10:1 = 1.
-                stage.kind = PK::Compressor;
-                stage.amount = std::clamp((e.value - 1.0) / 9.0, 0.0, 1.0);
-            } else if (e.key == QLatin1String("limiter")) {
-                // Ceiling -24..0 dBFS.
-                stage.kind = PK::Limiter;
-                stage.amount = std::clamp((e.value + 24.0) / 24.0, 0.0, 1.0);
-            } else if (e.key == QLatin1String("noiseGate")) {
-                // Threshold -80..0 dBFS.
-                stage.kind = PK::Gate;
-                stage.amount = std::clamp((e.value + 80.0) / 80.0, 0.0, 1.0);
-            } else if (e.key == QLatin1String("delay")) {
-                // 0..500 ms → the stage's seconds domain.
-                stage.kind = PK::Delay;
-                stage.amount = e.value / 1000.0;
-            } else if (e.key == QLatin1String("reverb")) {
-                // No reverb stage in the engine's ProcessKind set — carried as a
-                // named Custom stage so the intent survives the graph.
-                stage.kind = PK::Custom;
-                stage.custom = "reverb";
-                stage.amount = std::clamp(e.value / 100.0, 0.0, 1.0);
-            } else {
-                continue;
-            }
-            (void)graph.AddProcessing(nodeStd, stage);
-        }
+        writeProcessing(graph, nodeStd, effects);
         if (ownsEdit)
             (void)graph.CommitEdit();
     });
+}
+
+void AudioInputListModel::writeProcessing(bps::production::ProductionGraph &graph,
+                                          const std::string &node,
+                                          const QList<AudioEffect> &effects)
+{
+    namespace rack = bps::production::rack;
+    std::vector<rack::EffectSetting> settings;
+    for (const AudioEffect &e : effects) {
+        rack::EffectSetting setting { e.key.toStdString(), e.enabled, e.value, {} };
+        for (int slot = 0; slot < e.eqGains.size() && slot < rack::kEqBands; ++slot)
+            setting.eqGainsDb[slot] = e.eqGains.at(slot);
+        settings.push_back(setting);
+    }
+    (void)graph.ClearProcessing(node);
+    for (const bps::production::ProcessingStage &stage : rack::Chain(settings))
+        (void)graph.AddProcessing(node, stage);
 }
 
 void AudioInputListModel::setDelayMs(int index, int delayMs)
@@ -485,6 +576,7 @@ void AudioInputListModel::setDelayMs(int index, int delayMs)
     const QModelIndex changed = this->index(index);
     emit dataChanged(changed, changed, { DelayMsRole });
     scheduleSave();
+    pushEffectsOffThread(index);   // the mixer holds the source back by this
 }
 
 void AudioInputListModel::setChannels(int index, int channels)
@@ -598,12 +690,6 @@ QString AudioInputListModel::serializeRoster() const
             for (int b : cell) buses.append(b);
             routes.append(buses);
         }
-        QJsonArray effects;
-        for (const AudioEffect &e : it.effects) {
-            effects.append(QJsonObject{
-                { "key", e.key }, { "enabled", e.enabled }, { "value", e.value },
-            });
-        }
         rows.append(QJsonObject{
             { "id", it.id },
             { "name", it.name },
@@ -617,7 +703,7 @@ QString AudioInputListModel::serializeRoster() const
             { "trims", trims },
             { "routingAuto", it.routingAuto },
             { "routes", routes },
-            { "effects", effects },
+            { "effects", effectsToJson(it.effects) },
         });
     }
     return QString::fromUtf8(QJsonDocument(rows).toJson(QJsonDocument::Compact));
@@ -691,18 +777,8 @@ int AudioInputListModel::restoreRoster()
             for (const QJsonValue &b : cell.toArray()) buses.append(b.toInt());
             it.channelRoutes.append(buses);
         }
-        // Effects: enable/value restored over the DEFAULT template, so a
-        // future effect added in code keeps its range/label metadata.
         it.effects = defaultEffects();
-        const QJsonObject savedFx = o.value(QStringLiteral("effects")).toObject();
-        for (AudioEffect &e : it.effects) {
-            if (savedFx.contains(e.key)) {
-                const QJsonObject se = savedFx.value(e.key).toObject();
-                e.enabled = se.value(QStringLiteral("enabled")).toBool(e.enabled);
-                e.value = std::clamp(se.value(QStringLiteral("value")).toDouble(e.value),
-                                     e.minValue, e.maxValue);
-            }
-        }
+        applyEffectsJson(o.value(QStringLiteral("effects")), it.effects);
         if (it.id.isEmpty() || assigned.contains(it.id)) {
             while (assigned.contains(QStringLiteral("a%1").arg(nextId)))
                 ++nextId;
@@ -904,19 +980,24 @@ void AudioInputListModel::setEffectValue(int index, const QString &key, qreal va
 {
     if (index < 0 || index >= m_inputs.size())
         return;
-    AudioEffect *effect = findEffect(m_inputs[index].effects, key);
-    if (!effect)
+    if (!changeEffectValue(m_inputs[index].effects, key, value))
         return;
-
-    const qreal clamped = std::clamp(value, effect->minValue, effect->maxValue);
-    if (qFuzzyCompare(effect->value, clamped))
-        return;
-
-    effect->value = clamped;
     const QModelIndex changed = this->index(index);
     emit dataChanged(changed, changed, { EffectsRole });
     scheduleSave();
     pushEffectsOffThread(index);   // re-translate the whole chain (cheap)
+}
+
+void AudioInputListModel::setEqBand(int index, int slot, qreal gainDb)
+{
+    if (index < 0 || index >= m_inputs.size())
+        return;
+    if (!changeEqGain(m_inputs[index].effects, slot, gainDb))
+        return;
+    const QModelIndex changed = this->index(index);
+    emit dataChanged(changed, changed, { EffectsRole });
+    scheduleSave();
+    pushEffectsOffThread(index);
 }
 
 QVariantList AudioInputListModel::defaultEffectsTemplate() const

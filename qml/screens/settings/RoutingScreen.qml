@@ -10,6 +10,18 @@ Item {
     // A style card was double-clicked (or "Edit" chosen): the host opens the Styles page with THIS style's editor.
     signal styleEditRequested(string styleId)
 
+    // An output another page asked us to configure (a monitor tile's "Output settings"): its dialog opens as this page
+    // appears (or at once when the page is already up), then the host is told it was taken.
+    property int openOutputRow: -1
+    signal openOutputHandled()
+    function openRequestedOutput() {
+        if (root.openOutputRow < 0)
+            return
+        root.openEditOutput(root.openOutputRow)
+        root.openOutputHandled()
+    }
+    onOpenOutputRowChanged: Qt.callLater(root.openRequestedOutput)
+
     // ---- Rosters, with the revision bridge every settings screen uses: the
     // models' Q_INVOKABLE reads are not tracked by QML's binding system, so this
     // counter is the honest dependency, bumped by the models' own signals.
@@ -462,7 +474,36 @@ Item {
         root.outPresetId = String(o.presetId || "")
         root.outputDialogShown = true
     }
+    // CAN THIS COMPUTER CARRY IT? Asked while an output is being added or changed: it is counted together
+    // with every output that is switched on, from what the hardware view measured. It warns, and asks for a
+    // deliberate "Add anyway" — it never switches anything off.
+    readonly property var outCapacity: {
+        Deps.on(root.modelsRev)
+        Deps.on(CapacityService.revision)
+        if (!root.outputDialogShown)
+            return { level: "fine", message: "" }
+        return CapacityService.assess(root.outKind, root.outRes, root.outRefresh, root.outPresetId,
+                                      root.editOutputRow)
+    }
     function submitOutput() {
+        // MORE THAN THIS COMPUTER CAN CARRY: it is saved as a draft, switched off, so it takes nothing from the
+        // machine. An existing output is switched off BEFORE the new settings reach it.
+        const draft = root.outCapacity.level === "over"
+        if (draft && root.editOutputRow >= 0) {
+            const row = root.editOutputRow
+            const wasOn = OutputListModel.getOutput(row).isEnabled === true
+            const node = "out:" + String(OutputListModel.getOutput(row).id)
+            if (!OutputListModel.saveAsDraft(row)) {
+                EventBus.notify(qsTr("This is the only output that is on, so it cannot be saved as a draft. Pick lower settings."),
+                                "warning", qsTr("Outputs"), "outputs.capacity")
+                return
+            }
+            if (wasOn && root.takeNode === node)
+                RecordingService.stopRecording()
+        }
+        if (draft)
+            EventBus.notify(qsTr("Saved as a draft: it is switched off, so it takes nothing from this computer. Switch it on in Routing when there is room."),
+                            "warning", qsTr("Outputs"), "outputs.capacity")
         // A Recording / Streaming output is only a name and its preset.
         if (root.outIsPreset && root.editOutputRow >= 0) {
             if (root.outName !== "")
@@ -473,11 +514,19 @@ Item {
             RoutingService.refresh()
             return
         }
+        if (root.outIsPreset) {
+            const added = OutputListModel.rowCount()
+            OutputListModel.addScreen(root.outName, root.outKind, "", "", "none", draft)
+            OutputListModel.setPresetId(added, root.outPresetId)
+            root.outputDialogShown = false
+            RoutingService.refresh()
+            return
+        }
         const row = root.editOutputRow >= 0 ? root.editOutputRow
                                             : OutputListModel.rowCount()
         if (root.editOutputRow < 0)
             OutputListModel.addScreen(root.outName, root.outKind, root.outRes,
-                                      root.outRefresh, root.outPattern)
+                                      root.outRefresh, root.outPattern, draft)
         else if (root.outName !== "")
             OutputListModel.renameOutput(row, root.outName)
         // The rest are setters on a row that now exists, in the same order
@@ -543,10 +592,17 @@ Item {
         }
         if (k === "REC" || k === "STREAM") {
             root.addMenu = ""
+            const verdict = CapacityService.assess(k, "", "", String(entry.presetId || ""), -1)
+            // MORE THAN THIS COMPUTER CAN CARRY: it is added as a draft, switched off, and the operator is told why.
             const row = OutputListModel.rowCount()
-            OutputListModel.addScreen(String(entry.label || k), k, "", "")
+            OutputListModel.addScreen(String(entry.label || k), k, "", "", "none", verdict.level === "over")
             OutputListModel.setPresetId(row, String(entry.presetId || ""))
             RoutingService.refresh()
+            if (verdict.level === "over")
+                EventBus.notify(qsTr("Saved as a draft, switched off.") + " " + verdict.message,
+                                "warning", qsTr("Outputs"), "outputs.capacity")
+            if (verdict.level === "heavy")
+                EventBus.notify(verdict.message, "warning", qsTr("Outputs"), "outputs.capacity")
             return
         }
         root.openAddOutput(k)
@@ -555,6 +611,9 @@ Item {
     // ---- Card right-click ----------------------------------------------------
     property string menuKey: ""
     property int deleteOutputRow: -1
+    // The output waiting for "switch it on anyway?", and why it is asked (see toggleOutputEnabled).
+    property int switchOnRow: -1
+    property string switchOnMessage: ""
 
     function menuFor(key) {
         const layer = root.columnOf(key)
@@ -580,6 +639,13 @@ Item {
         }
         const row = Number(key.substring(4))
         const o = root.outputByRow(row)
+        // The speakers are the app's own: they are set up and switched, never deleted.
+        if (o && o.system)
+            return [
+                { id: "edit", label: qsTr("Edit speakers") },
+                { id: "toggleSpeakers", label: o.enabled === false
+                    ? qsTr("Turn speakers on") : qsTr("Turn speakers off") }
+            ]
         const gateItems = []
         if (o) {
             gateItems.push({ id: "toggleOverlay", label: o.showOverlay === false
@@ -661,11 +727,6 @@ Item {
         // from, and the wire is the setting. Nothing to edit, rename or delete.
         if (key.indexOf("gate:") === 0)
             return
-        if (layer === 3) {
-            const o = root.outputByRow(Number(key.substring(4)))
-            if (o && o.system)
-                return
-        }
         root.menuKey = key
         cardMenu.headerTitle = root.nodeName(key)
         cardMenu.headerSubtitle = root.nodeSummary(key)
@@ -687,8 +748,13 @@ Item {
                 root.styleEditRequested(styleId)
             else
                 root.sectionRequested("styles")
-        } else if (layer === 2 || layer === 3)
-            root.openEditOutput(Number(key.substring(4)))
+        } else if (layer === 2 || layer === 3) {
+            const o = root.outputByRow(Number(key.substring(4)))
+            if (o && o.system)
+                speakersDialog.openSettings()
+            else
+                root.openEditOutput(Number(key.substring(4)))
+        }
     }
 
     function actOnCard(id) {
@@ -722,6 +788,7 @@ Item {
             return
         }
         if (id === "edit") root.editNode(key)
+        else if (id === "toggleSpeakers") root.toggleOutputEnabled(rosterRow)
         else if (id === "editRecording") root.sectionRequested("recording")
         else if (id === "unwireVideo") RoutingService.assignBus(rosterRow, "video", -1)
         else if (id === "unwireAudio") RoutingService.assignBus(rosterRow, "audio", -1)
@@ -771,6 +838,18 @@ Item {
         if (output.system)
             RoutingService.setSpeakersEnabled(output.enabled !== true)
         else {
+            // Switching on more than this computer is likely to manage (a draft, as a rule) is asked first.
+            if (output.enabled !== true) {
+                const o = OutputListModel.getOutput(Number(output.row))
+                const verdict = CapacityService.assess(String(o.kind || ""), String(o.res || ""),
+                                                       String(o.refresh || ""), String(o.presetId || ""),
+                                                       Number(output.row))
+                if (verdict.level === "over") {
+                    root.switchOnMessage = String(verdict.message)
+                    root.switchOnRow = Number(output.row)
+                    return
+                }
+            }
             if (!OutputListModel.setEnabled(Number(output.row), output.enabled !== true)) {
                 EventBus.notify(qsTr("At least one output card must remain enabled."),
                                 "warning", qsTr("Outputs"), "outputs.lastEnabled")
@@ -1349,6 +1428,7 @@ Item {
     Component.onCompleted: {
         RoutingService.refresh()
         root.syncMeters()
+        Qt.callLater(root.openRequestedOutput)
     }
     // Only this page's own holds are released — a trip through Routing must not
     // silence a meter the Media pane or Audio & Video is still showing.
@@ -1729,7 +1809,7 @@ Item {
             const snap = root.meterSnapshotFor(data.sublabel)
             if (!snap || !snap.peaks || snap.peaks.length === 0)
                 continue
-            const fader = Math.max(0, Math.min(1, Number(data.level || 0) / 100))
+            const fader = Db.faderGain(data.level)
             for (let c = 0; c < 2; ++c) {
                 // A MONO tap has one peak for both sides, exactly as the pane
                 // reads it — not "left only".
@@ -1753,7 +1833,8 @@ Item {
             const snap = root.meterSnapshotFor(data.sublabel)
             if (!snap || !snap.peaks || snap.peaks.length === 0)
                 continue
-            const fader = Math.max(0, Math.min(1, Number(data.level || 0) / 100))
+            const fader = kind === "media" ? Math.max(0, Math.min(1, Number(data.level || 0) / 100))
+                                           : Db.faderGain(data.level)
             for (let c = 0; c < 2; ++c) {
                 const channel = snap.peaks.length === 1 ? 0 : c
                 if (channel >= snap.peaks.length)
@@ -1764,7 +1845,7 @@ Item {
                     mix[c] = level
             }
         }
-        const busLevel = Math.max(0, Math.min(1, Number(bus.level || 0) / 100))
+        const busLevel = Db.faderGain(bus.level)
         return [mix[0] * busLevel * BusListModel.channelGain(busRow, 0),
                 mix[1] * busLevel * BusListModel.channelGain(busRow, 1)]
     }
@@ -2511,8 +2592,9 @@ Item {
                         onGateToggled: (hoverKey, gate) => root.toggleCardGate(hoverKey, gate)
                         // The design's own empty state: a screen with nothing
                         // mapped to it says so instead of showing a dead picture.
-                        status: root.screenStatus(modelData)
-                        statusColor: root.screenStatusColor(modelData)
+                        // A draft says so here: this word is never cut, the line beside it is.
+                        status: modelData.draft === true ? qsTr("Draft") : root.screenStatus(modelData)
+                        statusColor: modelData.draft === true ? Theme.warning : root.screenStatusColor(modelData)
                         dropValid: root.dragging && root.dragFrom !== key
                                    && root.pairOk(root.dragFrom, root.dragKind, key)
                         dropInvalid: root.dragging && root.dragFrom !== key
@@ -2657,6 +2739,7 @@ Item {
                         height: root.cardH
 
                         nodeKey: key
+                        objectName: modelData.system === true ? "routingSpeakersCard" : ""
                         title: modelData.name
                         subtitle: root.sinkSubtitle(modelData)
                         iconName: root.sinkIcon(modelData)
@@ -2665,8 +2748,9 @@ Item {
                         enableToggle: true
                         outputEnabled: modelData.enabled !== false
                         onOutputEnabledToggled: (hoverKey) => root.toggleOutputEnabled(Number(hoverKey.substring(4)))
-                        status: root.sinkNeedsScreen(modelData) ? qsTr("no display")
-                                                              : root.receivesLabel(modelData)
+                        status: modelData.draft === true ? qsTr("Draft")
+                              : root.sinkNeedsScreen(modelData) ? qsTr("no display")
+                                                                : root.receivesLabel(modelData)
                         gateChips: !modelData.system
                         overlayOn: modelData.showOverlay !== false
                         mediaOn: modelData.showMedia !== false
@@ -2674,7 +2758,7 @@ Item {
                         // Outputs say WHAT is arriving as a compact badge, so the
                         // transport line beside the name is never cut for it.
                         statusBadge: true
-                        statusColor: root.sinkNeedsScreen(modelData) ? Theme.warning
+                        statusColor: modelData.draft === true || root.sinkNeedsScreen(modelData) ? Theme.warning
                                                                     : root.sinkStatusColor(modelData)
                         dropValid: root.dragging && root.dragFrom !== key
                                    && root.pairOk(root.dragFrom, root.dragKind, key)
@@ -3034,6 +3118,21 @@ Item {
         onDismissed: root.deleteOutputRow = -1
     }
 
+    ConfirmDialog {
+        id: switchOnDialog
+        objectName: "selfTestRoutingSwitchOnDialog"
+        shown: root.switchOnRow >= 0
+        title: qsTr("Switch this output on anyway?")
+        message: root.switchOnMessage
+        confirmLabel: qsTr("Switch on")
+        confirmVariant: "primary"
+        onConfirmed: {
+            OutputListModel.setEnabled(root.switchOnRow, true)
+            root.switchOnRow = -1
+        }
+        onDismissed: root.switchOnRow = -1
+    }
+
     // ---- Styles: the "Select Style" picker, reused from Outputs -------------
     // The picker Outputs' Style row used before it was removed (StylePickerModal),
     // so the canvas picks from the same roster the Styles page edits.
@@ -3064,6 +3163,8 @@ Item {
         }
     }
 
+    SpeakerSettingsDialog { id: speakersDialog }
+
     // ---- Configure an output: the Outputs page's own form, on the canvas ----
     ModalCard {
         id: outputDialog
@@ -3072,12 +3173,27 @@ Item {
         title: root.editOutputRow < 0 ? qsTr("Add output") : qsTr("Configure output")
         subtitle: root.outKind
         cardWidth: 780
-        saveText: root.editOutputRow < 0 ? qsTr("Add output") : qsTr("Save")
+        saveText: root.outCapacity.level === "over"
+                  ? qsTr("Save as draft")
+                  : (root.editOutputRow < 0 ? qsTr("Add output") : qsTr("Save"))
         onCancelled: {
             root.outputDialogShown = false
             root.editOutputRow = -1
         }
         onAccepted: root.submitOutput()
+
+        Text {
+            objectName: "selfTestOutputCapacity"
+            width: parent.width
+            visible: String(root.outCapacity.message || "") !== ""
+            text: String(root.outCapacity.message || "")
+                  + (root.outCapacity.level === "over"
+                     ? " " + qsTr("Saving keeps it as a draft: switched off until you switch it on.") : "")
+            wrapMode: Text.WordWrap
+            color: root.outCapacity.level === "over" ? Theme.dangerLight : Theme.warning
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.textSm
+        }
 
         SettingsField {
             width: parent.width
@@ -3123,6 +3239,7 @@ Item {
 
         ScreenForm {
             width: parent.width
+            visible: !root.outIsPreset
             name: root.outName
             type: root.outKind
             showType: false

@@ -97,8 +97,10 @@ HardwareReport BuildHardwareReport(const adaptive::HardwareInfo& hw, bool hardwa
     if (const std::string storage = StorageSummary(hw); !storage.empty())
         report.rows.push_back({ "storage", hw.storageIsSsd ? "Storage · SSD" : "Storage", storage, !StorageIsLow(hw) });
 
+    const adaptive::VideoEncoder* onCard = hw.video.OnGraphicsCard();
     report.rows.push_back({ "encoder", "Encoder",
-                            hardwareEncode ? std::format("{} available", EncoderName(hw.gpuName)) : std::string("Software encoding only"),
+                            hardwareEncode ? std::format("{} available", onCard ? onCard->label : EncoderName(hw.gpuName))
+                                           : std::string("Software encoding only"),
                             hardwareEncode });
 
     report.rows.push_back({ "audio", "Audio devices",
@@ -157,7 +159,9 @@ HardwareReport BuildHardwareReport(const adaptive::HardwareInfo& hw, bool hardwa
     if (!HasGpu(hw))
         warn("gpu", "No graphics card was found, so the main processor draws everything. Keep the preview turned off while you are live.");
     if (!hardwareEncode)
-        advise("encoder", "info", "No video-encoding hardware was found. Recording and streaming will use the main processor, which can slow other things down.");
+        advise("encoder", "info", hw.video.known && HasGpu(hw)
+            ? "This installation can't use your graphics card to make video. Recording and streaming will use the main processor, which can slow other things down."
+            : "No video-encoding hardware was found. Recording and streaming will use the main processor, which can slow other things down.");
     if (hw.coreCount > 0 && hw.coreCount < 4)
         warn("cpu", "This computer has a slow processor. Background tasks are limited so your live output stays smooth.");
     else if (hw.coreCount >= 8)

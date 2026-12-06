@@ -339,6 +339,16 @@ ApplicationWindow {
             window.settingsSection = section
         settingsScrim.visible = true
     }
+    // Straight to one style's Edit Style window, or one output's own settings on Routing.
+    property int pendingEditOutputRow: -1
+    function openStyleEditor(styleId) {
+        window.pendingEditStyleId = styleId   // (read by the Styles page the moment it exists)
+        window.openSettings("styles")
+    }
+    function openOutputSettings(row) {
+        window.pendingEditOutputRow = row     // (read by the Routing page the same way)
+        window.openSettings("routing")
+    }
 
     AppHeader {
         id: appHeader
@@ -762,6 +772,8 @@ ApplicationWindow {
         id: routingScreenComponent
         RoutingScreen {
             objectName: "routingScreen"
+            openOutputRow: window.pendingEditOutputRow
+            onOpenOutputHandled: window.pendingEditOutputRow = -1
             onSectionRequested: (key) => window.settingsSection = key
             onStyleEditRequested: (styleId) => {
                 window.pendingEditStyleId = styleId   // (read by the Styles page the moment it exists)
@@ -11369,6 +11381,107 @@ ApplicationWindow {
                     }
                 }
             }
+            }
+        }
+    }
+    // TEMP-CENTREPROBE (remove): hidden-window check of the centre preview and a Media tile with a pretended pointer.
+    Timer {
+        id: tempCentreProbe
+        readonly property string dir: window.twQueryFull.startsWith("centreprobe:") ? window.twQueryFull.substring(12) : ""
+        property int step: 0
+        running: dir !== ""
+        interval: 2500
+        repeat: true
+        function say(t) { console.log("[CENTREPROBE] " + t) }
+        function find(n) { return SelfTest.findItem(n) }
+        property var held: null
+        property Timer holder: Timer {
+            interval: 40; repeat: true; running: tempCentreProbe.running
+            onTriggered: tempCentreProbe.repoint()
+        }
+        function repoint() {
+            if (!held) { AppCursor.setPointerPos(Qt.point(1, 1)); return }
+            const p = held.mapToItem(null, held.width / 2, held.height / 2)
+            AppCursor.setPointerPos(Qt.point(p.x, p.y))
+        }
+        function point(item) {
+            held = item
+            repoint()
+        }
+        function within(item, n) {
+            if (!item) return null
+            if (item.objectName === n) return item
+            for (let i = 0; i < item.children.length; ++i) { const r = within(item.children[i], n); if (r) return r }
+            return null
+        }
+        function diag(t) {
+            const pl = find("selfTestCentrePlayer"), st = within(pl, "selfTestCentreStage")
+            const pg = st ? st.parent.parent.parent : null
+            const c = within(pl, "selfTestCenterPreviewPageClose"), b = within(pl, "selfTestCentrePlayButton")
+            const q = AppCursor.point
+            say(t + " | pt=" + (q ? Math.round(q.x) + "," + Math.round(q.y) : "none") + " win=" + AppCursor.windowHovered
+                + " blockers=" + AppCursor._blockers.length + " overStage=" + (st ? AppCursor.hovered(st) : "-")
+                + " blocked=" + (st ? AppCursor.blocked(st) : "-") + " pageHovered=" + (pg ? pg.pageHovered : "-")
+                + " close=" + (c ? c.opacity.toFixed(2) : "-") + " button=" + (b ? b.offered + "/" + b.opacity.toFixed(2) : "-"))
+        }
+        function shot(name) {
+            diag("before " + name)
+            const p = find("selfTestCentrePlayer"), b = find("selfTestCentrePlayButton")
+            say(name + " grab=" + SelfTest.grabWindow("", dir + "/" + name + ".png")
+                + (p ? " fit=" + p.pageFit + " upright=" + p.upright + " onAir=" + p.onAir + " playing=" + p.playing : " no player")
+                + " button=" + (b ? b.visible + "/" + b.opacity.toFixed(2) : "hidden"))
+        }
+        onTriggered: {
+            const s = step++
+            if (s === 0) {
+                window.width = 1500; window.height = 900
+                const bar = find("selfTestLibraryTabBar")
+                const tabs = bar && bar.tabs ? bar.tabs : []
+                for (let i = 0; i < tabs.length; ++i)
+                    if (tabs[i].pane === "media") { bar.currentTab = i; break }
+                MediaLibraryService.addFolderPath(dir + "/media")
+                for (let i = 0; i < OutputListModel.rowCount(); ++i)
+                    OutputListModel.setShowMedia(i, true)
+                showScreen.centerItem = { type: "image", ref: dir + "/media/first.png", name: "Wide" }
+            } else if (s === 2) {
+                point(null)
+            } else if (s === 3) {
+                shot("a_wide_nohover")
+                point(find("selfTestCentreStage"))
+            } else if (s === 4) {
+                shot("b_wide_hover")
+                showScreen.centerItem = { type: "image", ref: dir + "/media/sub/second.png", name: "Upright" }
+            } else if (s === 6) {
+                point(find("selfTestCentreStage"))
+            } else if (s === 7) {
+                shot("c_upright_hover")
+                showScreen.centerItem = { type: "video", ref: dir + "/media/clip.avi", name: "Clip" }
+            } else if (s === 9) {
+                find("selfTestCentrePlayer").take()
+            } else if (s === 10) {
+                point(find("selfTestCentreStage"))
+            } else if (s === 11) {
+                shot("d_playing_hover")
+                point(null)
+            } else if (s === 12) {
+                shot("e_playing_nohover")
+                find("selfTestMediaPane").selection = MediaLibraryService.folderTree[0].path
+            } else if (s === 13) {
+                const tile = find("selfTestMediaTile:" + find("selfTestMediaPane").gridItems.filter((i) => i.name === "clip")[0].path)
+                say("tile found=" + (tile !== null) + " onAir=" + (tile ? tile.onAir : "-"))
+                point(tile)
+            } else if (s === 14) {
+                shot("f_tile_hover_playing")
+                LiveOutputService.mediaTogglePlay()
+            } else if (s === 15) {
+                shot("g_tile_hover_paused")
+                point(find("selfTestCentreStage"))
+            } else if (s === 16) {
+                shot("h_centre_hover_paused")
+            } else if (s >= 17) {
+                running = false
+                say("done")
+                SelfTest.quit()
             }
         }
     }

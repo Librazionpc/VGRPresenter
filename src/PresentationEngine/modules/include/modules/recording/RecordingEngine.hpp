@@ -133,6 +133,7 @@ private:
         RecordingState state = RecordingState::Preparing;
         size_t segmentIndex = 0;
         int64_t startedAtMs = 0;
+        std::string stamp;           // the take's date and time, as its file names carry it
         int64_t durationMs = 0;
         int64_t sizeBytes = 0;
         int droppedFrames = 0;
@@ -166,10 +167,16 @@ private:
     // engine lock held across the provider calls (see the .cpp).
     void RotateSegment(const std::string& recordingId);
     void RunDiskMonitor();
-    int64_t FreePercent() const;
+    // How full the disk holding `dir` is, as the disk policy reads it: the free percentage, except that a
+    // disk with plenty of room left in GIGABYTES is not "full" however small a share of the disk that is.
+    // "" = the default folder.
+    int64_t FreePercent(const std::string& dir = {}) const;
+    // The same for every folder a running take writes to (the fullest one decides); the default folder when idle.
+    int64_t FreePercentWhereRecording() const;
+    bool IsPaused(std::string_view recordingId) const;
     int64_t EstimatedBytesPerHour(const RecordingProfile& p) const;
     static std::string MakePath(const RecordingProfile& p, std::string_view base,
-                                size_t segment, int64_t stampMs);
+                                size_t segment, std::string_view stamp);
 
     std::map<std::string, RecordingProfile, std::less<>> profiles_;
     std::map<std::string, std::vector<std::string>, std::less<>> templates_;

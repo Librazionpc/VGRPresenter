@@ -145,6 +145,8 @@ public:
     Q_INVOKABLE void trimExtraVideoProviders();
     static QString audioSourceNodeId(int rosterRow);
     static QString videoSourceNodeId(int rosterRow);
+    // The same node, named from the roster row's stable id ("a1" -> "asrc:a1").
+    static QString audioSourceNodeIdFor(const QString &stableId);
 
 private:
     bool m_active = true;

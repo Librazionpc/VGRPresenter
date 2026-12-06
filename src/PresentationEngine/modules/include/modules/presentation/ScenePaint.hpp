@@ -21,9 +21,8 @@ float BisectFittedSize(const std::string& text, const rendering::TextStyle& styl
                        const rendering::Rect& box, const rendering::FontManager& fonts,
                        float minPx, float maxPx);
 
-// The two block shapes that can BE a backdrop.
+// A plain filled shape.
 bool IsBoxKind(const ContentBlock& b);
-bool HasOwnBox(const ContentBlock& b);
 
 rendering::Rect BlockRect(const ContentBlock& block, const rendering::Size& size);
 

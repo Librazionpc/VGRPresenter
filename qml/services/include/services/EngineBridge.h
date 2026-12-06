@@ -774,6 +774,9 @@ private:
     // NDI receiver was created, `reason` empty unless the open was refused.
     void applyTapOpen(const QString &label, const QString &kind, const QString &owner,
                       const QString &deviceId, const QString &recvId, const QString &reason);
+    // Reopen the held cameras whose tap has failed (unplugged, then plugged back in). Called after each
+    // device sweep; the PAL questions and the reopen run on the engine worker.
+    void reviveCameraTapsOffThread();
 
     // Platform discovery runs on a worker; roster properties are updated on
     // the GUI thread after the worker returns.
@@ -945,6 +948,7 @@ private:
     // own "<HOST> (<sender>)" shape, distinctive enough that a real camera/
     // screen label collision is not a practical concern.
     QHash<QString, QString> ndiTaps_;
+    QSet<QString> ndiOpening_;   // sources whose receiver is being created on the worker right now
     // Snapshot of label -> owners taken right before the "ndi" feature
     // switch tears every tap down (applyNdiFeatureState) — card/dialog/
     // board previews have no "my tap died, please re-fetch" signal of their

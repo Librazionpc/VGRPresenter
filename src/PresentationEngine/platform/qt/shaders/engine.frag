@@ -117,6 +117,24 @@ float RoundedCoverage(float radius)
     return clamp(0.5 - d, 0.0, 1.0);
 }
 
+// A BORDER: the coverage of a band `ring` wide inside the rounded rectangle's edge (gParams.z on a rounded
+// shape) - the outer shape's coverage less the inner one's, as the CPU rasterizer computes it.
+float BoxCoverage(vec2 p, vec2 hs, float r)
+{
+    vec2 q = abs(p) - (hs - r);
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    return clamp(0.5 - d, 0.0, 1.0);
+}
+
+float RingCoverage(float radius, float ring)
+{
+    vec2 hs = gRect.zw * 0.5;
+    float r = clamp(radius, 0.0, min(hs.x, hs.y));
+    vec2 ins = hs - ring;
+    float inner = (ins.x > 0.0 && ins.y > 0.0) ? BoxCoverage(vLocal - hs, ins, max(r - ring, 0.0)) : 0.0;
+    return clamp(BoxCoverage(vLocal - hs, hs, r) - inner, 0.0, 1.0);
+}
+
 void main()
 {
     int mode = int(gParams.w + 0.5);
@@ -144,7 +162,7 @@ void main()
 
         float cov = 1.0;
         if (flags >= 2)                                 // flag 2: rounded-rect coverage
-            cov = RoundedCoverage(gParams.x);
+            cov = param > 0.0 ? RingCoverage(gParams.x, param) : RoundedCoverage(gParams.x);
 
         float as_ = s.a;
         vec3 Cs = s.rgb;
@@ -213,7 +231,7 @@ void main()
     }
     else if (base == 2)
     {
-        outC.a *= RoundedCoverage(gParams.x);
+        outC.a *= param > 0.0 ? RingCoverage(gParams.x, param) : RoundedCoverage(gParams.x);
     }
 
     if (invert)

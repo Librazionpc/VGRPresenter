@@ -1001,6 +1001,7 @@ void EngineBridge::enumeratePlatformDevicesAsync()
                     for (auto it = self->requestedMeters_.constBegin();
                          it != self->requestedMeters_.constEnd(); ++it)
                         self->resolveAndStartMeterOffThread(it.key());
+                    self->reviveCameraTapsOffThread();   // ...and a camera that was plugged back in
                     emit self->devicesChanged();
                 }
                 const bool refreshAgain = self->deviceEnumerationPending_
@@ -1837,6 +1838,13 @@ void EngineBridge::resolveAndStartMeterOffThread(const QString &deviceLabel)
     // Already tapped: this call is the per-enumeration / per-sync
     // re-resolution, so there is nothing new to announce.
     const bool alreadyLive = inputLabels_.contains(deviceId);
+    // A label that now resolves to another number must not leave its old tap open (and labelled).
+    for (const uint32_t old : inputLabels_.keys(want)) {
+        if (old == deviceId)
+            continue;
+        inputLabels_.remove(old);
+        stopInputMeterOffThread(old);
+    }
     // The claim is published BEFORE the open, so the tap has an owner the moment
     // it exists: a release that lands while the worker is opening (a dialog closed
     // straight after it opened) finds this entry, queues the matching close — and
@@ -2005,12 +2013,11 @@ void EngineBridge::stopInputMeter(const QString &deviceLabel)
     if (--it.value() > 0)
         return;   // another consumer (board row / other dialog) still holds it open
     requestedMeters_.erase(it);
-    // Which tap id belongs to this label? Labels map 1:1 to ids while the device
-    // is present (a vanished device's tap already died with its endpoint), and the
-    // table is this thread's — so the LOOKUP happens here and only the close is
-    // queued (StopInputMeter joins the capture thread the open started).
-    const uint32_t tapId = inputLabels_.key(want, 0);
-    if (tapId != 0)
+    // Which tap ids belong to this label? The table is this thread's, so the LOOKUP
+    // happens here and only the close is queued (StopInputMeter joins the capture
+    // thread the open started). Every id, ZERO INCLUDED: device 0 is a real
+    // microphone, and reading 0 as "none" left the first mic open for ever.
+    for (const uint32_t tapId : inputLabels_.keys(want))
         stopInputMeterOffThread(tapId);
     for (auto it = inputLabels_.begin(); it != inputLabels_.end();) {
         if (it.value() == want)
@@ -2474,7 +2481,9 @@ QImage EngineBridge::VideoPreviewProvider::requestImage(const QString &id, QSize
             qWarning("EngineBridge: preview requested for '%s' but no tap was started",
                      qUtf8Printable(label));
         }
-        frame = owner_->latestPreviewFrame(id);
+        // Nothing to pull. `id` still carries the request's nonce, so asking the PAL about it could never
+        // match a tap — and it filed one more "somebody is watching" entry per request, without end, for
+        // as long as a pane polled a refused or unplugged camera.
     }
     // One-shot per label: did the provider actually SERVE a frame through
     // the label→id translation? (Decoded-frames-in-cache but a dark pane
@@ -2598,6 +2607,63 @@ bool EngineBridge::startVideoPreview(const QString &deviceLabel, const QString &
     // a close can never overtake the open it belongs to.
     openTapOffThread(want, QStringLiteral("camera"), owner, id, effectiveMode);
     return true;   // ACCEPTED — the open is queued (see the header)
+}
+
+// A camera that was unplugged (or taken by another program) leaves a dead tap behind, and every later start
+// for it is "already running". After each device sweep the held cameras are asked, on the worker, whether
+// their tap has failed, and reopened if the camera is back.
+void EngineBridge::reviveCameraTapsOffThread()
+{
+    for (auto it = previewModes_.constBegin(); it != previewModes_.constEnd(); ++it) {
+        const QString label = it.key();
+        const QString mode = it.value();
+        const QSet<QString> owners = previewOwners_.value(label);
+        const QString oldId = previewIds_.value(label);
+        if (owners.isEmpty() || oldId.isEmpty())
+            continue;
+        QString id;
+        for (const QVariant &v : videoDevices_) {
+            const QVariantMap d = v.toMap();
+            if (d.value("label").toString() == label) {
+                id = d.value("id").toString();
+                break;
+            }
+        }
+        if (id.isEmpty())
+            continue;   // still unplugged
+        const bool live = std::any_of(owners.cbegin(), owners.cend(),
+                                      [](const QString &o) { return o != QLatin1String("card"); });
+        vgr::EngineWorker::instance().runOffThread([this, label, oldId, id, mode, live] {
+            if (!bps::platform::PlatformAccessor::Installed())
+                return;
+            auto &video = bps::platform::PlatformAccessor::Get().Video();
+            if (id == oldId && video.PreviewFailure(oldId.toStdString()).empty())
+                return;   // healthy
+            (void)video.StopPreview(oldId.toStdString());
+            if (!video.StartPreview(id.toStdString(), mode.toStdString(), label.toStdString()).ok())
+                return;
+            if (live)
+                video.SetPreviewLive(id.toStdString(), true);
+            vgr::EngineWorker::onInterfaceThread(this, [this, label, oldId, id] {
+                if (previewIds_.value(label) != oldId) {   // released or re-pointed while reopening
+                    if (!previewIds_.values().contains(id))
+                        vgr::EngineWorker::instance().runOffThread([id] {
+                            if (bps::platform::PlatformAccessor::Installed())
+                                (void)bps::platform::PlatformAccessor::Get().Video().StopPreview(
+                                    id.toStdString());
+                        });
+                    return;
+                }
+                previewIds_[label] = id;
+                previewPixelsSeq_.remove(oldId);   // the new tap counts from its own 1
+                previewPixelsLast_.remove(oldId);
+                previewPixelsSeq_.remove(id);
+                previewPixelsLast_.remove(id);
+                previewDeliveredAt_[id] = QDateTime::currentMSecsSinceEpoch();   // warm-up grace
+                qInfo("EngineBridge: camera '%s' reopened", qUtf8Printable(label));
+            });
+        });
+    }
 }
 
 void EngineBridge::stopVideoPreview(const QString &deviceLabel, const QString &owner)
@@ -2883,8 +2949,8 @@ bool EngineBridge::startNdiPreview(const QString &sourceName, const QString &own
     auto &owners = previewOwners_[want];
     if (!owners.contains(owner))
         owners.insert(owner);
-    if (ndiTaps_.contains(want))
-        return true;   // already attached — this owner just joined
+    if (ndiTaps_.contains(want) || ndiOpening_.contains(want))
+        return true;   // attached, or being attached: a second receiver would replace (and leak) the first
     if (!booted()) {
         qWarning("EngineBridge: NDI preview requested for '%s' but the engine is not booted",
                  qUtf8Printable(want));
@@ -2894,6 +2960,7 @@ bool EngineBridge::startNdiPreview(const QString &sourceName, const QString &own
     // SDK there); its id comes back with the verdict and is published into
     // ndiTaps_ by applyTapOpen, on this thread. A refusal (runtime absent / SDK
     // load failure) releases the claim there and arrives as previewRefused().
+    ndiOpening_.insert(want);
     openTapOffThread(want, QStringLiteral("ndi"), owner, want, QString());
     return true;   // ACCEPTED — the receiver attach is queued (see the header)
 }
@@ -2954,14 +3021,17 @@ void EngineBridge::applyTapOpen(const QString &label, const QString &kind, const
     // tap, the SOURCE NAME for an NDI receiver (see ndiTaps_'s comment on why
     // the second key space is the raw name).
     const QString key = kind == QLatin1String("ndi") ? label : deviceId;
+    if (kind == QLatin1String("ndi"))
+        ndiOpening_.remove(label);
     if (reason.isEmpty()) {
         // The claim can be gone by now: the operator picked another source (or
         // released this one) while the device was being opened. The tap this job
         // just created is then nobody's, and it must not outlive the gesture —
         // for a camera/screen tap the queued stop already closed it (the posts
         // are FIFO), and for NDI the receiver has no owner to close it, so it
-        // dies here. Either way it is not published.
-        if (!previewOwners_.value(label).contains(owner)) {
+        // dies here. Either way it is not published. ANY remaining owner keeps it:
+        // one that joined while it was opening is waiting for exactly this tap.
+        if (previewOwners_.value(label).isEmpty()) {
             if (kind == QLatin1String("ndi")) {
                 qInfo("EngineBridge: NDI receiver '%s' released while opening — closed unused",
                       qUtf8Printable(label));
@@ -3417,10 +3487,14 @@ void EngineBridge::startRelay()
         }));
     relaySubs_.push_back(bus.Subscribe<bps::events::DiskSpaceWarning>(
         [relay](const bps::events::DiskSpaceWarning &e) {
+            // No figure: e.freePercent is the disk POLICY's reading (RecordingEngine::FreePercent raises it when there
+            // are gigabytes to spare), so "10% free" could be said of a disk with 1.5 % free.
             relay("recording.disk_space_warning",
                   e.level == "emergency" ? QStringLiteral("error") : QStringLiteral("warning"),
                   QStringLiteral("Disk space"),
-                  QStringLiteral("%1% free on the recording drive").arg(e.freePercent));
+                  e.level == "emergency" ? QStringLiteral("The recording drive is full, so recording was stopped.")
+                  : e.level == "critical" ? QStringLiteral("The recording drive is almost full. Free some space soon.")
+                                          : QStringLiteral("The recording drive is running low on space."));
         }));
     relaySubs_.push_back(bus.Subscribe<bps::events::DroppedFramesDetected>(
         [relay](const bps::events::DroppedFramesDetected &e) {

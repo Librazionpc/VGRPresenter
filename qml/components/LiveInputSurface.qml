@@ -42,6 +42,8 @@ Item {
     }
     onPathGpuChanged: root.attach()
     Component.onCompleted: root.attach()
+    // Frames arrive from the feed thread: hand the sink back before this surface is destroyed.
+    Component.onDestruction: LiveOutputService.detachInputSink(videoOut.videoSink)
 
     VideoOutput {
         id: videoOut

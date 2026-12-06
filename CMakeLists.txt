@@ -174,6 +174,7 @@ set(BPS_CORE_SOURCES
     ${BPS_ROOT}/modules/notification/NotificationService.cpp
     # Adaptive Runtime System (Phase 5, docs/specs/16)
     ${BPS_ROOT}/modules/adaptive/Hardware.cpp
+    ${BPS_ROOT}/modules/adaptive/OutputCapacity.cpp
     ${BPS_ROOT}/modules/adaptive/PerformanceProfiler.cpp
     ${BPS_ROOT}/modules/adaptive/Contracts.cpp
     ${BPS_ROOT}/modules/adaptive/Quality.cpp
@@ -292,6 +293,14 @@ set(BPS_CORE_SOURCES
     # Recording, Replay & Media Capture Engine (Phase 16, docs/specs/28)
     ${BPS_ROOT}/modules/recording/RecordingEngine.cpp
     ${BPS_ROOT}/modules/recording/WaveAudioContainer.cpp
+    # Streaming an output: RTMP and the encoded formats (portable), the per-output feed, and the Qt sender
+    # (Qt Multimedia encodes, Qt Network sends — the same file on every OS)
+    ${BPS_ROOT}/modules/streaming/StreamPackets.cpp
+    ${BPS_ROOT}/modules/streaming/Rtmp.cpp
+    ${BPS_ROOT}/modules/streaming/StreamSession.cpp
+    ${BPS_ROOT}/platform/qt/QtStreamSender.cpp
+    # What this install can encode video with (asks the media library Qt uses)
+    ${BPS_ROOT}/platform/qt/QtVideoEncoders.cpp
     ${BPS_ROOT}/modules/broadcast/BroadcastEngine.cpp
     ${BPS_ROOT}/modules/broadcast/BroadcastProviders.cpp
     # Project & Data System (Phase 4, docs/specs/15)
@@ -663,10 +672,16 @@ qt_add_executable(appVGRPresenterUI
     qml/services/MediaLibraryService.cpp
     qml/services/include/services/RecordingService.h
     qml/services/RecordingService.cpp
+    qml/services/include/services/StreamingService.h
+    qml/services/StreamingService.cpp
+    qml/services/include/services/CapacityService.h
+    qml/services/CapacityService.cpp
     qml/services/include/services/FlowService.h
     qml/services/FlowService.cpp
     qml/services/include/services/RoutingService.h
     qml/services/RoutingService.cpp
+    qml/services/include/services/SpeakerService.h
+    qml/services/SpeakerService.cpp
     qml/services/include/services/MediaThumbnailProvider.h
     qml/services/MediaThumbnailProvider.cpp
     qml/services/include/services/TextFormatService.h

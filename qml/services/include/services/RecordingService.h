@@ -25,19 +25,19 @@ class RecordingService : public QObject
     Q_PROPERTY(bool recording READ recording NOTIFY recordingChanged)
     // True while PAUSED (Recording() above stays true — one source of truth).
     Q_PROPERTY(bool paused READ paused NOTIFY recordingChanged)
-    // Is a stream destination configured on the graph?
-    Q_PROPERTY(bool streaming READ streaming NOTIFY recordingChanged)
     // Live session state ("" when idle): elapsed time, size, dropped frames,
     // the engine-selected encoder, the current file path and disk health.
     Q_PROPERTY(QVariantMap status READ status NOTIFY recordingChanged)
     // REAL free-disk snapshot from the engine (free GB / percent / estimated
     // hours of headroom at the current bitrate) — the meter reads this.
     Q_PROPERTY(QVariantMap storage READ storage NOTIFY storageChanged)
-    Q_PROPERTY(QStringList availableEncoders READ availableEncoders NOTIFY capabilitiesChanged)
     Q_PROPERTY(QStringList availableContainers READ availableContainers NOTIFY capabilitiesChanged)
-    // Where a picture recording is written when its preset names no folder: <app data>/recording/video.
+    // Those of them that cannot hold H.264 video on this machine (the preset screen says so).
+    Q_PROPERTY(QStringList containersWithoutH264 READ containersWithoutH264 NOTIFY capabilitiesChanged)
+    // Where a picture recording is written when its preset names no folder: the folder chosen on Settings ·
+    // Recording, else <app>/recordings/video.
     Q_PROPERTY(QString defaultFolder READ defaultFolder NOTIFY capabilitiesChanged)
-    // ...and for an audio-only preset: <app data>/recording/audio (video ones: .../recording/video).
+    // ...and for an audio-only preset: the chosen sound folder, else <app>/recordings/audio.
     Q_PROPERTY(QString defaultAudioFolder READ defaultAudioFolder NOTIFY capabilitiesChanged)
     Q_PROPERTY(QString recordingNode READ recordingNode NOTIFY recordingChanged)
 
@@ -48,12 +48,11 @@ public:
 
     bool recording() const { return recording_; }
     bool paused() const { return paused_; }
-    bool streaming() const { return streaming_; }
     QVariantMap status() const { return status_; }
     QVariantMap storage() const { return storage_; }
     QString recordingNode() const { return recordingNode_; }
-    QStringList availableEncoders() const { return availableEncoders_; }
     QStringList availableContainers() const { return availableContainers_; }
+    QStringList containersWithoutH264() const { return containersWithoutH264_; }
     QString defaultFolder() const { return defaultFolder_; }
     QString defaultAudioFolder() const { return defaultAudioFolder_; }
 
@@ -61,6 +60,9 @@ public:
     Q_INVOKABLE bool startPrimaryRecording();
     Q_INVOKABLE bool startRecordingOn(const QString &nodeId, const QVariantMap &settings);
     Q_INVOKABLE void stopRecording();
+    // Pause / resume the running take: the file stays open and carries on where it left off.
+    Q_INVOKABLE void pauseRecording();
+    Q_INVOKABLE void resumeRecording();
     // A named marker at the current position (the service notes it).
     Q_INVOKABLE void addMarker(const QString &label);
 
@@ -72,7 +74,7 @@ public:
     // Re-reads the free-disk snapshot (also refreshed by the 1 Hz pump while
     // recording — the disk monitor's cadence).
     Q_INVOKABLE void refreshStorage();
-    // Re-reads the engine's registered encoders / containers (boot, and once at start).
+    // Re-reads the engine's registered containers (boot, and once at start).
     Q_INVOKABLE void refreshCapabilities();
 
     // Waits out the pump before engine shutdown.
@@ -89,9 +91,10 @@ private:
     // The one body behind startPrimaryRecording / startRecordingOn: `nodeId` is the
     // output node the canvas wired.
     bool beginRecording(const QVariantMap &settings, const QString &nodeId);
+    void setPausedOffThread(bool pause);
     static RecordingService *s_instance;
 
-    // Re-reads status_/recording_/paused_/streaming_ from the engine session.
+    // Re-reads status_/recording_/paused_ from the engine session.
     void refreshStatus();
     // The 1 Hz pump: engine Tick(1000) + status/storage refresh. Runs while
     // recording; self-stops otherwise.
@@ -99,16 +102,19 @@ private:
 
     bool recording_ = false;
     bool paused_ = false;
-    bool streaming_ = false;
     // Which node the live take listens to (see the property); cleared with the
     // session it belongs to.
     QString recordingNode_;
     QVariantMap status_;
     QVariantMap storage_;
-    QStringList availableEncoders_;
     QStringList availableContainers_;
+    QStringList containersWithoutH264_;
     QString defaultFolder_;
     QString defaultAudioFolder_;
+    // The chosen folders those were worked out from ("" = the app's own), and which lookup is the latest.
+    QString chosenVideo_;
+    QString chosenAudio_;
+    int capabilityAsk_ = 0;
     QTimer *pump_ = nullptr;
     // The active engine session id + the profile it rides.
     QString recordingId_;

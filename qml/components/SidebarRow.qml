@@ -43,13 +43,13 @@ Rectangle {
 
     Rectangle {
         visible: root.selected
-        x: 0; y: 5; width: 3; height: 20
+        x: 0; anchors.verticalCenter: parent.verticalCenter; width: 3; height: 20
         color: Theme.accent; radius: 1.5
     }
     IconGlyph {
         name: root.icon
         color: root.selected ? Theme.accent : Theme.textSecondary
-        x: 12 + root.inset; y: 8; width: 14; height: 14
+        x: 12 + root.inset; anchors.verticalCenter: parent.verticalCenter; width: 14; height: 14
         fit: true
     }
     Text {

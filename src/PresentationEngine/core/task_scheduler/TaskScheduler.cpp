@@ -373,42 +373,57 @@ void TaskScheduler::TimerLoop() {
                         continue;
                     }
                     t->next = ComputeNext(*t, t->next);
+                    // Periods that went by while the timer could not run (the PC asleep for hours, a stalled
+                    // machine) are DROPPED, not replayed: replaying them fired a one-second task thousands of
+                    // times back to back on waking, onto every pool thread at once.
+                    if (t->next <= now) t->next = ComputeNext(*t, now);
                     timeline_.insert(t);
                 }
             }
         }
 
-        auto run = [this](TaskId id, const std::function<void()>& f) {
+        // False when the pool refused the work, so it will never run.
+        auto run = [](TaskId id, const std::function<void()>& f) -> bool {
             if (ThreadPool::Instance().IsInitialized()) {
                 TaskOptions opts;
                 opts.taskClass = TaskClass::Background;
                 opts.name = std::format("timer-{}", id);
-                (void)ThreadPool::Instance().Submit([id, f]() {
+                return ThreadPool::Instance().Submit([id, f]() {
                     try {
                         f();
                     } catch (const std::exception& ex) {
                         Logger::Instance().Error(std::format("TaskScheduler: task {} threw: {}",
                                                              id, ex.what()));
                     }
-                }, opts);
-            } else {
-                try {
-                    f();
-                } catch (const std::exception& ex) {
-                    Logger::Instance().Error(std::format("TaskScheduler: task {} threw: {}",
-                                                         id, ex.what()));
-                }
+                }, opts).ok();
             }
+            try {
+                f();
+            } catch (const std::exception& ex) {
+                Logger::Instance().Error(std::format("TaskScheduler: task {} threw: {}",
+                                                     id, ex.what()));
+            }
+            return true;
         };
 
         for (auto& t : due) {
             if (t->paused.load() == 1) continue;
             if ((t->kind == TaskKind::Countdown || t->kind == TaskKind::Animation) &&
                 t->expired) {
-                if (t->done) run(t->id, t->done);   // completion callback, then gone
+                if (t->done) (void)run(t->id, t->done);   // completion callback, then gone
                 continue;
             }
-            run(t->id, t->fn);
+            // A task never runs on top of itself: while its last run is still going, this beat is skipped. What a
+            // repeating task remembers between beats is written for one caller.
+            if (t->busy.exchange(true)) continue;
+            const auto turn = [t] {
+                struct Done {
+                    std::atomic<bool>& busy;
+                    ~Done() { busy.store(false); }
+                } done{t->busy};
+                t->fn();
+            };
+            if (!run(t->id, turn)) t->busy.store(false);
         }
     }
 }

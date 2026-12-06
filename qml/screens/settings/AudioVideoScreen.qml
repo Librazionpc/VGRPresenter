@@ -47,7 +47,7 @@ Item {
             const gainChannel = s.peaks.length === 1 ? 0 : c
             const gain = AudioInputListModel.channelGain(rowIndex, gainChannel)
             result[c] = Math.max(0, Math.min(1, s.peaks[sourceChannel]))
-                        * gain * (Number(data.level) / 100)
+                        * gain * Db.faderGain(data.level)
         }
         return result
     }
@@ -72,9 +72,13 @@ Item {
                 ? VideoSourceListModel.channelGain(rowIndex, s.peaks.length === 1 ? 0 : c)
                 : 1.0
             result[c] = Math.max(0, Math.min(1, s.peaks[sourceChannel]))
-                        * gain * (Number(level) / 100)
+                        * gain * root.videoSourceGain(kind, level)
         }
         return result
+    }
+    // A played file's volume is a straight percentage; an NDI source's is the mixer fader.
+    function videoSourceGain(kind, level) {
+        return kind === "media" ? Number(level) / 100 : Db.faderGain(level)
     }
     function videoLiveLevels(sublabel, kind, muted, level) {
         if (kind !== "media" && kind !== "ndi")
@@ -90,7 +94,7 @@ Item {
             if (sourceChannel >= s.peaks.length)
                 continue
             result[c] = Math.max(0, Math.min(1, s.peaks[sourceChannel]))
-                        * (Number(level) / 100)
+                        * root.videoSourceGain(kind, level)
         }
         return result
     }
@@ -659,6 +663,8 @@ Item {
             for (const e of root.addSourceEffects) {
                 AudioInputListModel.setEffectEnabled(idx, e.key, e.enabled)
                 AudioInputListModel.setEffectValue(idx, e.key, e.value)
+                for (let slot = 0; e.gains !== undefined && slot < e.gains.length; ++slot)
+                    AudioInputListModel.setEqBand(idx, slot, e.gains[slot])
             }
         } else {
             VideoSourceListModel.addSourceWith(root.addSourceName, root.addSourceKind,
@@ -2668,17 +2674,17 @@ Text {
                 root.editAudioSelectedEffect = key
                 if (key !== "") editAudioDialog.revealItem(editFxPanel)
             }
-            onEffectToggled: (key) => {
-                const rootRef = root
-                Qt.callLater(() => {
-                    if (rootRef.editAudioIndex < 0) return
-                    const cur = rootRef.editAudioEffects.find((e) => e.key === key)
-                    AudioInputListModel.setEffectEnabled(rootRef.editAudioIndex, key, cur ? !cur.enabled : true)
-                })
+            onEffectToggled: (key, enabled) => {
+                if (root.editAudioIndex < 0) return
+                AudioInputListModel.setEffectEnabled(root.editAudioIndex, key, enabled)
             }
             onEffectValueMoved: (key, v) => {
                 if (root.editAudioIndex < 0) return
                 AudioInputListModel.setEffectValue(root.editAudioIndex, key, v)
+            }
+            onEqBandMoved: (slot, gainDb) => {
+                if (root.editAudioIndex < 0) return
+                AudioInputListModel.setEqBand(root.editAudioIndex, slot, gainDb)
             }
         }
 
@@ -2747,18 +2753,19 @@ Text {
             showDelay: false
             showVolume: root.videoKindHasAudio(root.editVideoKind)
             showChannels: root.videoKindHasAudio(root.editVideoKind)
+            percentVolume: root.editVideoKind === "media"
             volume: root.editVideoLevel
             muted: root.editVideoMuted
             channels: 2
+            // (at full level: the form applies the fader to these itself)
             meterLevels: {
                 void root.audioMeterList
                 void root.modelsRev
                 return root.editVideoIndex >= 0
                     ? root.videoChannelLevels(root.editVideoIndex, root.editVideoSublabel,
-                                              root.editVideoKind, root.editVideoMuted,
-                                              root.editVideoLevel)
+                                              root.editVideoKind, root.editVideoMuted, 100)
                     : root.videoLiveLevels(root.editVideoSublabel, root.editVideoKind,
-                                           root.editVideoMuted, root.editVideoLevel)
+                                           root.editVideoMuted, 100)
             }
             meterLayout: root.meterLayoutFor(root.editVideoSublabel, "stereo")
             // ---- the row's channel KNOBS, wired to the model ------------------
@@ -3236,13 +3243,14 @@ Text {
                 showDelay: false
                 showVolume: root.videoKindHasAudio(root.addSourceKind)
                 showChannels: root.videoKindHasAudio(root.addSourceKind)
+                percentVolume: root.addSourceKind === "media"
                 volume: root.addSourceLevel
                 muted: root.addSourceMuted
                 channels: 2
                 meterLevels: {
                     void root.audioMeterList
                     return root.videoLiveLevels(root.addSourceSublabel, root.addSourceKind,
-                                                root.addSourceMuted, root.addSourceLevel)
+                                                root.addSourceMuted, 100)
                 }
                 meterLayout: root.meterLayoutFor(root.addSourceSublabel, "stereo")
                 onVolumeEdited: (v) => root.addSourceLevel = v
@@ -3281,16 +3289,22 @@ Text {
                 root.addSourceSelectedEffect = key
                 if (key !== "") addSourceDialog.revealItem(addFxPanel)
             }
-            onEffectToggled: (key) => {
-                const rootRef = root
-                Qt.callLater(() => {
-                    rootRef.addSourceEffects = rootRef.addSourceEffects.map((e) =>
-                        e.key === key ? Object.assign({}, e, { enabled: !e.enabled }) : e)
-                })
+            onEffectToggled: (key, enabled) => {
+                root.addSourceEffects = root.addSourceEffects.map((e) =>
+                    e.key === key ? Object.assign({}, e, { enabled: enabled }) : e)
             }
             onEffectValueMoved: (key, v) => {
                 root.addSourceEffects = root.addSourceEffects.map((e) =>
                     e.key === key ? Object.assign({}, e, { value: v }) : e)
+            }
+            onEqBandMoved: (slot, gainDb) => {
+                root.addSourceEffects = root.addSourceEffects.map((e) => {
+                    if (e.key !== "eq")
+                        return e
+                    const gains = Array.from(e.gains)
+                    gains[slot] = gainDb
+                    return Object.assign({}, e, { gains: gains })
+                })
             }
         }
     }

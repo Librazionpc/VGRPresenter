@@ -195,6 +195,23 @@ VSOut VSMain(uint vid : SV_VertexID)
     return o;
 }
 
+// A BORDER: the coverage of a band `ring` wide inside the rounded rectangle's edge (gParams.z on a rounded
+// shape) - the outer shape's coverage less the inner one's, as the CPU rasterizer computes it.
+float BoxCoverage(float2 p, float2 hs, float r)
+{
+    float2 q = abs(p) - (hs - r);
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    return saturate(0.5 - d);
+}
+float RingCoverage(float2 local, float radius, float ring)
+{
+    float2 hs = gRect.zw * 0.5;
+    float r = clamp(radius, 0.0, min(hs.x, hs.y));
+    float2 ins = hs - ring;
+    float inner = (ins.x > 0.0 && ins.y > 0.0) ? BoxCoverage(local - hs, ins, max(r - ring, 0.0)) : 0.0;
+    return saturate(BoxCoverage(local - hs, hs, r) - inner);
+}
+
 float4 PSMain(VSOut i) : SV_Target
 {
     int mode = (int)(gParams.w + 0.5);
@@ -228,7 +245,11 @@ float4 PSMain(VSOut i) : SV_Target
         // Coverage: a rounded rectangle fades at its own anti-aliased edge, and
         // where it does not cover, the backdrop must come back UNTOUCHED.
         float cov = 1.0;
-        if ((flags & 2) != 0)
+        if ((flags & 2) != 0 && param > 0.0)
+        {
+            cov = RingCoverage(i.local, gParams.x, param);
+        }
+        else if ((flags & 2) != 0)
         {
             float r = min(gParams.x, 0.5 * min(gRect.z, gRect.w));
             if (r >= 0.5)
@@ -317,6 +338,10 @@ float4 PSMain(VSOut i) : SV_Target
         // on-air text colour arrives this way).
         float4 t = gTex.Sample(gSamp, i.uv);
         outC = float4(t.rgb * gColor.rgb, t.a * gColor.a);
+    }
+    else if (base == 2 && param > 0.0)
+    {
+        outC.a *= RingCoverage(i.local, gParams.x, param);
     }
     else if (base == 2)
     {
@@ -890,13 +915,13 @@ private:
 
     // shape: 0 = solid, 1 = textured, 2 = rounded rect (the shader's numbering).
     void BlendQuad(int shape, const Rect& rect, const Rect& uv, const Color& color, float radius,
-                   ID3D11ShaderResourceView* srv, BlendMode blend) {
+                   ID3D11ShaderResourceView* srv, BlendMode blend, float ring = 0.0f) {
         if (!context_)
             return;
         if (!scratchB || !scratchBSrv || !rt_) {
             // No backdrop copy to blend against: draw it as a plain picture here
             // rather than leaving a hole in the frame.
-            DrawQuad(shape, rect, uv, color, radius, srv, BlendMode::Alpha, 0.0f, 0.0f);
+            DrawQuad(shape, rect, uv, color, radius, srv, BlendMode::Alpha, 0.0f, ring);
             return;
         }
         const int x0 = std::clamp(static_cast<int>(rect.x), 0, frameWidth_);
@@ -927,6 +952,7 @@ private:
         cb.color[2] = color.b;
         cb.color[3] = color.a;
         cb.params[0] = radius;
+        cb.params[2] = ring;
         cb.params[3] = 4.0f;   // mode: blend pass
         cb.frame[0] = static_cast<float>(frameWidth_);
         cb.frame[1] = static_cast<float>(frameHeight_);
@@ -1023,14 +1049,14 @@ private:
                 SetScissor(full);
                 const Rect r = SnapRectToPixelEdges(cmd.rect);
                 const BlendMode blend = static_cast<BlendMode>(cmd.blend);
-                const int shape = cmd.cornerRadius >= 0.5f ? 2 : 0;
+                const int shape = (cmd.cornerRadius >= 0.5f || cmd.ringWidth > 0.0f) ? 2 : 0;
                 if (NeedsBlendPass(blend)) {
                     BlendQuad(shape, r, Rect(0, 0, 0, 0), cmd.color, cmd.cornerRadius, nullptr,
-                              blend);
+                              blend, cmd.ringWidth);
                     break;
                 }
                 DrawQuad(shape, r, Rect(0, 0, 0, 0), cmd.color, cmd.cornerRadius, nullptr, blend,
-                         0.0f, 0.0f);
+                         0.0f, cmd.ringWidth);
                 break;
             }
             case DrawCommand::Type::PushEffect:

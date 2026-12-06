@@ -139,6 +139,14 @@ public:
     std::string PlatformContentFamily() const;
     std::string PlatformMonoFamily() const;
 
+    // One line of symbols (▲ ★ → ⬡) as the screens draw it: in the interface's own face, any symbol that face
+    // lacks taken from another, in `color`. The picture is the line's own box, so centring it centres the symbol
+    // where the screens do. (Text objects cannot draw these: their glyph sheets are ASCII.)
+    RgbaImage SymbolImage(const std::string& utf8, float pixelSize, Color color) const;
+
+    // A clock or timer item's picture at one moment, the size of its box on the frame, drawn as the screens draw it.
+    RgbaImage TimeFaceImage(const TimeFace& face, const TimeReading& reading) const;
+
     // The face to draw with when a design names NONE — SystemUiFamily(), and
     // "builtin" only when no system font backend resolves at all.
     std::string DefaultFamily() const;

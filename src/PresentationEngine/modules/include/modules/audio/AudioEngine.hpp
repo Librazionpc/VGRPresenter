@@ -35,6 +35,24 @@ public:
     bool Playing() const;
     // The program's current levels, as the mixer published them.
     production::AudioMixer::ProgramLevels ProgramLevels() const;
+    // What arrives at the speakers before their own settings (see AudioMixer). Lock-free.
+    float SpeakerFeedPeak(int side) const { return mixer_.SpeakerFeedPeak(side); }
+    // A played file's sound, into the mix, and whether the speakers take it from there
+    // (see AudioMixer::PushMedia).
+    void PushMedia(const float *stereo, size_t frames, uint32_t rateHz)
+    {
+        mixer_.PushMedia(stereo, frames, rateHz);
+    }
+    void SetMediaOnSpeakers(bool on) { mixer_.SetMediaOnSpeakers(on); }
+    // True while the program's mix is running (lock-free, unlike Playing()).
+    bool ProgramRunning() const { return programPlaying_.load(); }
+    // The device names of the microphones and other captured sources being heard on the
+    // speakers right now (none while the speakers are off or muted).
+    std::vector<std::string> DevicesOnSpeakers();
+    // True when these two device names are a computer's own microphone and its own
+    // loudspeakers, close enough that playing one through the other can whistle. Headphones
+    // and separate sound equipment are not.
+    static bool CanFeedBack(std::string_view microphone, std::string_view speaker);
     // The format the mix runs at (zero until playout has rendered a chunk).
     production::AudioMixer::MixFormat MixFormat() const { return mixer_.Format(); }
     // Listeners on the mix of one graph output (see AudioMixer::AddMixTap). Recording uses
@@ -74,8 +92,14 @@ private:
     // (a recording or an NDI feed reads it), but the default playback device is opened only
     // while the Speakers output is on in Routing; otherwise the software clock drives the mix
     // and no device is touched. SyncSpeakerDevice re-reads that on the control thread.
-    Result<void> OpenSpeakerDevice();
+    Result<void> OpenSpeakerDevice(uint32_t device);
     void SyncSpeakerDevice();
+    // The device the Speakers settings name (node meta; "" = the system default).
+    std::string SpeakerDeviceName() const;
+    // The render number of that device, or UINT32_MAX for the system default — also
+    // while the named device is not connected. Re-listed only when the choice changes
+    // or something is plugged in or pulled out. Control thread only.
+    uint32_t FollowSpeakerChoice();
     void Unbind(const std::string &sourceId);
     void ReleaseAll();
 
@@ -115,6 +139,13 @@ private:
     std::atomic<bool> softClockOn_{false};
     std::atomic<bool> softClockStop_{false};   // ends the software clock while the program keeps playing
     std::mutex deviceMutex_;                   // guards softClock_ and the program render stream's open/close
+    uint32_t speakerOpen_ = UINT32_MAX;        // the device the program stream is on; guarded by deviceMutex_
+
+    // FollowSpeakerChoice's memory (control thread only).
+    std::string speakerName_;
+    std::string speakerFingerprint_;
+    uint32_t speakerChosen_ = UINT32_MAX;
+    std::chrono::steady_clock::time_point nextSpeakerCheck_{};
 
     mutable std::mutex outputAudioMutex_;
     std::map<std::string, uint64_t> outputStreams_;

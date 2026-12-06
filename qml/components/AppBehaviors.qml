@@ -28,6 +28,24 @@ Item {
         // The media notice sends the operator straight to the board that fixes it.
         NotificationCenter.registerAction("routing.open", function() { root.window.openSettings("routing") })
         SettingsService.whenReady(function() { startTimer.start() })
+        SpeakerService.watchForFeedback()
+    }
+
+    // ---- "take me to that page" ----------------------------------------------------------------------------------
+    // A control deep inside a screen (a monitor tile's menu) asks for a settings page over the bus, so no screen in
+    // between has to pass the request along.
+    Connections {
+        target: EventBus
+        function onEventPosted(topic, payload) {
+            if (String(topic) !== "ui.navigate" || !payload)
+                return
+            if (payload.styleId !== undefined)
+                root.window.openStyleEditor(String(payload.styleId))
+            else if (payload.outputRow !== undefined)
+                root.window.openOutputSettings(Number(payload.outputRow))
+            else
+                root.window.openSettings(String(payload.section))
+        }
     }
 
     // ---- the media file Undo's one click ---------------------------------------------------------

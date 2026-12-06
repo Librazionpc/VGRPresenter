@@ -4,6 +4,7 @@
 #include "core/config/Json.hpp"
 #include "core/events/EventBus.hpp"
 #include "core/events/Events.hpp"
+#include "core/threading/QtThread.hpp"
 #include "interfaces/IService.hpp"
 #include "modules/bible/BibleFormatter.hpp"
 #include "modules/bible/BibleTypes.hpp"
@@ -228,8 +229,10 @@ private:
     StoreOnDisk storeOnDisk_;                        // the store file as written or read, and its corpus state (storeCacheMutex_)
     std::unique_ptr<cache::CborCache> searchCache_;  // created with the store path, like storeCache_
     std::mutex searchSaveMutex_;                     // guards searchSaveThread_
-    std::thread searchSaveThread_;
-    // Waits for the worker to finish everything queued (Shutdown, a path change, the destructor). The std::thread is
+    // The three background workers read and write files, which goes through Qt: they must be Qt threads. A
+    // std::thread that has made a Qt object crashes as it ends (see QtThread.hpp) - this was the start-up crash.
+    QtThread searchSaveThread_;
+    // Waits for the worker to finish everything queued (Shutdown, a path change, the destructor). The thread is
     // taken out under storeCacheMutex_ — ScheduleStoreCacheWrite assigns it under the same mutex — and joined outside.
     void JoinStoreCacheWriter();
 
@@ -267,7 +270,7 @@ private:
     WriteSlot storeWrite_;
     WriteSlot userWrite_;
     std::unique_ptr<cache::CborCache> storeCache_;   // the disposable cache beside the store (SetStorePath)
-    std::thread storeCacheThread_;                   // the one-write-at-a-time cache builder (joined by Shutdown)
+    QtThread storeCacheThread_;                      // the one-write-at-a-time cache builder (joined by Shutdown)
     struct StoreCacheRequest {
         cache::SourceStamp source;
         bool carriedUserData = false;
@@ -283,7 +286,7 @@ private:
     mutable std::mutex writeMutex_;   // guards the two slots only
 
     mutable std::mutex mutex_;
-    std::thread reindexThread_;
+    QtThread reindexThread_;
     std::vector<std::shared_ptr<IBibleProvider>> providers_;
     std::map<std::string, BiblePtr, std::less<>> bibles_;   // never null; the Bible behind a pointer never changes
     std::string storePath_;

@@ -383,6 +383,7 @@ void TestScheduler() {
     std::this_thread::sleep_for(std::chrono::milliseconds(45));
     CHECK(beat.load() >= 1);
     CHECK(sched.Pause(h3.value()).ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));   // a beat already handed to the pool still lands
     int paused = beat.load();
     std::this_thread::sleep_for(std::chrono::milliseconds(45));
     CHECK(beat.load() == paused);
@@ -429,12 +430,13 @@ void TestScheduler() {
     std::atomic<int> animTicks{0};
     std::atomic<double> lastP{-1.0};
     std::atomic<bool> animDone{false};
+    // (long enough for three beats on a coarse Windows timer: a beat the timer slept through is dropped, not replayed)
     auto h7 = sched.ScheduleAnimation([&](double p) { lastP.store(p); animTicks++; },
                                       std::chrono::milliseconds(10),
-                                      std::chrono::milliseconds(45),
+                                      std::chrono::milliseconds(120),
                                       [&]() { animDone = true; });
     CHECK(h7.ok());
-    std::this_thread::sleep_for(std::chrono::milliseconds(140));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
     CHECK(animDone.load());
     CHECK(animTicks.load() >= 3);
     CHECK(lastP.load() >= 0.0 && lastP.load() <= 1.0);
@@ -461,6 +463,51 @@ void TestScheduler() {
         CHECK(seen.size() == seenCount);   // no extra fires after the final step
     }
     CHECK(!sched.ScheduleSequence([](size_t) {}, 0, std::chrono::milliseconds(5)).ok());
+
+    // A LATE TIMER DOES NOT REPLAY WHAT IT MISSED. After the PC slept for two hours a one-second task was some 6800
+    // periods behind and all of them were fired back to back, onto every pool thread at once, and the app crashed on
+    // waking. With no pool the tasks run on the timer thread itself, so a task that blocks it stands in for the sleep.
+    auto& pool = ThreadPool::Instance();
+    const bool hadPool = pool.IsInitialized();
+    if (hadPool) CHECK(pool.Shutdown().ok());
+    std::atomic<int> beats{0};
+    auto h9 = sched.ScheduleEvery([&]() { beats++; }, std::chrono::milliseconds(50));
+    std::atomic<bool> awake{false};
+    std::atomic<int> atWake{0};
+    auto h10 = sched.ScheduleOnce([&]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        atWake.store(beats.load());   // read on the timer thread: a replay would follow at once
+        awake.store(true);
+    }, std::chrono::milliseconds(5));
+    CHECK(h9.ok());
+    CHECK(h10.ok());
+    for (int i = 0; i < 300 && !awake.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(awake.load());
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    CHECK(beats.load() - atWake.load() <= 5);   // one late beat and two or three on time; the twenty missed are gone
+    CHECK(sched.Cancel(h9.value()).ok());
+
+    // A REPEATING TASK NEVER RUNS ON TOP OF ITSELF, however long it takes: what it keeps is written for one caller.
+    CHECK(pool.Initialize(4).ok());
+    std::atomic<int> inside{0};
+    std::atomic<int> most{0};
+    std::atomic<int> runs{0};
+    auto h11 = sched.ScheduleEvery([&]() {
+        const int now = inside.fetch_add(1) + 1;
+        int seenMost = most.load();
+        while (now > seenMost && !most.compare_exchange_weak(seenMost, now)) {}
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        inside.fetch_sub(1);
+        runs.fetch_add(1);
+    }, std::chrono::milliseconds(10));
+    CHECK(h11.ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    CHECK(sched.Cancel(h11.value()).ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(pool.Shutdown().ok());   // drops anything still queued and joins, before the counters above go
+    CHECK(most.load() == 1);
+    CHECK(runs.load() >= 2);       // and it goes on being run
+    if (hadPool) CHECK(pool.Initialize(4).ok());
 }
 void TestMemory() {
     auto& mem = MemoryManager::Instance();
@@ -569,10 +616,11 @@ void TestResource() {
 }
 
 namespace {
-struct FullyUsedRamPlatform final : bps::platform::IPlatform {
-    FullyUsedRamPlatform() : real_(bps::platform::CreatePlatform()) {}
+// The real backend with parts a test swaps out.
+struct ForwardingPlatform : bps::platform::IPlatform {
+    ForwardingPlatform() : real_(bps::platform::CreatePlatform()) {}
 
-    const char* Name() const noexcept override { return "FullyUsedRamPlatform"; }
+    const char* Name() const noexcept override { return "ForwardingPlatform"; }
     bps::platform::SystemInfo Info() override { return real_->Info(); }
     std::string OsName() const override { return real_->OsName(); }
     std::string OsVersion() const override { return real_->OsVersion(); }
@@ -595,16 +643,67 @@ struct FullyUsedRamPlatform final : bps::platform::IPlatform {
     bps::platform::IInput& Input() override { return real_->Input(); }
     bps::platform::IDialogs& Dialogs() override { return real_->Dialogs(); }
     bps::platform::INotifications& Notifications() override { return real_->Notifications(); }
+    bps::platform::Snapshot Sample() override { return real_->Sample(); }
+
+protected:
+    std::unique_ptr<bps::platform::IPlatform> real_;
+};
+
+struct FullyUsedRamPlatform final : ForwardingPlatform {
+    const char* Name() const noexcept override { return "FullyUsedRamPlatform"; }
     bps::platform::Snapshot Sample() override {
         auto s = real_->Sample();
         s.availableRamBytes = 0;   // used == total -> ratio 1.0 -> Critical >= High
         return s;
     }
+};
+
+// A different set of screens at every look: what a dock coming back after sleep looks like to the monitor list.
+struct FlappingMonitors final : bps::platform::IMonitor {
+    mutable std::atomic<unsigned> looks{0};
+    std::vector<bps::platform::MonitorInfo> Enumerate() const override {
+        const unsigned n = looks.fetch_add(1);
+        std::vector<bps::platform::MonitorInfo> screens(2 + n % 5);
+        for (size_t i = 0; i < screens.size(); ++i) {
+            screens[i].id = "a screen whose id is too long to fit inside the string " + std::to_string(i + n % 7);
+            screens[i].widthPx = 1920;
+            screens[i].heightPx = 1080;
+        }
+        return screens;
+    }
+    bps::Result<bps::platform::MonitorInfo> Primary() const override { return Enumerate().front(); }
+    std::string DefaultMonitorId() const override { return {}; }
+};
+
+struct FlappingMonitorPlatform final : ForwardingPlatform {
+    const char* Name() const noexcept override { return "FlappingMonitorPlatform"; }
+    bps::platform::IMonitor& Monitor() override { return monitors_; }
 
 private:
-    std::unique_ptr<bps::platform::IPlatform> real_;
+    FlappingMonitors monitors_;
 };
 } // namespace
+
+// The monitor list is probed by the two-second hot-plug tick AND by every monitor event, and waking from sleep brings
+// them at the same moment. The provider's memory of the last list had no lock: one thread walked it while another
+// replaced it, and the app crashed in that walk.
+void TestMonitorProbeRace() {
+    auto before = bps::platform::PlatformAccessor::Shared();
+    bps::platform::PlatformAccessor::Install(std::make_shared<FlappingMonitorPlatform>());
+    {
+        bps::display::PhysicalDisplayProvider provider;
+        std::atomic<int> failures{0};
+        std::vector<bps::QtThread> threads;
+        for (int t = 0; t < 6; ++t)
+            threads.emplace_back([&]() {
+                for (int i = 0; i < 3000; ++i)
+                    if (!provider.Probe().ok()) failures.fetch_add(1);
+            });
+        for (auto& t : threads) t.join();
+        CHECK(failures.load() == 0);
+    }
+    bps::platform::PlatformAccessor::Install(before);
+}
 
 void TestResourceDispatchOutsideLock() {
     auto& res = ResourceManager::Instance();
@@ -1246,10 +1345,13 @@ void TestPal() {
         if (files.ok()) {
             // The real system clipboard is shared: another process (a clipboard manager, a
             // remote-desktop agent) can hold it open for a few ms right after our write, which
-            // makes one read fail. Retry briefly; a read that never works still fails the check.
+            // makes one read fail - or the person at the machine copies something, which replaces
+            // what we wrote for good. So retry briefly, writing again each time; a write and read
+            // that never work still fail the check.
             auto got = clip.GetFiles();
             for (int tries = 0; !got.ok() && tries < 20; ++tries) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                (void)clip.SetFiles({"/tmp/bps_clip_a", "/tmp/bps_clip_b"});
                 got = clip.GetFiles();
             }
             CHECK(got.ok());

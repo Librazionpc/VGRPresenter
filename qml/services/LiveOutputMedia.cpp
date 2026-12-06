@@ -7,7 +7,10 @@
 #include "services/StyleSpecBuilder.h"
 #include "services/DesignLibraryService.h"
 #include "services/MediaLibraryService.h"
+#include "services/SpeakerService.h"
 
+#include <QAudioDevice>
+#include <QMediaDevices>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
@@ -47,6 +50,8 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QThread>
+#include <QAudioBuffer>
+#include <QAudioBufferOutput>
 #include <QAudioOutput>
 #include <QFile>
 #include <QFileInfo>
@@ -218,6 +223,15 @@ LiveOutputService::MediaPreflight LiveOutputService::preflightMediaTake(const QS
     return pre;
 }
 
+void LiveOutputService::detachMediaSink(QVideoSink *sink)
+{
+    // As detachInputSink: after this the decoder thread cannot be writing into the sink being destroyed.
+    std::lock_guard<std::mutex> mirrors(mediaMirrorMutex_);
+    mediaMirrorSinks_.erase(std::remove_if(mediaMirrorSinks_.begin(), mediaMirrorSinks_.end(),
+                                           [sink](const QPointer<QVideoSink> &p) { return p.isNull() || p == sink; }),
+                            mediaMirrorSinks_.end());
+}
+
 void LiveOutputService::attachMediaSink(QVideoSink *sink)
 {
     if (!sink)
@@ -249,11 +263,48 @@ void LiveOutputService::applyMediaAudio()
 {
     if (!mediaAudio_)
         return;
-    mediaAudio_->setVolume(static_cast<float>(mediaLevel_));
-    mediaAudio_->setMuted(mediaMuted_ || !speakersAudible_);
-    qInfo("media audio: level %.0f%%, %s (transport mute %s, Speakers output %s)", mediaLevel_ * 100.0,
-          (mediaMuted_ || !speakersAudible_) ? "SILENT" : "audible", mediaMuted_ ? "on" : "off",
-          speakersAudible_ ? "on" : "off");
+    // A file's sound normally goes straight to a device, where the Speakers' device and
+    // volume are applied here. When the Speakers also shape the sound (an effect, the
+    // delay, a side turned down) it is played through the mixer's speaker mix instead,
+    // which applies all of it; the player's own output stays open, silent, as the clock
+    // the picture is kept in step with. Either way a copy goes into the mix for the
+    // outputs that carry media (recordings, streams, NDI), at the file's own volume.
+    const SpeakerService *speakers = SpeakerService::instance();
+    const bool throughMixer =
+        speakers->shapesSound() && bps::audio::AudioEngine::Instance().ProgramRunning();
+    const QString wanted = speakers->device();
+    QAudioDevice device = QMediaDevices::defaultAudioOutput();
+    if (!wanted.isEmpty()) {
+        const QList<QAudioDevice> outputs = QMediaDevices::audioOutputs();
+        for (const QAudioDevice &candidate : outputs) {
+            // Some device lists cut a long name at 31 characters.
+            if (candidate.description() == wanted
+                || (wanted.size() >= 31 && candidate.description().startsWith(wanted))) {
+                device = candidate;
+                break;
+            }
+        }
+    }
+    if (mediaAudio_->device() != device)
+        mediaAudio_->setDevice(device);
+    const qreal level = mediaLevel_ * speakers->level() / 100.0;
+    mediaAudio_->setVolume(static_cast<float>(level));
+    const bool silent = mediaMuted_ || !speakersAudible_;
+    // (the Speakers volume is the mixer's to apply on that path; only the file's own goes in,
+    // and muting the speakers does not take the file out of a recording)
+    mediaFeedGain_.store(mediaMuted_ ? 0.0f : static_cast<float>(mediaLevel_));
+    bps::audio::AudioEngine::Instance().SetMediaOnSpeakers(throughMixer && !silent);
+    mediaAudio_->setMuted(silent || throughMixer);
+    const QString note = QStringLiteral("media audio: level %1%, %2 (transport mute %3, Speakers output %4) on %5%6")
+        .arg(qRound(level * 100.0))
+        .arg(QLatin1String(silent ? "SILENT" : "audible"),
+             QLatin1String(mediaMuted_ ? "on" : "off"),
+             QLatin1String(speakersAudible_ ? "on" : "off"), device.description(),
+             throughMixer ? QStringLiteral(", through the speakers' effects") : QString());
+    if (note != mediaAudioNote_) {
+        mediaAudioNote_ = note;
+        qInfo("%s", qUtf8Printable(note));
+    }
 }
 
 void LiveOutputService::refreshSpeakersAudible()
@@ -307,6 +358,10 @@ void LiveOutputService::applyMediaTake(const MediaPreflight &pre)
     const QString &clean = pre.clean;
     if (!pre.found) {
         qWarning("LiveOutputService: takeMedia: file not found: %s", qUtf8Printable(clean));
+        EventBus::instance().notify(
+            QStringLiteral("“%1” can't be found. It may have been moved or deleted.")
+                .arg(QFileInfo(clean).fileName()),
+            QStringLiteral("warning"), QStringLiteral("Media"), QStringLiteral("media.missing"));
         emit mediaChanged();
         return;
     }
@@ -352,10 +407,13 @@ void LiveOutputService::shutdownMedia()
     mediaPlayer_->setSource(QUrl());
     mediaPlayer_->setVideoOutput(nullptr);
     mediaPlayer_->setAudioOutput(nullptr);
+    mediaPlayer_->setAudioBufferOutput(nullptr);
     delete mediaPlayer_;
     mediaPlayer_ = nullptr;
     delete mediaAudio_;
     mediaAudio_ = nullptr;
+    delete mediaTap_;
+    mediaTap_ = nullptr;
     delete mediaSink_;
     mediaSink_ = nullptr;
     mediaOnAir_ = false;
@@ -369,6 +427,28 @@ void LiveOutputService::EnsureMediaPlayer()
         mediaPlayer_ = new QMediaPlayer(this);
         mediaPlayer_->setAudioOutput(mediaAudio_);
         mediaPlayer_->setVideoOutput(mediaSink_);
+        // A copy of the decoded sound for the mixer (see applyMediaAudio).
+        QAudioFormat tapFormat;
+        tapFormat.setSampleRate(48000);
+        tapFormat.setChannelCount(2);
+        tapFormat.setSampleFormat(QAudioFormat::Float);
+        mediaTap_ = new QAudioBufferOutput(tapFormat, this);
+        mediaPlayer_->setAudioBufferOutput(mediaTap_);
+        connect(mediaTap_, &QAudioBufferOutput::audioBufferReceived, this, [this](const QAudioBuffer &buffer) {
+            const float gain = mediaFeedGain_.load();
+            const QAudioFormat format = buffer.format();
+            if (gain < 0.0f || format.sampleFormat() != QAudioFormat::Float || format.channelCount() != 2)
+                return;
+            const float *samples = buffer.constData<float>();
+            std::vector<float> scaled(samples, samples + static_cast<size_t>(buffer.frameCount()) * 2);
+            for (float &s : scaled)
+                s *= gain;
+            bps::audio::AudioEngine::Instance().PushMedia(
+                scaled.data(), static_cast<size_t>(buffer.frameCount()),
+                static_cast<uint32_t>(format.sampleRate()));
+        }, Qt::DirectConnection);
+        connect(SpeakerService::instance(), &SpeakerService::changed, this,
+                &LiveOutputService::applyMediaAudio, Qt::UniqueConnection);
         // Switching the Speakers output on or off on the Routing screen changes what is heard at once.
         if (RoutingService *routing = RoutingService::instance())
             connect(routing, &RoutingService::routingChanged, this, [this] {

@@ -77,6 +77,12 @@ public:
         QObject::connect(t, &QThread::finished, t, &QObject::deleteLater);
     }
 
+    // Is the calling thread this one? (What std::thread::get_id() is compared for.)
+    bool isCurrent() const noexcept {
+        const std::uint64_t id = nativeId();
+        return id != 0 && id == static_cast<std::uint64_t>(reinterpret_cast<quintptr>(QThread::currentThreadId()));
+    }
+
     // The native thread id (the Windows thread id), 0 until the thread has started running —
     // what the PAL needs to set affinity on it.
     std::uint64_t nativeId() const noexcept {

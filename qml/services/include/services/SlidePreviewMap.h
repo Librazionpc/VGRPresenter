@@ -16,5 +16,9 @@ QVariantMap slideToVariantMap(const bps::presentation::Slide *slide,
 // Same, against the engine's active output style.
 QVariantMap slideToVariantMap(const bps::presentation::Slide *slide);
 
+// The slide with NO style applied: the copy each surface composes again with its own style. It keeps the
+// slide's own blocks only - a slide with none stays without, so a style's template fills it from its words.
+QVariantMap slideToRawVariantMap(const bps::presentation::Slide *slide);
+
 void setSlideReadingFlow(QVariantMap &slide, bool enabled, const QString &flowText, qreal flowChar);
 } // namespace services::preview

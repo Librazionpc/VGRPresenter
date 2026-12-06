@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -21,6 +22,16 @@ namespace bps::production {
 // The graph output node the speaker endpoint is. Only audio buses with an edge to it
 // are mixed into the endpoint.
 inline constexpr const char kSpeakersOutputId[] = "out:speakers";
+// The speaker node's own settings, kept as node meta beside its volume, channel gains
+// ("uiChannelGain0/1") and processing chain. The device is a roster NAME ("" = the
+// system default, read by AudioEngine).
+inline constexpr const char kSpeakerDeviceMeta[] = "device";
+// Node meta of a source, or of the speakers: hold its sound back by this many
+// milliseconds (read by the mixer).
+inline constexpr const char kDelayMeta[] = "delayMs";
+// Node meta of an output: "1" while that output carries media (Routing's media layer), so
+// a played file's sound is part of its mix — what its recording, stream or NDI feed hears.
+inline constexpr const char kMediaOutputMeta[] = "playsMedia";
 
 class AudioMixer final {
 public:
@@ -36,6 +47,14 @@ public:
 
     bool RenderOutput(std::string_view outputNodeId, float *out, uint32_t frameCount,
                       uint32_t channelCount, uint32_t sampleRateHz);
+
+    // Sound that comes from no capture device — a played file's. A tap hears it when its
+    // output carries media (kMediaOutputMeta), whatever the speakers are set to. The
+    // speakers hear it from here only while SetMediaOnSpeakers is on (ahead of their own
+    // settings); otherwise the file's player is playing to the device itself.
+    // Interleaved stereo at any rate. Both are safe from any thread.
+    void PushMedia(const float *stereo, size_t frames, uint32_t rateHz);
+    void SetMediaOnSpeakers(bool on) { mediaOnSpeakers_.store(on, std::memory_order_relaxed); }
 
     // The format the mix is rendered at; zero until the first chunk.
     struct MixFormat {
@@ -69,6 +88,18 @@ public:
     };
     ProgramLevels ProgramLevel() const;
 
+    // What arrives AT the speakers, before the speaker node's own volume and effects
+    // (side 0 = left, 1 = right, 0..1, peak-held): the Speakers settings meters.
+    // Lock-free, safe from any thread.
+    float SpeakerFeedPeak(int side) const
+    {
+        return feedPeak_[side == 1 ? 1 : 0].load(std::memory_order_relaxed);
+    }
+
+    // The source nodes whose sound reaches the speakers in this graph: neither they, a
+    // bus on the way, nor the speakers muted or switched off.
+    static std::vector<std::string> SourcesOnSpeakers(const GraphSnapshot &snap);
+
     // Diagnostics for the settings screen.
     bool Attached() const { return graph_ != nullptr; }
 
@@ -97,9 +128,15 @@ private:
         // Gate: smoothed linear gain (0..1), not a hard on/off — an instant
         // gate clicks every time it opens/closes.
         float gateGain = 1.0f;
-        std::vector<float> delayLine;   // interleaved L/R
+        // The level the gate and the compressor listen to: follows a peak at once and
+        // lets go slowly, so a wave passing through zero does not read as quiet.
+        float gateLevel = 0.0f;
+        float compLevel = 0.0f;
+        std::vector<float> delayLine;   // the echo effect, interleaved L/R
         size_t delayPos = 0;
         double delaySeconds = -1.0;     // what delayLine is currently sized for
+        std::vector<float> holdLine;    // the node's own delay (kDelayMeta), interleaved
+        size_t holdPos = 0;             // in frames
         // EQ: one entry per Eq stage in the chain, in chain order (a band's filter
         // state survives across callbacks, like the envelopes above).
         struct EqBandState {
@@ -116,6 +153,34 @@ private:
     };
     void ApplyProcessing(const NodeInfo &node, SourceDspState &state,
                         float &l, float &r, uint32_t outRateHz);
+    // A tap is drained by reading it, so each device is read once per chunk and each
+    // source processed once, however many buses (or rows on one device) use it.
+    struct DeviceChunk {
+        uint64_t serial = 0;
+        std::vector<float> samples;   // interleaved at the tap's own channel count
+        size_t frames = 0;
+    };
+    struct SourceChunk {
+        uint64_t serial = 0;
+        std::vector<float> stereo;    // after the effects and the delay, at the mix rate
+        size_t frames = 0;
+    };
+    const DeviceChunk &PullDevice(uint32_t deviceId, size_t frames);
+    const SourceChunk &PullSource(const std::string &sourceNodeId, const NodeInfo &node,
+                                  uint32_t deviceId, const platform::IAudio::TapAudio &format,
+                                  uint32_t frames, uint32_t outRateHz);
+    // The speaker node's effects, channel gains, volume and delay, applied to the
+    // finished speaker mix only (taps — recordings, NDI — are not touched). Caller
+    // holds mutex_.
+    void ApplySpeakerStage(const NodeInfo &speakers, float *out, uint32_t frames,
+                           uint32_t channels, uint32_t rateHz);
+    void PublishSpeakerFeed(const float *out, uint32_t frames, uint32_t channels);
+    // Takes this chunk's worth of what PushMedia left waiting into mediaChunk_, at the mix
+    // rate: once per chunk, so the speakers and every tap hear the same sound. Caller
+    // holds mutex_.
+    void PullMedia(uint32_t frames, uint32_t rateHz);
+    // Adds mediaChunk_ to `out`; false when there is nothing in it.
+    bool AddMedia(float *out, uint32_t channels) const;
 
     // Publishes the program levels of one rendered chunk (see ProgramLevels).
     // `out` is interleaved at `channels`; only the first two channels are kept.
@@ -152,9 +217,28 @@ private:
     // routing pump (EngineBridge::feedMixerLevels), read by the render thread.
     std::map<std::string, uint32_t> deviceTable_;
     std::map<std::string, SourceDspState> dspState_;
-    // Per-chunk scratch: the frames drained from one tap, mono→stereo handled
-    // in SumSource. Resize-only, reused.
-    std::vector<float> scratch_;
+    std::atomic<float> feedPeak_[2] = {};
+    // This chunk's reads and processed sources (see PullSource). Guarded by mutex_;
+    // the buffers are reused between chunks.
+    uint64_t chunkSerial_ = 0;
+    std::map<uint32_t, DeviceChunk> deviceChunks_;
+    std::map<std::string, SourceChunk> sourceChunks_;
+    // The played file's sound waiting to be mixed (see PushMedia). The file's player
+    // and the mix keep separate clocks, so a little is held in hand before it starts,
+    // and a backlog is cut rather than let the sound fall behind the picture.
+    struct MediaFeed {
+        std::mutex mutex;
+        std::deque<float> stereo;
+        uint32_t rateHz = 0;
+        double offset = 0.0;       // fraction of a frame already used (rate conversion)
+        bool started = false;
+    };
+    static constexpr double kMediaHeadStartSeconds = 0.06;
+    static constexpr double kMediaMostSeconds = 0.6;
+    MediaFeed media_;
+    std::atomic<bool> mediaOnSpeakers_{false};
+    std::vector<float> mediaChunk_;   // this chunk's file sound, stereo; guarded by mutex_
+    size_t mediaChunkFrames_ = 0;
     std::atomic<float> masterGain_{1.0f};
     mutable std::mutex levelMutex_;
     ProgramLevels programLevel_;

@@ -628,7 +628,27 @@ void RenderEngine::DrawObject(RenderObject* obj, std::vector<DrawCommand>& cmds)
             c.color = shp->fill;
             c.color.a *= obj->Opacity();
             c.cornerRadius = shp->radius;
-            cmds.push_back(c);
+            const bool bordered = shp->strokeWidth > 0.0f && shp->stroke.a > 0.0f;
+            // Under a see-through border the fill stops at the border's inner edge, or it would tint it. Under a
+            // solid one it runs to the edge, so no seam shows between the two along a rounded corner.
+            if (bordered && shp->stroke.a * obj->Opacity() < 1.0f) {
+                const float inset = shp->strokeWidth;
+                c.rect = Rect(c.rect.x + inset, c.rect.y + inset,
+                              std::max(0.0f, c.rect.width - inset * 2.0f), std::max(0.0f, c.rect.height - inset * 2.0f));
+                c.cornerRadius = std::max(0.0f, shp->radius - inset);
+            }
+            if (!bordered || (c.rect.width > 0.0f && c.rect.height > 0.0f && c.color.a > 0.0f))
+                cmds.push_back(c);
+            if (bordered) {
+                DrawCommand ring = base;
+                ring.type = DrawCommand::Type::DrawShape;
+                ring.rect = obj->Bounds();
+                ring.color = shp->stroke;
+                ring.color.a *= obj->Opacity();
+                ring.cornerRadius = shp->radius;
+                ring.ringWidth = shp->strokeWidth;
+                cmds.push_back(ring);
+            }
             break;
         }
         case ObjectKind::Countdown: {
@@ -664,6 +684,36 @@ void RenderEngine::DrawObject(RenderObject* obj, std::vector<DrawCommand>& cmds)
         }
         case ObjectKind::Text: {
             DrawTextObject(static_cast<TextObject*>(obj), cmds);
+            break;
+        }
+        case ObjectKind::TimeFace: {
+            auto* item = static_cast<TimeFaceObject*>(obj);
+            const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      std::chrono::system_clock::now().time_since_epoch())
+                                      .count();
+            const TimeReading reading = ReadTimeFace(item->Face(), nowMs);
+            int64_t due = nextTimeFaceChangeMs_.load();
+            while (reading.nextChangeMs < due
+                   && !nextTimeFaceChangeMs_.compare_exchange_weak(due, reading.nextChangeMs)) {}
+            if (item->drawn.empty() || item->drawnKey != reading.key) {
+                item->drawn = fonts_.TimeFaceImage(item->Face(), reading);
+                item->drawnKey = reading.key;
+            }
+            if (item->drawn.empty()) break;
+            // One texture for each distinct item, moved in place: faces that look alike share it.
+            const std::string texture = std::format("timeface:{:016x}", TimeFaceSignature(item->Face()));
+            auto up = gpu_.UpdateTexture(texture, item->drawn, std::hash<std::string>{}(reading.key) | 1u);
+            if (!up.ok()) {
+                LogDrawFailureOnce(item->Id(), "clock or timer texture upload failed: " + up.error().message);
+                break;
+            }
+            DrawCommand c = base;
+            c.type = DrawCommand::Type::BlitImage;
+            c.rect = obj->Bounds();
+            c.texture = up.value();
+            c.srcRect = Rect(0, 0, static_cast<float>(item->drawn.width), static_cast<float>(item->drawn.height));
+            c.color = Color(1, 1, 1, obj->Opacity());
+            cmds.push_back(c);
             break;
         }
         case ObjectKind::Overlay:

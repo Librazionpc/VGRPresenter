@@ -1,6 +1,7 @@
 #include "TestHarness.hpp"
 
 #include "core/config/Json.hpp"
+#include "core/threading/QtThread.hpp"
 #include "modules/media/MediaLibrary.hpp"
 #include "modules/media/ThumbnailCache.hpp"
 #include "modules/rendering/PngCodec.hpp"
@@ -595,7 +596,8 @@ void TestThumbnailCacheConcurrency() {
     mm::ThumbnailCache cache(root + "/cache", source, 2);
 
     // Eight threads ask for the same picture at once: it is decoded ONCE, all get the file.
-    std::vector<std::thread> threads;
+    // (Qt threads: the cache works with files through Qt, and a std::thread that has done so crashes as it ends.)
+    std::vector<bps::QtThread> threads;
     std::atomic<int> ok{0};
     for (int i = 0; i < 8; ++i)
         threads.emplace_back([&] {
@@ -622,7 +624,7 @@ void TestThumbnailCacheConcurrency() {
     };
     auto probe = std::make_shared<Probe>();
     mm::ThumbnailCache limited(root + "/cache2", probe, 2);
-    std::vector<std::thread> many;
+    std::vector<bps::QtThread> many;
     for (int i = 0; i < 10; ++i) {
         const std::string file = root + "/src/f" + std::to_string(i) + ".png";
         MakeFile(file);

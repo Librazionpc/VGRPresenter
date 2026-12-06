@@ -1,10 +1,18 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QJsonArray>
+#include <QJsonValue>
 #include <QList>
 #include <QTimer>
 #include <QVariantMap>
 #include <qqml.h>
+
+#include <string>
+
+namespace bps::production {
+class ProductionGraph;
+}
 
 struct AudioEffect
 {
@@ -16,8 +24,12 @@ struct AudioEffect
     qreal minValue = 0;
     qreal maxValue = 100;
     // Unit lives with the effect (" dB", "-band", ":1", "%", " ms") so QML
-    // never hardcodes a per-key lookup table.
+    // never hardcodes a per-key lookup table. So do the words the rack shows.
     QString suffix;
+    QString paramLabel;   // what the value is ("Level", "Ratio", ...)
+    QString hint;         // one line on what the effect does
+    // The equalizer's gain in dB at each of its fixed frequencies; empty for the others.
+    QList<qreal> eqGains;
 };
 
 struct AudioInputItem
@@ -78,6 +90,18 @@ public:
     ~AudioInputListModel() override;
 
     static QList<AudioEffect> defaultEffects();
+    // The effect rack's shared translations, used by an input row and by the Speakers
+    // settings: to the map QML reads, to and from what is saved (only what the operator
+    // can change), and onto a graph node's processing chain (the node's old chain is
+    // replaced; call off the interface thread).
+    static QVariantMap effectToVariant(const AudioEffect &effect);
+    static QJsonArray effectsToJson(const QList<AudioEffect> &effects);
+    static void applyEffectsJson(const QJsonValue &saved, QList<AudioEffect> &effects);
+    static void writeProcessing(bps::production::ProductionGraph &graph, const std::string &node,
+                                const QList<AudioEffect> &effects);
+    // Whole-number writes, clamped to the effect's own range; false when nothing changed.
+    static bool changeEffectValue(QList<AudioEffect> &effects, const QString &key, qreal value);
+    static bool changeEqGain(QList<AudioEffect> &effects, int slot, qreal gainDb);
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role) const override;
@@ -110,6 +134,7 @@ public:
     // other setter, no-op when unchanged, dataChanged({EffectsRole}).
     Q_INVOKABLE void setEffectEnabled(int index, const QString &key, bool enabled);
     Q_INVOKABLE void setEffectValue(int index, const QString &key, qreal value);
+    Q_INVOKABLE void setEqBand(int index, int slot, qreal gainDb);
 
     Q_INVOKABLE QVariantList defaultEffectsTemplate() const;
 

@@ -39,7 +39,7 @@ namespace bs = bps::settings;
 
 namespace {
 // One place the app's version is written for the Settings screens (the nav rail and menus still carry their own copy).
-constexpr const char *kAppVersion = "0.1.5";
+constexpr const char *kAppVersion = "0.1.6";
 
 
 // The Functions pane's text variables, published to the engine's fill: a slide's

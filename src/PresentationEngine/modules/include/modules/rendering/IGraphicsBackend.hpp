@@ -94,6 +94,7 @@ struct DrawCommand {
     TextureId texture;
     Rect srcRect;               // source region (blit)
     float cornerRadius = 0.0f;
+    float ringWidth = 0.0f;     // DrawShape: > 0 fills only a band this wide inside the shape's edge (a border)
     uint32_t shaderId = 0;      // 0 = default
     int effect = 0;             // EffectType
     float effectParam = 0.0f;

@@ -32,17 +32,17 @@ std::string Normalize(std::string_view text)
     return out;
 }
 
-std::optional<uint32_t> ResolveInputDevice(const std::vector<platform::AudioDeviceInfo> &roster,
-                                           std::string_view name)
+std::optional<uint32_t> ResolveDevice(const std::vector<platform::AudioDeviceInfo> &roster,
+                                      std::string_view name, bool input)
 {
     const std::string want = Normalize(name);
     if (want.empty())
         return std::nullopt;
     for (const auto &dev : roster) {
-        if (!dev.isInput || Normalize(dev.name) != want)
+        if (dev.isInput != input || Normalize(dev.name) != want)
             continue;
         uint32_t number = 0;
-        constexpr std::string_view prefix = "wavein:";
+        const std::string_view prefix = input ? "wavein:" : "waveout:";
         if (dev.id.rfind(prefix, 0) == 0) {
             try {
                 number = static_cast<uint32_t>(std::stoul(dev.id.substr(prefix.size())));
@@ -52,7 +52,7 @@ std::optional<uint32_t> ResolveInputDevice(const std::vector<platform::AudioDevi
         } else {
             number = platform::IAudio::StableDeviceNumber(dev.id);
             for (const auto &other : roster) {
-                if (!other.isInput || other.id == dev.id) continue;
+                if (other.isInput != input || other.id == dev.id) continue;
                 if (platform::IAudio::StableDeviceNumber(other.id) == number)
                     return std::nullopt;
             }
@@ -109,12 +109,21 @@ Result<void> AudioEngine::Start()
     mixer_.AttachTaps(&audio);
     bool deviceOpen = false;
     const bool speakersOn = SpeakersAudible();
+    // The device the Speakers settings name, if it is connected; otherwise the default
+    // (the control thread says so, and moves over when the device comes back).
+    uint32_t chosen = UINT32_MAX;
+    const std::string chosenName = speakersOn ? SpeakerDeviceName() : std::string();
+    if (!chosenName.empty())
+        chosen = ResolveDevice(audio.Enumerate(), chosenName, false).value_or(UINT32_MAX);
     {
         const std::lock_guard<std::mutex> device(deviceMutex_);
         if (speakersOn) {
-            auto started = OpenSpeakerDevice();   // lock-ok: deviceMutex_ only orders this open/close against the software clock; taken by the engine's own threads (control, Start/Stop), never the interface thread
+            auto started = OpenSpeakerDevice(chosen);   // lock-ok: deviceMutex_ only orders this open/close against the software clock; taken by the engine's own threads (control, Start/Stop), never the interface thread
             if (started.ok()) {
-                Logger::Instance().Info("playout started on the default output device", kModule);
+                speakerOpen_ = chosen;
+                Logger::Instance().Info(chosen == UINT32_MAX
+                    ? std::string("playout started on the default output device")
+                    : "playout started on '" + chosenName + "'", kModule);
                 deviceOpen = true;
             } else {
                 // No output device: the mix still runs, on a software clock that keeps real
@@ -269,12 +278,51 @@ bool AudioEngine::SpeakersAudible() const
     return speakers != snap->nodes.end() && speakers->second.enabled;
 }
 
-Result<void> AudioEngine::OpenSpeakerDevice()
+Result<void> AudioEngine::OpenSpeakerDevice(uint32_t device)
 {
     return platform::PlatformAccessor::Get().Audio().StartRender(
         [this](float *frames, uint32_t count, uint32_t channels, uint32_t rateHz) {
             return mixer_.Render(frames, count, channels, rateHz);
-        });
+        }, device);
+}
+
+std::string AudioEngine::SpeakerDeviceName() const
+{
+    const auto snap = production::ProductionEngine::Instance().Graph().PublishedSnapshot();
+    if (!snap)
+        return {};
+    const auto speakers = snap->nodes.find(production::kSpeakersOutputId);
+    if (speakers == snap->nodes.end())
+        return {};
+    const auto device = speakers->second.meta.find(production::kSpeakerDeviceMeta);
+    return device == speakers->second.meta.end() ? std::string() : device->second;
+}
+
+uint32_t AudioEngine::FollowSpeakerChoice()
+{
+    const std::string name = SpeakerDeviceName();
+    const bool changed = name != speakerName_;
+    const auto now = std::chrono::steady_clock::now();
+    if (name.empty()) {
+        speakerName_.clear();
+        speakerChosen_ = UINT32_MAX;
+        return speakerChosen_;
+    }
+    if (!changed && now < nextSpeakerCheck_)
+        return speakerChosen_;
+    nextSpeakerCheck_ = now + kRosterRetry;
+    auto &audio = platform::PlatformAccessor::Get().Audio();
+    const std::string fingerprint = audio.Fingerprint();
+    if (!changed && fingerprint == speakerFingerprint_)
+        return speakerChosen_;
+    speakerFingerprint_ = fingerprint;
+    speakerName_ = name;
+    const auto found = ResolveDevice(audio.Enumerate(), name, false);
+    if (!found && (changed || speakerChosen_ != UINT32_MAX))
+        Logger::Instance().Warning("the speaker device '" + name
+                                       + "' is not connected; playing on the default output", kModule);
+    speakerChosen_ = found.value_or(UINT32_MAX);
+    return speakerChosen_;
 }
 
 void AudioEngine::SyncSpeakerDevice()
@@ -282,21 +330,31 @@ void AudioEngine::SyncSpeakerDevice()
     if (!programPlaying_.load())
         return;
     const bool want = SpeakersAudible();
+    const uint32_t target = want ? FollowSpeakerChoice() : UINT32_MAX;
+    const std::string targetName = target == UINT32_MAX
+        ? std::string("the default output device") : "'" + speakerName_ + "'";
     const std::lock_guard<std::mutex> device(deviceMutex_);
     if (!programPlaying_.load())
         return;                          // Stop() took the program off the air first
     const bool haveDevice = !softClockOn_.load();
-    if (want == haveDevice)
+    const bool move = want && haveDevice && target != speakerOpen_;
+    if (want == haveDevice && !move)
         return;
     if (want) {
-        // Speakers switched on: the software clock hands over to the playback device.
-        softClockStop_.store(true);
-        wake_.notify_all();
-        if (softClock_.joinable())
-            softClock_.join();
-        softClockStop_.store(false);
-        if (OpenSpeakerDevice().ok()) {   // lock-ok: deviceMutex_ only orders this open against Stop()'s close and the software clock (engine threads only)
-            Logger::Instance().Info("the Speakers output is on: playout moved to the default output device",
+        if (move) {
+            // Another device was picked: close the one that is playing first.
+            (void)platform::PlatformAccessor::Get().Audio().StopRender();   // lock-ok: deviceMutex_ only orders this close against Stop()'s (engine threads only)
+        } else {
+            // Speakers switched on: the software clock hands over to the playback device.
+            softClockStop_.store(true);
+            wake_.notify_all();
+            if (softClock_.joinable())
+                softClock_.join();
+            softClockStop_.store(false);
+        }
+        if (OpenSpeakerDevice(target).ok()) {   // lock-ok: deviceMutex_ only orders this open against Stop()'s close and the software clock (engine threads only)
+            speakerOpen_ = target;
+            Logger::Instance().Info("the Speakers output is on: playout moved to " + targetName,
                                     kModule);
             return;
         }
@@ -483,6 +541,65 @@ production::AudioMixer::ProgramLevels AudioEngine::ProgramLevels() const
     return mixer_.ProgramLevel();
 }
 
+bool AudioEngine::CanFeedBack(std::string_view microphone, std::string_view speaker)
+{
+    const auto lower = [](std::string_view text) {
+        std::string out(text);
+        std::transform(out.begin(), out.end(), out.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return out;
+    };
+    const std::string mic = lower(microphone);
+    const std::string out = lower(speaker);
+    const auto has = [](const std::string &text, const char *part) {
+        return text.find(part) != std::string::npos;
+    };
+    // (a combined "Speakers / Headphones" jack counts: it may well be the speakers)
+    if (!has(out, "speaker") || has(out, "headset") || has(out, "earphone"))
+        return false;
+    // A laptop's built-in microphone, whatever it is built on.
+    if (has(mic, "microphone array") || has(mic, "built-in") || has(mic, "internal mic")
+        || has(mic, "macbook"))
+        return true;
+    // A microphone on the same on-board sound chip as the speakers. The chip is named in
+    // brackets, and some device lists cut the end off.
+    const auto chip = [](const std::string &name) {
+        const size_t open = name.find('(');
+        std::string inside = open == std::string::npos ? std::string() : name.substr(open + 1);
+        while (!inside.empty() && inside.back() == ')')
+            inside.pop_back();
+        return inside;
+    };
+    const std::string a = chip(mic), b = chip(out);
+    const size_t shared = std::min(a.size(), b.size());
+    return has(mic, "mic") && shared >= 6 && a.compare(0, shared, b, 0, shared) == 0
+        && (has(a, "realtek") || has(a, "high definition") || has(a, "conexant") || has(a, "cirrus"));
+}
+
+std::vector<std::string> AudioEngine::DevicesOnSpeakers()
+{
+    std::vector<std::string> out;
+    const auto snap = production::ProductionEngine::Instance().Graph().PublishedSnapshot();
+    if (!snap || !programPlaying_.load())
+        return out;
+    for (const std::string &id : production::AudioMixer::SourcesOnSpeakers(*snap)) {
+        std::string label;
+        {
+            const std::lock_guard<std::mutex> lock(namesMutex_);
+            if (const auto named = deviceNames_.find(id); named != deviceNames_.end())
+                label = named->second;
+        }
+        if (label.empty()) {
+            const auto node = snap->nodes.find(id);
+            if (const auto device = node->second.meta.find("device"); device != node->second.meta.end())
+                label = device->second;
+        }
+        if (!label.empty())
+            out.push_back(label);
+    }
+    return out;
+}
+
 void AudioEngine::ControlLoop()
 {
     while (running_.load()) {
@@ -595,7 +712,7 @@ void AudioEngine::Reconcile()
             rosterRead = true;
             nextRetry_ = now + kRosterRetry;
         }
-        const auto dev = ResolveInputDevice(roster, label);
+        const auto dev = ResolveDevice(roster, label, true);
         if (!dev) {
             Logger::Instance().Warning("no capture device named '" + label
                                            + "' for source " + id, kModule);
@@ -608,6 +725,7 @@ void AudioEngine::Reconcile()
             continue;
         }
         mixer_.BindSourceDevice(id, *dev);
+        Logger::Instance().Info("capturing '" + label + "' for source " + id, kModule);
         boundLabel_[id] = label;
         boundDevice_[id] = *dev;
         tapUsers_[*dev].insert(id);

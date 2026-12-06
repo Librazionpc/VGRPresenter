@@ -2,13 +2,16 @@
 // Split so a single phase can run alone:  ./bps_unit_tests production
 #include "TestHarness.hpp"
 
+#include "modules/audio/AudioEngine.hpp"
 #include "modules/production/ProductionEngine.hpp"
 #include "modules/production/ProductionGraph.hpp"
 #include "modules/production/AudioDsp.hpp"
 #include "modules/production/AudioMixer.hpp"
+#include "modules/production/EffectRack.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace pr = bps::production;
 
@@ -43,7 +46,7 @@ struct ProdEvents {
     }
 };
 
-class StubTapAudio final : public bps::platform::IAudio {
+class StubTapAudio : public bps::platform::IAudio {
 public:
     std::vector<bps::platform::AudioDeviceInfo> Enumerate() const override { return {}; }
     Result<bps::platform::AudioDeviceInfo> DefaultOutput() const override
@@ -70,7 +73,344 @@ public:
         return frames;
     }
 };
+
+constexpr uint32_t kRate = 48000;
+
+// A tap that plays a known signal, the same on both channels, and is drained by reading
+// it, like a real one.
+class SignalTapAudio final : public StubTapAudio {
+public:
+    explicit SignalTapAudio(std::function<float(size_t)> signal) : signal_(std::move(signal)) {}
+    size_t ReadTapAudio(uint32_t, float *dst, size_t frames) override
+    {
+        for (size_t f = 0; f < frames; ++f, ++at_)
+            dst[f * 2] = dst[f * 2 + 1] = signal_(at_);
+        return frames;
+    }
+
+private:
+    std::function<float(size_t)> signal_;
+    size_t at_ = 0;
+};
+
+std::function<float(size_t)> Sine(float amplitude, double hz = 1000.0)
+{
+    return [amplitude, hz](size_t i) {
+        return static_cast<float>(amplitude * std::sin(2.0 * 3.14159265358979323846 * hz * i / kRate));
+    };
+}
+
+std::function<float(size_t)> Impulse(float amplitude)
+{
+    return [amplitude](size_t i) { return i == 0 ? amplitude : 0.0f; };
+}
+
+// One source ("fx") on one bus to the speakers.
+void WireFx(pr::ProductionGraph &graph)
+{
+    CHECK(graph.AddBus("fxbus", "Main", pr::BusRole::Program, pr::SignalType::Audio).ok());
+    CHECK(graph.AddSource("fx", "Mic", pr::SignalType::Audio).ok());
+    CHECK(graph.Connect("fx", "fxbus", pr::SignalType::Audio).ok());
+    pr::OutputConfig speakers;
+    speakers.caps.supportsVideo = false;
+    CHECK(graph.AddOutput(pr::kSpeakersOutputId, "Speakers", pr::SignalType::Audio, speakers).ok());
+    CHECK(graph.Connect("fxbus", pr::kSpeakersOutputId, pr::SignalType::Audio).ok());
+    (void)graph.SetVolume("fxbus", pr::VolumeControl{});
+}
+
+void SetRack(pr::ProductionGraph &graph, const std::string &node,
+             const std::vector<pr::rack::EffectSetting> &settings)
+{
+    (void)graph.ClearProcessing(node);
+    for (const auto &stage : pr::rack::Chain(settings))
+        CHECK(graph.AddProcessing(node, stage).ok());
+}
+
+// The left channel of `frames` frames of speaker mix, rendered 10 ms at a time.
+std::vector<float> Play(pr::ProductionGraph &graph, bps::platform::IAudio &taps, size_t frames)
+{
+    pr::AudioMixer mixer;
+    mixer.Attach(&graph);
+    mixer.AttachTaps(&taps);
+    mixer.BindSourceDevice("fx", 7);
+    mixer.BindSourceDevice("fx2", 7);
+    std::vector<float> left;
+    std::vector<float> chunk(480 * 2);
+    while (left.size() < frames) {
+        (void)mixer.Render(chunk.data(), 480, 2, kRate);
+        for (size_t f = 0; f < 480; ++f)
+            left.push_back(chunk[f * 2]);
+    }
+    left.resize(frames);
+    return left;
+}
+
+// Plays `signal` through the rack on an input.
+std::vector<float> Rack(const std::vector<pr::rack::EffectSetting> &settings,
+                        std::function<float(size_t)> signal, size_t frames = kRate)
+{
+    pr::ProductionGraph graph;
+    WireFx(graph);
+    SetRack(graph, "fx", settings);
+    SignalTapAudio taps(std::move(signal));
+    return Play(graph, taps, frames);
+}
+
+float Peak(const std::vector<float> &samples, size_t from = 0, size_t to = SIZE_MAX)
+{
+    float peak = 0.0f;
+    for (size_t i = from; i < std::min(to, samples.size()); ++i)
+        peak = std::max(peak, std::fabs(samples[i]));
+    return peak;
+}
+
+bool Near(float got, float want, float tolerance) { return std::fabs(got - want) <= tolerance; }
+
+float Db(float db) { return std::pow(10.0f, db / 20.0f); }
 } // namespace
+
+// ---------------------------------------------------------------------------
+// Every tile of the effect rack, from its on-screen value to the sound the mixer makes.
+void TestProductionAudioEffects() {
+    using S = pr::rack::EffectSetting;
+    constexpr size_t kSettled = kRate / 2;
+
+    // Switched off, an effect changes nothing.
+    {
+        const auto out = Rack({S{"gain", false, 24}, S{"reverb", false, 100}, S{"limiter", false, -24}},
+                              Sine(0.25f));
+        for (size_t i = 0; i < out.size(); i += 997)
+            CHECK(Near(out[i], Sine(0.25f)(i), 1e-5f));
+    }
+
+    // Gain: the tile's dB.
+    CHECK(Near(Peak(Rack({S{"gain", true, 6}}, Sine(0.25f))), 0.25f * Db(6), 0.002f));
+    CHECK(Near(Peak(Rack({S{"gain", true, -24}}, Sine(0.25f))), 0.25f * Db(-24), 0.0005f));
+
+    // Noise gate at -40 dB: hiss below it goes silent, a voice above it passes whole.
+    CHECK(Peak(Rack({S{"noiseGate", true, -40}}, Sine(0.002f)), kSettled) < 0.0001f);
+    CHECK(Near(Peak(Rack({S{"noiseGate", true, -40}}, Sine(0.25f)), kSettled), 0.25f, 0.002f));
+
+    // Compressor 10:1 over -18 dB: a -6 dB tone comes out at -16.8 dB; a quiet one is left alone;
+    // 1:1 does nothing.
+    CHECK(Near(Peak(Rack({S{"compressor", true, 10}}, Sine(0.5f)), kSettled),
+               Db(-18.0f + 11.98f / 10.0f), 0.006f));
+    CHECK(Near(Peak(Rack({S{"compressor", true, 10}}, Sine(0.05f)), kSettled), 0.05f, 0.001f));
+    CHECK(Near(Peak(Rack({S{"compressor", true, 1}}, Sine(0.5f)), kSettled), 0.5f, 0.002f));
+
+    // Limiter at -12 dB: not one sample over the ceiling, from the very first.
+    {
+        const auto out = Rack({S{"limiter", true, -12}}, Sine(0.9f));
+        CHECK(Peak(out) <= Db(-12) + 1e-4f);
+        CHECK(Peak(out, kSettled) > Db(-12) - 0.01f);
+        CHECK(Near(Peak(Rack({S{"limiter", true, -12}}, Sine(0.1f))), 0.1f, 0.001f));
+    }
+
+    // Equalizer: flat changes nothing; a band's gain applies at its frequency; a frequency the
+    // band count does not use changes nothing.
+    {
+        const auto eq = [](int bands, int slot, double gain) {
+            S setting{"eq", true, static_cast<double>(bands)};
+            setting.eqGainsDb[slot] = gain;
+            return setting;
+        };
+        CHECK(Near(Peak(Rack({eq(3, 2, 0)}, Sine(0.1f)), kSettled), 0.1f, 0.001f));
+        CHECK(Near(Peak(Rack({eq(3, 2, 12)}, Sine(0.1f)), kSettled), 0.1f * Db(12), 0.004f));
+        CHECK(Near(Peak(Rack({eq(3, 2, -12)}, Sine(0.1f)), kSettled), 0.1f * Db(-12), 0.001f));
+        CHECK(Near(Peak(Rack({eq(1, 2, 12)}, Sine(0.1f)), kSettled), 0.1f * Db(12), 0.004f));
+        CHECK(Near(Peak(Rack({eq(3, 0, 12)}, Sine(0.1f, 80)), kSettled), 0.1f, 0.001f));
+        CHECK(Near(Peak(Rack({eq(5, 0, 12)}, Sine(0.1f, 80)), kSettled), 0.1f * Db(12), 0.006f));
+        CHECK(Near(Peak(Rack({eq(5, 4, 12)}, Sine(0.1f, 12000)), kSettled), 0.1f * Db(12), 0.02f));
+    }
+
+    // Echo 10 ms: the sound, then the same again 480 frames later.
+    {
+        const auto out = Rack({S{"delay", true, 10}}, Impulse(0.8f), 2000);
+        CHECK(Near(out[0], 0.4f, 1e-4f));
+        CHECK(Peak(out, 1, 480) == 0.0f);
+        CHECK(Near(out[480], 0.4f, 1e-4f));
+        CHECK(Peak(out, 481) == 0.0f);
+    }
+
+    // Reverb: a tail after the sound has stopped, bigger with more of it, none at 0 %.
+    {
+        const auto some = Rack({S{"reverb", true, 25}}, Impulse(0.8f), kRate / 4);
+        const auto lots = Rack({S{"reverb", true, 100}}, Impulse(0.8f), kRate / 4);
+        CHECK(Peak(some, 2000) > 0.0001f);
+        CHECK(Peak(lots, 2000) > 3.0f * Peak(some, 2000));
+        CHECK(Peak(Rack({S{"reverb", true, 0}}, Impulse(0.8f), kRate / 4), 1) == 0.0f);
+    }
+
+    // The limiter is last: nothing the other effects add can get over it.
+    {
+        const auto out = Rack({S{"limiter", true, -12}, S{"gain", true, 24}, S{"delay", true, 100},
+                               S{"reverb", true, 100}}, Sine(0.9f));
+        CHECK(Peak(out) <= Db(-12) + 1e-4f);
+        const auto chain = pr::rack::Chain({S{"limiter", true, -12}, S{"gain", true, 3},
+                                            S{"noiseGate", true, -50}});
+        CHECK(chain.size() == 3);
+        CHECK(chain.front().kind == pr::ProcessKind::Gate);
+        CHECK(chain.back().kind == pr::ProcessKind::Limiter);
+    }
+
+    // An input's Delay holds it back by that long.
+    {
+        pr::ProductionGraph graph;
+        WireFx(graph);
+        (void)graph.SetMeta("fx", pr::kDelayMeta, "10");
+        SignalTapAudio taps(Impulse(0.5f));
+        const auto out = Play(graph, taps, 2000);
+        CHECK(Peak(out, 0, 480) == 0.0f);
+        CHECK(Near(out[480], 0.5f, 1e-4f));
+        CHECK(Peak(out, 481) == 0.0f);
+    }
+
+    // One source on two buses is read once and both get all of it (a tap is drained by reading).
+    {
+        pr::ProductionGraph graph;
+        WireFx(graph);
+        CHECK(graph.AddBus("fxbus2", "Second", pr::BusRole::Custom, pr::SignalType::Audio).ok());
+        (void)graph.SetVolume("fxbus2", pr::VolumeControl{});
+        CHECK(graph.Connect("fx", "fxbus2", pr::SignalType::Audio).ok());
+        CHECK(graph.Connect("fxbus2", pr::kSpeakersOutputId, pr::SignalType::Audio).ok());
+        SetRack(graph, "fx", {S{"gain", true, -6}});
+        SignalTapAudio taps(Sine(0.2f, 437));
+        const auto out = Play(graph, taps, 4800);
+        for (size_t i = 0; i < out.size(); i += 101)
+            CHECK(Near(out[i], 2.0f * Db(-6) * Sine(0.2f, 437)(i), 1e-4f));
+    }
+
+    // Two inputs on one device, each with its own effects, both hear all of it.
+    {
+        pr::ProductionGraph graph;
+        WireFx(graph);
+        CHECK(graph.AddSource("fx2", "Mic again", pr::SignalType::Audio).ok());
+        CHECK(graph.Connect("fx2", "fxbus", pr::SignalType::Audio).ok());
+        SetRack(graph, "fx2", {S{"gain", true, -6}});
+        SignalTapAudio taps(Sine(0.2f, 437));
+        const auto out = Play(graph, taps, 4800);
+        for (size_t i = 0; i < out.size(); i += 101)
+            CHECK(Near(out[i], (1.0f + Db(-6)) * Sine(0.2f, 437)(i), 1e-4f));
+    }
+
+    // The same rack on the speakers, with their volume and delay.
+    {
+        pr::ProductionGraph graph;
+        WireFx(graph);
+        SetRack(graph, pr::kSpeakersOutputId, {S{"gain", true, -6}});
+        pr::VolumeControl half;
+        half.gainDb = -6.0;
+        (void)graph.SetVolume(pr::kSpeakersOutputId, half);
+        (void)graph.SetMeta(pr::kSpeakersOutputId, pr::kDelayMeta, "10");
+        SignalTapAudio taps(Impulse(0.8f));
+        const auto out = Play(graph, taps, 2000);
+        CHECK(Peak(out, 0, 480) == 0.0f);
+        CHECK(Near(out[480], 0.8f * Db(-12), 1e-4f));
+    }
+
+    // A played file's sound goes through the speakers' settings when they take it from the
+    // mix, and untouched into the taps of outputs that carry media. A little is gathered
+    // first, and a different rate comes out at the same pitch.
+    {
+        pr::ProductionGraph graph;
+        pr::OutputConfig speakers;
+        speakers.caps.supportsVideo = false;
+        CHECK(graph.AddOutput(pr::kSpeakersOutputId, "Speakers", pr::SignalType::Audio, speakers).ok());
+        SetRack(graph, pr::kSpeakersOutputId, {S{"gain", true, -6}});
+        pr::AudioMixer mixer;
+        mixer.Attach(&graph);
+        float tapped = 0.0f;
+        (void)mixer.AddMixTap(pr::kSpeakersOutputId,
+            [&tapped](const float *samples, uint32_t frames, uint32_t channels, uint32_t, uint64_t) {
+                for (size_t i = 0; i < size_t(frames) * channels; ++i)
+                    tapped = std::max(tapped, std::fabs(samples[i]));
+            });
+        pr::OutputConfig recorded;
+        CHECK(graph.AddOutput("out:rec", "Recording", pr::SignalType::Video, recorded).ok());
+        CHECK(graph.AddOutput("out:plain", "No media", pr::SignalType::Video, recorded).ok());
+        CHECK(graph.SetMeta("out:rec", pr::kMediaOutputMeta, "1").ok());
+        CHECK(graph.SetMeta("out:plain", pr::kMediaOutputMeta, "0").ok());
+        float inFile = 0.0f, inPlain = 0.0f;
+        const auto listen = [](float &peak) {
+            return [&peak](const float *samples, uint32_t frames, uint32_t channels, uint32_t, uint64_t) {
+                for (size_t i = 0; i < size_t(frames) * channels; ++i)
+                    peak = std::max(peak, std::fabs(samples[i]));
+            };
+        };
+        (void)mixer.AddMixTap("out:rec", listen(inFile));
+        (void)mixer.AddMixTap("out:plain", listen(inPlain));
+        mixer.SetMediaOnSpeakers(true);
+        std::vector<float> chunk(480 * 2);
+        const std::vector<float> little(960 * 2, 0.5f);   // 20 ms: not yet enough to start on
+        mixer.PushMedia(little.data(), 960, kRate);
+        (void)mixer.Render(chunk.data(), 480, 2, kRate);
+        CHECK(Peak(chunk) == 0.0f);
+        CHECK(inFile == 0.0f);
+        const std::vector<float> more(4800 * 2, 0.5f);
+        mixer.PushMedia(more.data(), 4800, kRate);
+        CHECK(mixer.Render(chunk.data(), 480, 2, kRate));
+        CHECK(Near(chunk[0], 0.5f * Db(-6), 1e-4f));
+        CHECK(Near(chunk[959], 0.5f * Db(-6), 1e-4f));
+        CHECK(tapped == 0.0f);                   // the speakers' own tap carries no media
+        CHECK(Near(inFile, 0.5f, 1e-4f));        // the recording: untouched by the speakers
+        CHECK(inPlain == 0.0f);
+
+        // The player has the speakers to itself: nothing from the mix, the recording still hears.
+        mixer.SetMediaOnSpeakers(false);
+        inFile = 0.0f;
+        (void)mixer.Render(chunk.data(), 480, 2, kRate);
+        CHECK(Peak(chunk) == 0.0f);
+        CHECK(Near(inFile, 0.5f, 1e-4f));
+
+        // 44.1 kHz in, 48 kHz out: a 441 Hz tone still turns over 441 times a second.
+        std::vector<float> tone(22050 * 2);
+        for (size_t f = 0; f < 22050; ++f)
+            tone[f * 2] = tone[f * 2 + 1] =
+                static_cast<float>(0.25 * std::sin(2.0 * 3.14159265358979323846 * 441.0 * f / 44100.0));
+        pr::AudioMixer other;
+        other.Attach(&graph);
+        other.SetMediaOnSpeakers(true);
+        other.PushMedia(tone.data(), 22050, 44100);
+        std::vector<float> heard;
+        for (int i = 0; i < 40; ++i) {
+            (void)other.Render(chunk.data(), 480, 2, kRate);
+            for (size_t f = 0; f < 480; ++f)
+                heard.push_back(chunk[f * 2]);
+        }
+        int rises = 0;
+        for (size_t i = 1; i < heard.size(); ++i)
+            rises += heard[i - 1] < 0.0f && heard[i] >= 0.0f;
+        CHECK(rises >= 175 && rises <= 177);   // 0.4 s of it
+        CHECK(Near(Peak(heard), 0.25f * Db(-6), 0.002f));
+    }
+
+    // Which inputs are heard on the speakers, for the whistle warning.
+    {
+        pr::ProductionGraph graph;
+        WireFx(graph);
+        const auto heard = [&graph] {
+            return pr::AudioMixer::SourcesOnSpeakers(*graph.PublishedSnapshot());
+        };
+        CHECK(heard() == std::vector<std::string>{"fx"});
+        pr::VolumeControl muted;
+        muted.mute = true;
+        (void)graph.SetVolume("fx", muted);
+        CHECK(heard().empty());
+        (void)graph.SetVolume("fx", pr::VolumeControl{});
+        (void)graph.SetVolume(pr::kSpeakersOutputId, muted);
+        CHECK(heard().empty());
+    }
+    {
+        using A = bps::audio::AudioEngine;
+        CHECK(A::CanFeedBack("Microphone Array (Realtek(R) Audio)", "Speakers (Realtek(R) Audio)"));
+        CHECK(A::CanFeedBack("Microphone (Realtek High Definit", "Speakers (Realtek High Definiti"));
+        CHECK(A::CanFeedBack("MacBook Pro Microphone", "MacBook Pro Speakers"));
+        CHECK(A::CanFeedBack("Microphone (Realtek(R) Audio)", "Speakers / Headphones (Realtek("));
+        CHECK(!A::CanFeedBack("Microphone Array (Realtek(R) Audio)", "Headphones (Realtek(R) Audio)"));
+        CHECK(!A::CanFeedBack("Microphone (USB Audio Codec)", "Speakers (USB Audio Codec)"));
+        CHECK(!A::CanFeedBack("Microphone (Blue Yeti)", "Speakers (Realtek(R) Audio)"));
+    }
+}
 
 void TestProductionRoutingPolicy() {
     pr::ProductionGraph g;

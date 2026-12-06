@@ -61,6 +61,25 @@ std::string LowerAscii(std::string s)
     return s;
 }
 
+// Media Foundation's own work queues are where a shut-down source and a released reader finish dying; they
+// only run once the platform has been started. This backend never started it, and every camera scan left
+// ~190 handles and 0.6 MB behind (measured). Once per process, never shut down (as the frame source does).
+void EnsureMediaFoundation()
+{
+    static const bool started = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
+    (void)started;
+}
+
+// A media source with no source reader is finished with: SHUT IT DOWN, then let it go (Media Foundation's
+// contract — Release() alone does not close the device). One that had a reader is only released.
+void RetireSource(IMFMediaSource *source)
+{
+    if (!source)
+        return;
+    source->Shutdown();
+    source->Release();
+}
+
 bool NamedBy(const std::set<std::string> *only, const std::string &name)
 {
     if (!only) return true;
@@ -99,6 +118,7 @@ std::vector<VideoDeviceInfo> WindowsVideo::EnumerateFiltered(
 {
     std::vector<VideoDeviceInfo> out;
     ScopedComInit com;
+    EnsureMediaFoundation();
 
     IMFAttributes *attrs = nullptr;
     if (FAILED(MFCreateAttributes(&attrs, 1)) || !attrs) return out;
@@ -185,7 +205,8 @@ std::vector<VideoDeviceInfo> WindowsVideo::EnumerateFiltered(
                 }
                 pd->Release();
             }
-            source->Release();
+            RetireSource(source);
+            activates[i]->ShutdownObject();   // and the activation object's own reference to it
         }
         out.push_back(std::move(info));
     }
@@ -343,12 +364,19 @@ struct VideoTapShared {
     std::string failureText;           // WHY, in the platform's own words (guarded by `mutex`)
     int64_t lastEncodeMs = 0;
 
+    int storing = 0;                   // callbacks converting a sample right now (guarded by `mutex`)
+    std::atomic<bool> skipSaid{false}; // "this format cannot be converted" is said once per tap
+
     void Fail(HRESULT hr, std::string why)
     {
-        {
-            const std::lock_guard<std::mutex> lock(mutex);
-            failureText = std::move(why);
-        }
+        const std::lock_guard<std::mutex> lock(mutex);
+        FailLocked(hr, std::move(why));
+    }
+    // Every way a tap dies goes through here: a failure with no reason reads as "no failure" to
+    // PreviewFailure, and the pane then waits on a dead camera for ever.
+    void FailLocked(HRESULT hr, std::string why)
+    {
+        failureText = std::move(why);
         failure = hr;
         failed.store(true);
         running.store(false);
@@ -511,7 +539,7 @@ void StoreSampleFrame(VideoTapShared &shared, IMFSample *sample)
                 }
             }
             publish(rgb.data(), w * 4);
-        } else if (w > 0 && h > 0) {
+        } else if (w > 0 && h > 0 && !shared.skipSaid.exchange(true)) {
             WCHAR subName[64] = {};
             StringFromGUID2(subtype, subName, 64);
             std::printf("[videopreview] frame skipped: w=%u h=%u curLen=%lu subtype=%ls\n",
@@ -563,21 +591,23 @@ public:
             // so there is nothing to do and — critically — nothing to touch.
             if (shared_->stopping) return S_OK;
             stopping = !shared_->running.load();
-            if (FAILED(hr)) {
-                if (!stopping) {   // a cancelled read is not a dead stream
-                    shared_->failed.store(true);
-                    shared_->failure = hr;
-                    shared_->cv.notify_all();
-                }
+            // A dead stream (unplugged, taken by another program) answers with an error or an end-of-stream
+            // flag. Asking it for the next sample again would only spin.
+            if (FAILED(hr)
+                || (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM))) {
+                if (!stopping)   // a cancelled read is not a dead stream
+                    shared_->FailLocked(hr, "the camera stopped delivering pictures (unplugged, or "
+                                            "taken by another program)");
                 return S_OK;
             }
-            if (sample && !(flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
+            if (sample) {
                 const bool live = shared_->live.load(std::memory_order_relaxed);
                 const int64_t now = SteadyMs();
                 const int64_t intervalMs = shared_->frameIntervalMs.load(std::memory_order_relaxed);
                 if (live || now - shared_->lastStoreMs >= intervalMs) {
                     shared_->lastStoreMs = now;
                     store = true;
+                    ++shared_->storing;   // the worker keeps the reader alive until this reads 0
                 }
             }
         }
@@ -585,15 +615,22 @@ public:
             StoreSampleFrame(*shared_, sample);
         {
             const std::lock_guard<std::mutex> lock(shared_->mutex);
+            if (store) {
+                --shared_->storing;
+                shared_->cv.notify_all();
+            }
             stopping = stopping || !shared_->running.load() || shared_->stopping;
             if (stopping) {
                 shared_->cv.notify_all();   // the worker is waiting to shut this down
                 return S_OK;
             }
             IMFSourceReader *reader = shared_->reader.load();
-            if (reader)   // the next sample; this is the whole read loop
-                reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0,
-                                   nullptr, nullptr, nullptr, nullptr);
+            if (reader) {   // the next sample; this is the whole read loop
+                const HRESULT next = reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0,
+                                                        nullptr, nullptr, nullptr, nullptr);
+                if (FAILED(next))
+                    shared_->FailLocked(next, "the camera refused the next picture");
+            }
         }
         return S_OK;
     }
@@ -650,10 +687,10 @@ struct WindowsVideo::PreviewTable {
         // back to 0, and Clear() is the destructor's own path.
         std::thread([this, owned = std::move(tap)]() mutable {
             owned.reset();   // ~PreviewTap -> join the capture worker
-            {
-                const std::lock_guard<std::mutex> lock(reapMutex_);
-                --reaping_;
-            }
+            // Notified UNDER the lock: Clear() cannot wake, return and destroy this table while this
+            // thread is still about to touch its condition variable.
+            const std::lock_guard<std::mutex> lock(reapMutex_);
+            --reaping_;
             reapCv_.notify_all();
         }).detach();
     }
@@ -847,6 +884,7 @@ RawRgba DecodeJpeg(const uint8_t *jpeg, size_t size)
 void WindowsVideo::PreviewThread(PreviewTap &tap)
 {
     ScopedComInit com;
+    EnsureMediaFoundation();
 
     const auto fail = [&tap](HRESULT hr, const char *why) {
         tap.shared->Fail(hr, why);
@@ -946,7 +984,7 @@ void WindowsVideo::PreviewThread(PreviewTap &tap)
         if (!reader) {
             fail(S_OK, "MFCreateSourceReader failed");
             notify->Release();
-            source->Release();
+            RetireSource(source);
             return;
         }
     }
@@ -1119,9 +1157,12 @@ void WindowsVideo::PreviewThread(PreviewTap &tap)
     tap.shared->reader.store(reader);
     {
         const std::lock_guard<std::mutex> lock(tap.shared->mutex);
-        if (tap.shared->running.load())
-            reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0,
-                               nullptr, nullptr, nullptr, nullptr);
+        if (tap.shared->running.load()) {
+            const HRESULT first = reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0,
+                                                     nullptr, nullptr, nullptr, nullptr);
+            if (FAILED(first))
+                tap.shared->FailLocked(first, "the camera would not start delivering pictures");
+        }
     }
 
     {
@@ -1145,9 +1186,13 @@ void WindowsVideo::PreviewThread(PreviewTap &tap)
             std::fflush(stdout);
         }
         tap.shared->stopping = true;
+        // A callback may still be converting a sample (a device that ignored the flush): the reader is
+        // its to read until it is done.
+        tap.shared->cv.wait(lock, [&] { return tap.shared->storing == 0; });
     }
     reader->Release();   // held past the flush on purpose: that is what retires it
     notify->Release();
+    // The reader shuts the source down itself as it goes, so a source that had a reader is only released.
     source->Release();
 }
 
@@ -1199,7 +1244,9 @@ void WindowsVideo::ScreenPreviewThread(PreviewTap &tap)
             screenDc = CreateDCW(monitor.c_str(), nullptr, nullptr, nullptr);
         }
         HDC memDc = CreateCompatibleDC(screenDc);
-        if (!screenDc && !memDc) {
+        if ((!isWindow && !screenDc) || !memDc) {   // an unplugged monitor has no device context
+            if (memDc) DeleteDC(memDc);
+            if (screenDc) DeleteDC(screenDc);
             if (++consecutiveFailures < 20) {
                 WaitOrStop(tap.shared, 100);
                 continue;
@@ -1216,8 +1263,10 @@ void WindowsVideo::ScreenPreviewThread(PreviewTap &tap)
         if (srcW <= 0 || srcH <= 0) {
             if (memDc) DeleteDC(memDc);
             if (screenDc) DeleteDC(screenDc);
-            if (++consecutiveFailures >= 20)
-                break;   // window gone zero-sized / monitor vanished — stop hammering
+            if (++consecutiveFailures >= 20) {   // window gone zero-sized / monitor vanished: say so
+                giveUp("the display or window has no picture");
+                break;
+            }
             WaitOrStop(tap.shared, 66);
             continue;
         }

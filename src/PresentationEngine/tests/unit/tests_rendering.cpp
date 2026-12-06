@@ -362,6 +362,46 @@ void TestRenderObjects() {
     auto clk = std::make_shared<r::ClockObject>("ck", "Clock");
     CHECK(clk->Clock() != nullptr);
 
+    // A design's clock and timer read as the screens read them (LiveClock.qml).
+    CHECK(r::FormatClockText(0, 5, 9, true, true) == "12:05:09 AM");
+    CHECK(r::FormatClockText(13, 0, 0, true, false) == "01:00 PM");
+    CHECK(r::FormatClockText(23, 50, 47, false, true) == "23:50:47");
+    CHECK(r::FormatDurationText(3725) == "01:02:05");
+    {
+        constexpr int64_t kStart = 1'700'000'000'000;
+        r::TimeFace face;
+        face.kind = r::TimeFace::Kind::Timer;
+        face.durationSeconds = 90;
+        face.startedAtMs = kStart;
+        auto reading = r::ReadTimeFace(face, kStart + 500);
+        CHECK(reading.text == "00:01:30");
+        CHECK(reading.nextChangeMs == kStart + 1000);          // counted from its own start
+        CHECK(r::ReadTimeFace(face, kStart + 1000).text == "00:01:29");
+        reading = r::ReadTimeFace(face, kStart + 120'000);
+        CHECK(reading.text == "00:00:00");
+        CHECK(reading.nextChangeMs == INT64_MAX);              // finished: nothing more to draw
+        face.count = r::TimeFace::Count::Up;
+        reading = r::ReadTimeFace(face, kStart + 65'200);
+        CHECK(reading.text == "00:01:05");
+        CHECK(reading.nextChangeMs == kStart + 66'000);
+        face.count = r::TimeFace::Count::Down;
+        face.startedAtMs = 0;
+        reading = r::ReadTimeFace(face, kStart);
+        CHECK(reading.text == "00:01:30");
+        CHECK(reading.nextChangeMs == INT64_MAX);
+        const std::tm tm = bps::LocalTime(static_cast<std::time_t>(kStart / 1000));
+        face.count = r::TimeFace::Count::ToTimeOfDay;
+        face.durationSeconds = tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec + 100;
+        CHECK(r::ReadTimeFace(face, kStart).text == "00:01:40");
+        face.kind = r::TimeFace::Kind::Digital;
+        face.hour12 = false;
+        face.showDate = true;
+        reading = r::ReadTimeFace(face, kStart + 250);
+        CHECK(reading.text == r::FormatClockText(tm.tm_hour, tm.tm_min, tm.tm_sec, false, true));
+        CHECK(!reading.date.empty());
+        CHECK(reading.nextChangeMs == kStart + 1000);
+    }
+
     // Common render-object properties.
     bg->SetBounds(r::Rect(0, 0, 100, 100));
     CHECK(bg->Bounds().width == 100.0f);
@@ -2029,6 +2069,18 @@ static void GpuBackendMatchesSoftware(const std::string& request) {
     shape->SetRectangle(r::Color(1.0f, 1.0f, 1.0f, 0.5f));   // alpha, so the blend is exercised
     shape->SetBounds(r::Rect(40, 8, 16, 16));
     CHECK(engine.AddObject(sceneId, shape, "img").ok());
+
+    // Borders: one following rounded corners with no fill, one see-through on square corners.
+    auto ringed = std::make_shared<r::ShapeObject>("g_ring", "Ring");
+    ringed->SetRectangle(r::Color(0.0f, 0.0f, 0.0f, 0.0f), 5.0f);
+    ringed->SetBorder(r::Color(1.0f, 0.9f, 0.1f, 1.0f), 2.0f);
+    ringed->SetBounds(r::Rect(26, 6, 12, 26));
+    CHECK(engine.AddObject(sceneId, ringed, "img").ok());
+    auto framed = std::make_shared<r::ShapeObject>("g_frame", "Frame");
+    framed->SetRectangle(r::Color(0.0f, 0.0f, 0.0f, 1.0f));
+    framed->SetBorder(r::Color(1.0f, 0.2f, 0.2f, 0.5f), 2.0f);
+    framed->SetBounds(r::Rect(40, 26, 20, 8));
+    CHECK(engine.AddObject(sceneId, framed, "img").ok());
 
     r::RenderOptions opts;
     opts.distribute = false;
