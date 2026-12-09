@@ -2563,8 +2563,10 @@ Text {
     // ---- Edit Audio Input dialog ----
     ModalCard {
         id: editAudioDialog
+        objectName: "selfTestEditAudioDialog"
         shown: root.editAudioIndex >= 0
-        title: qsTr("Edit Audio Input")
+        title: qsTr("Edit audio input")
+        subtitle: qsTr("Where the sound comes from, its level, and the effects on it.")
         cardWidth: 640
         saveText: qsTr("Save Changes")
         onCancelled: {
@@ -2573,19 +2575,13 @@ Text {
         }
         onAccepted: root.saveEditAudio()
 
-        Row {
+        FormSection {
             width: parent.width
-            spacing: Theme.space4
-
-            // The dial is gone from this dialog — the pro-audio form's
-            // Volume row (ProAudioForm, below the fields) owns level now.
+            title: qsTr("Input")
 
             Column {
-                anchors.top: parent.top
                 width: parent.width
                 spacing: Theme.space4
-
-                Item { width: 1; height: Theme.space2 }
 
                 KindRailRow {
                     width: parent.width
@@ -2663,28 +2659,32 @@ Text {
             }
         }
 
-        AudioEffectsPanel {
-            id: editFxPanel
+        FormSection {
             width: parent.width
-            effects: root.editAudioEffects
-            selectedKey: root.editAudioSelectedEffect
-            // A selection grows the panel below the fold — scroll the just-
-            // opened editor into view, or "nothing happened" is the read.
-            onEffectSelected: (key) => {
-                root.editAudioSelectedEffect = key
-                if (key !== "") editAudioDialog.revealItem(editFxPanel)
-            }
-            onEffectToggled: (key, enabled) => {
-                if (root.editAudioIndex < 0) return
-                AudioInputListModel.setEffectEnabled(root.editAudioIndex, key, enabled)
-            }
-            onEffectValueMoved: (key, v) => {
-                if (root.editAudioIndex < 0) return
-                AudioInputListModel.setEffectValue(root.editAudioIndex, key, v)
-            }
-            onEqBandMoved: (slot, gainDb) => {
-                if (root.editAudioIndex < 0) return
-                AudioInputListModel.setEqBand(root.editAudioIndex, slot, gainDb)
+
+            AudioEffectsPanel {
+                id: editFxPanel
+                width: parent.width
+                effects: root.editAudioEffects
+                selectedKey: root.editAudioSelectedEffect
+                // A selection grows the panel below the fold — scroll the just-
+                // opened editor into view, or "nothing happened" is the read.
+                onEffectSelected: (key) => {
+                    root.editAudioSelectedEffect = key
+                    if (key !== "") editAudioDialog.revealItem(editFxPanel)
+                }
+                onEffectToggled: (key, enabled) => {
+                    if (root.editAudioIndex < 0) return
+                    AudioInputListModel.setEffectEnabled(root.editAudioIndex, key, enabled)
+                }
+                onEffectValueMoved: (key, v) => {
+                    if (root.editAudioIndex < 0) return
+                    AudioInputListModel.setEffectValue(root.editAudioIndex, key, v)
+                }
+                onEqBandMoved: (slot, gainDb) => {
+                    if (root.editAudioIndex < 0) return
+                    AudioInputListModel.setEqBand(root.editAudioIndex, slot, gainDb)
+                }
             }
         }
 
@@ -2705,122 +2705,126 @@ Text {
     // ---- Edit Video Source dialog ----
     ModalCard {
         id: editVideoDialog
+        objectName: "selfTestEditVideoDialog"
         shown: root.editVideoIndex >= 0
-        title: qsTr("Edit Video Source")
+        title: qsTr("Edit video source")
+        subtitle: qsTr("Where the picture comes from, and what it looks like.")
         cardWidth: 640
         saveText: qsTr("Save Changes")
         onCancelled: root.editVideoIndex = -1
         onAccepted: root.saveEditVideo()
 
-        // Extra breathing room under the header, exactly like the audio dialog
-        // (that one has no subtitle either).
-        Item { width: 1; height: Theme.space2 }
-
-        KindRailRow {
+        FormSection {
             width: parent.width
-            current: root.editVideoKind
-            choices: root.videoKinds || []
-            onPicked: (key) => {
-                // Remember this kind's pick, restore the new kind's last one —
-                // see editAudioSublabelByKind.
-                const buf = Object.assign({}, root.editVideoSublabelByKind || ({}))
-                buf[root.editVideoKind] = root.editVideoSublabel
-                root.editVideoSublabelByKind = buf
-                root.editVideoKind = key
-                root.editVideoSublabel = buf[key] !== undefined ? buf[key] : ""
-                root.editVideoMode = ""
-            }
-        }
+            title: qsTr("Input")
+            bodySpacing: Theme.space4
 
-        NdiRuntimeNotice {
-            width: parent.width
-            active: root.editVideoKind === "ndi"
-        }
+            KindRailRow {
+                width: parent.width
+                current: root.editVideoKind
+                choices: root.videoKinds || []
+                onPicked: (key) => {
+                    // Remember this kind's pick, restore the new kind's last one —
+                    // see editAudioSublabelByKind.
+                    const buf = Object.assign({}, root.editVideoSublabelByKind || ({}))
+                    buf[root.editVideoKind] = root.editVideoSublabel
+                    root.editVideoSublabelByKind = buf
+                    root.editVideoKind = key
+                    root.editVideoSublabel = buf[key] !== undefined ? buf[key] : ""
+                    root.editVideoMode = ""
+                }
+            }
 
-        ProAudioForm {
-            width: parent.width
-            nameText: root.editVideoName
-            onNameEdited: (t) => root.editVideoName = t
-            sourceLabel: qsTr("Source")
-            sourceValue: root.editVideoSublabel
-            sourceOptions: root.videoSourceOptions(root.editVideoKind)
-            onSourcePicked: (v) => {
-                root.editVideoSublabel = root.resolveVideoSourcePick(v, root.editVideoSublabel, "editVideo")
-                root.editVideoMode = ""
+            NdiRuntimeNotice {
+                width: parent.width
+                active: root.editVideoKind === "ndi"
             }
-            // A video row has no latency stepper, and only Media/NDI kinds
-            // carry audio (see the gate).
-            showDelay: false
-            showVolume: root.videoKindHasAudio(root.editVideoKind)
-            showChannels: root.videoKindHasAudio(root.editVideoKind)
-            percentVolume: root.editVideoKind === "media"
-            volume: root.editVideoLevel
-            muted: root.editVideoMuted
-            channels: 2
-            // (at full level: the form applies the fader to these itself)
-            meterLevels: {
-                void root.audioMeterList
-                void root.modelsRev
-                return root.editVideoIndex >= 0
-                    ? root.videoChannelLevels(root.editVideoIndex, root.editVideoSublabel,
-                                              root.editVideoKind, root.editVideoMuted, 100)
-                    : root.videoLiveLevels(root.editVideoSublabel, root.editVideoKind,
-                                           root.editVideoMuted, 100)
-            }
-            meterLayout: root.meterLayoutFor(root.editVideoSublabel, "stereo")
-            // ---- the row's channel KNOBS, wired to the model ------------------
-            gainFor: function(i) {
-                void root.modelsRev
-                return root.editVideoIndex >= 0
-                    ? VideoSourceListModel.channelGain(root.editVideoIndex, i) : 1.0
-            }
-            // The trim a closed side comes back at — the model's own answer, the
-            // same one the card's pill reopens with (models/ChannelTrim.h).
-            channelTrimFor: function(i) {
-                void root.modelsRev
-                return VideoSourceListModel.channelTrim(root.editVideoIndex, i)
-            }
-            // The channel checkbox reads the MODEL (gain 0 ≡ off), so a side
-            // closed from the card's L/R pill shows as off here too.
-            channelOnFor: function(i) {
-                void root.modelsRev
-                return !Db.isChannelOff(VideoSourceListModel.channelGain(root.editVideoIndex, i))
-            }
-            onChannelToggled: (i, on, gain) => {
-                if (root.editVideoIndex < 0)
-                    return
-                VideoSourceListModel.setChannelGain(root.editVideoIndex, i, gain)
-            }
-            onChannelGainEdited: (i, g) => {
-                if (root.editVideoIndex < 0)
-                    return
-                VideoSourceListModel.setChannelGain(root.editVideoIndex, i, g)
-            }
-            onVolumeEdited: (v) => root.editVideoLevel = v
-            onMutedToggled: root.editVideoMuted = !root.editVideoMuted
-        }
 
-        // ---- Preview (the one section audio has no counterpart for) — the
-        VideoPreviewPane {
-            width: parent.width
-            kind: root.editVideoKind
-            // Camera/screen/NDI go live (a real tap); media stays decorative.
-            previewLabel: root.editVideoKind === "camera" || root.editVideoKind === "screen"
-                          || root.editVideoKind === "ndi"
-                          ? root.editVideoSublabel : ""
-            // A media source plays its file here, at the dialog's volume (see VideoPreviewPane).
-            mediaSource: root.editVideoKind === "media" ? root.editVideoSublabel : ""
-            mediaVolume: root.editVideoLevel
-            active: editVideoDialog.shown
-            muted: root.editVideoMuted
-            mode: root.editVideoMode
-            modes: root.editVideoKind === "camera"
-                   ? root.videoModesFor(root.editVideoSublabel)
-                   : root.videoModes
-            maxFps: root.editVideoKind === "camera"
-                    ? root.videoMaxFpsFor(root.editVideoSublabel) : 0
-            onMutedToggled: root.editVideoMuted = !root.editVideoMuted
-            onModePicked: (m) => root.editVideoMode = m
+            ProAudioForm {
+                width: parent.width
+                nameText: root.editVideoName
+                onNameEdited: (t) => root.editVideoName = t
+                sourceLabel: qsTr("Source")
+                sourceValue: root.editVideoSublabel
+                sourceOptions: root.videoSourceOptions(root.editVideoKind)
+                onSourcePicked: (v) => {
+                    root.editVideoSublabel = root.resolveVideoSourcePick(v, root.editVideoSublabel, "editVideo")
+                    root.editVideoMode = ""
+                }
+                // A video row has no latency stepper, and only Media/NDI kinds
+                // carry audio (see the gate).
+                showDelay: false
+                showVolume: root.videoKindHasAudio(root.editVideoKind)
+                showChannels: root.videoKindHasAudio(root.editVideoKind)
+                percentVolume: root.editVideoKind === "media"
+                volume: root.editVideoLevel
+                muted: root.editVideoMuted
+                channels: 2
+                // (at full level: the form applies the fader to these itself)
+                meterLevels: {
+                    void root.audioMeterList
+                    void root.modelsRev
+                    return root.editVideoIndex >= 0
+                        ? root.videoChannelLevels(root.editVideoIndex, root.editVideoSublabel,
+                                                  root.editVideoKind, root.editVideoMuted, 100)
+                        : root.videoLiveLevels(root.editVideoSublabel, root.editVideoKind,
+                                               root.editVideoMuted, 100)
+                }
+                meterLayout: root.meterLayoutFor(root.editVideoSublabel, "stereo")
+                // ---- the row's channel KNOBS, wired to the model ------------------
+                gainFor: function(i) {
+                    void root.modelsRev
+                    return root.editVideoIndex >= 0
+                        ? VideoSourceListModel.channelGain(root.editVideoIndex, i) : 1.0
+                }
+                // The trim a closed side comes back at — the model's own answer, the
+                // same one the card's pill reopens with (models/ChannelTrim.h).
+                channelTrimFor: function(i) {
+                    void root.modelsRev
+                    return VideoSourceListModel.channelTrim(root.editVideoIndex, i)
+                }
+                // The channel checkbox reads the MODEL (gain 0 ≡ off), so a side
+                // closed from the card's L/R pill shows as off here too.
+                channelOnFor: function(i) {
+                    void root.modelsRev
+                    return !Db.isChannelOff(VideoSourceListModel.channelGain(root.editVideoIndex, i))
+                }
+                onChannelToggled: (i, on, gain) => {
+                    if (root.editVideoIndex < 0)
+                        return
+                    VideoSourceListModel.setChannelGain(root.editVideoIndex, i, gain)
+                }
+                onChannelGainEdited: (i, g) => {
+                    if (root.editVideoIndex < 0)
+                        return
+                    VideoSourceListModel.setChannelGain(root.editVideoIndex, i, g)
+                }
+                onVolumeEdited: (v) => root.editVideoLevel = v
+                onMutedToggled: root.editVideoMuted = !root.editVideoMuted
+            }
+
+            // ---- Preview (the one section audio has no counterpart for)
+            VideoPreviewPane {
+                width: parent.width
+                kind: root.editVideoKind
+                // Camera/screen/NDI go live (a real tap); media stays decorative.
+                previewLabel: root.editVideoKind === "camera" || root.editVideoKind === "screen"
+                              || root.editVideoKind === "ndi"
+                              ? root.editVideoSublabel : ""
+                // A media source plays its file here, at the dialog's volume (see VideoPreviewPane).
+                mediaSource: root.editVideoKind === "media" ? root.editVideoSublabel : ""
+                mediaVolume: root.editVideoLevel
+                active: editVideoDialog.shown
+                muted: root.editVideoMuted
+                mode: root.editVideoMode
+                modes: root.editVideoKind === "camera"
+                       ? root.videoModesFor(root.editVideoSublabel)
+                       : root.videoModes
+                maxFps: root.editVideoKind === "camera"
+                        ? root.videoMaxFpsFor(root.editVideoSublabel) : 0
+                onMutedToggled: root.editVideoMuted = !root.editVideoMuted
+                onModePicked: (m) => root.editVideoMode = m
+            }
         }
 
         Row {
@@ -2841,8 +2845,9 @@ Text {
         id: editBusDialog
         objectName: "selfTestBusDialog"
         shown: root.busDialogOpen
-        title: root.busDialogIsAdd ? qsTr("Add Bus") : qsTr("Edit Bus")
-        cardWidth: 500
+        title: root.busDialogIsAdd ? qsTr("Add bus") : qsTr("Edit bus")
+        subtitle: qsTr("A bus gathers sources into one channel you can send to outputs.")
+        cardWidth: 560
         saveText: root.busDialogIsAdd ? qsTr("Add Bus") : qsTr("Save Changes")
         onCancelled: root.busDialogOpen = false
         onAccepted: root.saveBusDialog()
@@ -2856,35 +2861,38 @@ Text {
 
         Column {
             width: parent.width
-            spacing: Theme.space2
+            spacing: 8
             // A template bus keeps its kind; ordinary buses can be changed to
             // Template and assigned a design below.
             visible: root.busDialogIsAdd || root.editBusOriginalType !== "template"
-            Text {
-                text: qsTr("Type")
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-            }
-            Row {
-                spacing: Theme.space2
+            SectionLabel { text: qsTr("Type") }
+            Grid {
+                id: busTypeGrid
+                width: parent.width
+                columns: 2
+                spacing: 10
                 Repeater {
                     // A template bus composes a Buses-category design; its
                     // windows are assigned in Edit · Templates.
                     model: [
-                        { key: "audio", label: qsTr("Audio") },
-                        { key: "video", label: qsTr("Video") },
-                        { key: "both", label: qsTr("Both") },
-                        { key: "template", label: qsTr("Template") }
+                        { key: "audio", label: qsTr("Audio"), glyph: "volume2", note: qsTr("Sound only") },
+                        { key: "video", label: qsTr("Video"), glyph: "camera", note: qsTr("Picture only") },
+                        { key: "both", label: qsTr("Both"), glyph: "layers", note: qsTr("Picture and sound") },
+                        { key: "template", label: qsTr("Template"), glyph: "layoutTemplate", note: qsTr("Several windows in a design") }
                     ]
-                    delegate: SelectableChip {
+                    delegate: ChoiceCard {
+                        id: busTypeCard
                         required property var modelData
-                        label: modelData.label
-                        selected: root.editBusType === modelData.key
+                        width: (busTypeGrid.width - busTypeGrid.spacing) / 2
+                        glyph: busTypeCard.modelData.glyph
+                        title: busTypeCard.modelData.label
+                        note: busTypeCard.modelData.note
+                        selected: root.editBusType === busTypeCard.modelData.key
                         onPicked: {
-                            root.editBusType = modelData.key
+                            const key = busTypeCard.modelData.key
+                            root.editBusType = key
                             root.editBusTemplateLocked = false
-                            if (modelData.key === "template")
+                            if (key === "template")
                                 root.editBusTemplateId = root.defaultBusTemplateId()
                         }
                     }
@@ -2893,17 +2901,10 @@ Text {
         }
 
         // ---- TEMPLATE (Add Bus only): a DROPDOWN, wired to the Buses category's
-        Column {
+        FormSection {
             width: parent.width
-            spacing: Theme.space2
+            title: root.busDialogIsAdd ? qsTr("Choose a bus template") : qsTr("Bus template")
             visible: root.editBusType === "template"
-
-            Text {
-                text: root.busDialogIsAdd ? qsTr("Choose a bus template") : qsTr("Bus template")
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-            }
 
             SelectField {
                 objectName: "selfTestAvBusTemplateChoice"
@@ -2962,52 +2963,51 @@ Text {
         }
 
         // ---- Channel strip (ProAudioForm) — the bus is a real channel:
-        ProAudioForm {
+        FormSection {
             width: parent.width
-            showNameSource: false
-            showDelay: false
-            showChannelSwitches: false
-            nameLabel: qsTr("Master")
-            sourceLabel: qsTr("Sources")
-            sourceValue: qsTr("%1 routed").arg(root.busRoutedAudio().length)
-            sourceOptions: []
-            delayMs: 0
-            volume: root.editBusLevel
-            muted: root.editBusMuted
-            channels: 2
-            meterLevels: {
-                void root.audioMeterList
-                void root.modelsRev
-                return root.editBusIndex >= 0
-                    ? root.busChannelLevels(root.editBusIndex) : [0, 0]
+            title: qsTr("Master level")
+
+            ProAudioForm {
+                width: parent.width
+                showNameSource: false
+                showDelay: false
+                showChannelSwitches: false
+                nameLabel: qsTr("Master")
+                sourceLabel: qsTr("Sources")
+                sourceValue: qsTr("%1 routed").arg(root.busRoutedAudio().length)
+                sourceOptions: []
+                delayMs: 0
+                volume: root.editBusLevel
+                muted: root.editBusMuted
+                channels: 2
+                meterLevels: {
+                    void root.audioMeterList
+                    void root.modelsRev
+                    return root.editBusIndex >= 0
+                        ? root.busChannelLevels(root.editBusIndex) : [0, 0]
+                }
+                meterLayout: "stereo"
+                channelsEditable: false
+                gainFor: function(i) {
+                    void root.modelsRev
+                    return 1.0
+                }
+                channelOnFor: function(i) {
+                    void root.modelsRev
+                    return root.busChannelOpen(root.editBusIndex, i)
+                }
+                onVolumeEdited: (v) => root.editBusLevel = v
+                onMutedToggled: root.editBusMuted = !root.editBusMuted
             }
-            meterLayout: "stereo"
-            channelsEditable: false
-            gainFor: function(i) {
-                void root.modelsRev
-                return 1.0
-            }
-            channelOnFor: function(i) {
-                void root.modelsRev
-                return root.busChannelOpen(root.editBusIndex, i)
-            }
-            onVolumeEdited: (v) => root.editBusLevel = v
-            onMutedToggled: root.editBusMuted = !root.editBusMuted
         }
 
         // ---- SOURCES: what is wired into this bus right now, each with its own Disconnect — the
         // dialog says what the bus is made of instead of leaving that to the board's wires.
-        Column {
+        FormSection {
             width: parent.width
-            spacing: Theme.space2
+            title: qsTr("Sources")
+            bodySpacing: Theme.space2
             visible: !root.busDialogIsAdd
-
-            Text {
-                text: qsTr("Sources")
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-            }
 
             Repeater {
                 id: busSourceRows
@@ -3067,7 +3067,8 @@ Text {
         id: addSourceDialog
         objectName: "selfTestAddSourceDialog"
         shown: root.addSourceShown
-        title: qsTr("Add Source")
+        title: qsTr("Add source")
+        subtitle: qsTr("Choose sound or picture, then where it comes from.")
         cardWidth: 640
         saveText: qsTr("Add Source")
         // Same cancel-leaks-the-tap bug as Edit Audio's dialog above — see
@@ -3081,29 +3082,36 @@ Text {
         // Audio/Video type toggle — presets which column's + Add opened it,
         // stays switchable here (the reference's tab pair).
         Row {
+            id: sourceTypeRow
             width: parent.width
-            spacing: Theme.space2
+            spacing: 10
 
             Repeater {
                 model: [
-                    { key: "audio", label: qsTr("Audio") },
-                    { key: "video", label: qsTr("Video") }
+                    { key: "audio", label: qsTr("Audio"), glyph: "mic", note: qsTr("Microphones, mixers and sound sources") },
+                    { key: "video", label: qsTr("Video"), glyph: "camera", note: qsTr("Cameras, screens, NDI and media") }
                 ]
-                delegate: SelectableChip {
+                delegate: ChoiceCard {
+                    id: sourceTypeCard
                     required property var modelData
-                    label: modelData.label
-                    selected: root.addSourceType === modelData.key
+                    objectName: "selfTestSourceType_" + sourceTypeCard.modelData.key
+                    width: (sourceTypeRow.width - sourceTypeRow.spacing) / 2
+                    glyph: sourceTypeCard.modelData.glyph
+                    tint: sourceTypeCard.modelData.key === "audio" ? Theme.wireAudio : Theme.accentLight
+                    title: sourceTypeCard.modelData.label
+                    note: sourceTypeCard.modelData.note
+                    selected: root.addSourceType === sourceTypeCard.modelData.key
                     onPicked: {
-                        root.addSourceType = modelData.key
-                        root.addSourceKind = modelData.key === "audio" ? "device" : "camera"
+                        root.addSourceType = sourceTypeCard.modelData.key
+                        root.addSourceKind = sourceTypeCard.modelData.key === "audio" ? "device" : "camera"
                     }
                 }
             }
         }
 
-        Column {
+        FormSection {
             width: parent.width
-            spacing: Theme.space4
+            title: qsTr("Input")
             visible: root.addSourceType === "audio"
 
             Column {
@@ -3196,9 +3204,10 @@ Text {
         }
 
         // Video-only fields (same fields, no meter/dial/effects).
-        Column {
+        FormSection {
             width: parent.width
-            spacing: Theme.space4
+            title: qsTr("Input")
+            bodySpacing: Theme.space4
             visible: root.addSourceType === "video"
 
             KindRailRow {
@@ -3278,33 +3287,37 @@ Text {
         }
 
         // Effects rack — audio only, shared component, same as Edit's.
-        AudioEffectsPanel {
-            id: addFxPanel
+        FormSection {
             width: parent.width
             visible: root.addSourceType === "audio"
-            effects: root.addSourceEffects
-            selectedKey: root.addSourceSelectedEffect
-            // Same reveal-on-select as the Edit dialog.
-            onEffectSelected: (key) => {
-                root.addSourceSelectedEffect = key
-                if (key !== "") addSourceDialog.revealItem(addFxPanel)
-            }
-            onEffectToggled: (key, enabled) => {
-                root.addSourceEffects = root.addSourceEffects.map((e) =>
-                    e.key === key ? Object.assign({}, e, { enabled: enabled }) : e)
-            }
-            onEffectValueMoved: (key, v) => {
-                root.addSourceEffects = root.addSourceEffects.map((e) =>
-                    e.key === key ? Object.assign({}, e, { value: v }) : e)
-            }
-            onEqBandMoved: (slot, gainDb) => {
-                root.addSourceEffects = root.addSourceEffects.map((e) => {
-                    if (e.key !== "eq")
-                        return e
-                    const gains = Array.from(e.gains)
-                    gains[slot] = gainDb
-                    return Object.assign({}, e, { gains: gains })
-                })
+
+            AudioEffectsPanel {
+                id: addFxPanel
+                width: parent.width
+                effects: root.addSourceEffects
+                selectedKey: root.addSourceSelectedEffect
+                // Same reveal-on-select as the Edit dialog.
+                onEffectSelected: (key) => {
+                    root.addSourceSelectedEffect = key
+                    if (key !== "") addSourceDialog.revealItem(addFxPanel)
+                }
+                onEffectToggled: (key, enabled) => {
+                    root.addSourceEffects = root.addSourceEffects.map((e) =>
+                        e.key === key ? Object.assign({}, e, { enabled: enabled }) : e)
+                }
+                onEffectValueMoved: (key, v) => {
+                    root.addSourceEffects = root.addSourceEffects.map((e) =>
+                        e.key === key ? Object.assign({}, e, { value: v }) : e)
+                }
+                onEqBandMoved: (slot, gainDb) => {
+                    root.addSourceEffects = root.addSourceEffects.map((e) => {
+                        if (e.key !== "eq")
+                            return e
+                        const gains = Array.from(e.gains)
+                        gains[slot] = gainDb
+                        return Object.assign({}, e, { gains: gains })
+                    })
+                }
             }
         }
     }

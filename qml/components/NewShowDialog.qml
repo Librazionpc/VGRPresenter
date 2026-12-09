@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import VGRPresenterUI
 
 // "New show" (FreeShow's own New-show popup): a name, a category, and three
@@ -22,6 +23,8 @@ Item {
     // stacked simultaneously-open dialogs by declaration order, not by
     // which one actually opened last.
     z: ModalStack.base
+    // The same layer as every other popup, so the z above really decides who is on top.
+    parent: Overlay.overlay
 
     // Resolved automatically from ModalStack's open-dialog stack — see
     // ModalCard.qml's identical property for the full explanation.
@@ -119,22 +122,22 @@ Item {
         property real naturalIconPx: 24
         signal activated()
 
-        // FreeShow's own new-show tiles (MaterialMultiChoice): a near-square
-        // card with an 80px icon (Icon size=5, 1rem=16px) — this card is
-        // narrower than FreeShow's popup, so the icon scales down with the
-        // tile instead of copying that px figure literally.
-        height: width
-        radius: Theme.radiusMd
-        color: mouse.containsMouse && tile.tileEnabled ? Theme.inset : "transparent"
+        // A line under the name saying what the tile makes.
+        property string note: ""
+
+        height: 136
+        radius: Theme.radiusLg
+        color: mouse.containsMouse && tile.tileEnabled ? Theme.hoverBg : Theme.card
         border.width: 1
-        border.color: Theme.border
+        border.color: mouse.containsMouse && tile.tileEnabled ? Qt.alpha(Theme.accent, 0.55) : Theme.borderSubtle
         opacity: tile.tileEnabled ? 1 : 0.45
 
-        readonly property real iconTargetPx: tile.width * 0.4
+        readonly property real iconTargetPx: 26
 
         Column {
             anchors.centerIn: parent
-            spacing: 12
+            width: parent.width - 16
+            spacing: 8
 
             // A FIXED-size box, always iconTargetPx regardless of the icon
             // kind: `scale` (used to grow the non-grid24 icons) is a pure
@@ -145,15 +148,19 @@ Item {
             // (the "Web search" magnifying glass overlapping its own text).
             // Every tile's box is identically sized, so every label lands at
             // the same y regardless of which icon kind sits above it.
-            Item {
-                width: tile.iconTargetPx
-                height: tile.iconTargetPx
+            Rectangle {
+                width: 52
+                height: 52
+                radius: Theme.radiusLg
+                color: Qt.alpha(Theme.accentLight, 0.14)
+                border.width: 1
+                border.color: Qt.alpha(Theme.accentLight, 0.28)
                 anchors.horizontalCenter: parent.horizontalCenter
                 IconGlyph {
                     anchors.centerIn: parent
                     name: tile.icon
                     fit: tile.iconGrid24
-                    color: Theme.textPrimary
+                    color: Theme.accentLight
                     implicitWidth: tile.iconGrid24 ? tile.iconTargetPx : tile.naturalIconPx
                     implicitHeight: implicitWidth
                     scale: tile.iconGrid24 ? 1 : tile.iconTargetPx / tile.naturalIconPx
@@ -161,11 +168,23 @@ Item {
                 }
             }
             Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
                 text: tile.label
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.textMd
-                anchors.horizontalCenter: parent.horizontalCenter
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+            }
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: tile.note
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.textXs
+                elide: Text.ElideRight
             }
         }
 
@@ -233,18 +252,30 @@ Item {
 
             Item {
                 width: parent.width
-                height: Math.max(titleText.implicitHeight, closeIcon.height)
+                height: titleColumn.implicitHeight
 
-                Text {
-                    id: titleText
+                Column {
+                    id: titleColumn
                     anchors.left: parent.left
                     anchors.right: closeIcon.left
                     anchors.rightMargin: Theme.space3
-                    text: qsTr("New show")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.textXl
-                    font.weight: Font.DemiBold
+                    spacing: 4
+                    Text {
+                        width: parent.width
+                        text: qsTr("New show")
+                        color: Theme.textPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.textXl
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        width: parent.width
+                        text: qsTr("Name it, then choose how to fill it.")
+                        color: Theme.textMuted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.textSm
+                        wrapMode: Text.WordWrap
+                    }
                 }
                 IconGlyph {
                     id: closeIcon
@@ -269,25 +300,33 @@ Item {
                 spacing: Theme.space4
                 visible: root.stage === "pick"
 
-                SettingsField {
-                    id: nameField
+                FormSection {
                     width: parent.width
-                    label: qsTr("Name")
-                    placeholder: qsTr("Untitled")
-                    onAccepted: root.stage = "text"
+                    title: qsTr("Show")
+
+                    SettingsField {
+                        id: nameField
+                        width: parent.width
+                        label: qsTr("Name")
+                        placeholder: qsTr("Untitled")
+                        onAccepted: root.stage = "text"
+                    }
+
+                    // A dropdown, not chips: categories are user-extensible (per-
+                    // church custom setlists/folders on top of Song/Presentation),
+                    // so the list can grow past what a chip row can hold — the
+                    // shared SelectField already scrolls past menuMaxHeight.
+                    SelectField {
+                        width: parent.width
+                        label: qsTr("Category")
+                        labelSize: Theme.textSub
+                        options: root.categories.map((c) => ({ label: c.name, value: c.id }))
+                        value: (root.categories.find((c) => c.id === root.category) || {}).name || ""
+                        onValuePicked: (v) => root.category = v
+                    }
                 }
 
-                // A dropdown, not chips: categories are user-extensible (per-
-                // church custom setlists/folders on top of Song/Presentation),
-                // so the list can grow past what a chip row can hold — the
-                // shared SelectField already scrolls past menuMaxHeight.
-                SelectField {
-                    width: parent.width
-                    label: qsTr("Category")
-                    options: root.categories.map((c) => ({ label: c.name, value: c.id }))
-                    value: (root.categories.find((c) => c.id === root.category) || {}).name || ""
-                    onValuePicked: (v) => root.category = v
-                }
+                SectionLabel { text: qsTr("Fill it with") }
 
                 Row {
                     width: parent.width
@@ -296,12 +335,14 @@ Item {
                     OptionTile {
                         width: (parent.width - 2 * Theme.space3) / 3
                         label: qsTr("Quick lyrics")
+                        note: qsTr("Paste the words")
                         icon: "typeCase"
                         onActivated: root.stage = "text"
                     }
                     OptionTile {
                         width: (parent.width - 2 * Theme.space3) / 3
                         label: qsTr("Web search")
+                        note: qsTr("Find a song online")
                         icon: "search"
                         iconGrid24: false
                         naturalIconPx: 10.5   // IconGlyph.qml's searchC: width/height 10.5
@@ -319,6 +360,7 @@ Item {
                     OptionTile {
                         width: (parent.width - 2 * Theme.space3) / 3
                         label: qsTr("Empty show")
+                        note: qsTr("Start blank")
                         icon: "plus"
                         iconGrid24: false
                         naturalIconPx: 8.17   // IconGlyph.qml's plusC: width/height 8.17

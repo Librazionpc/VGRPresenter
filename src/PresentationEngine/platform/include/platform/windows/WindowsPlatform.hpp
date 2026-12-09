@@ -39,6 +39,7 @@ public:
 
     Snapshot Sample() override;
     ProcessUsage SampleProcess() override;
+    bool IsWindowCovered(std::uintptr_t window) override;
     std::vector<OsEvent> PollChanges() override;
 
     uint64_t ThreadCount();

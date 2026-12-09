@@ -2,6 +2,7 @@
 
 #include <source_location>
 
+#include <QColor>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
@@ -141,6 +142,11 @@ class LiveOutputService : public QObject {
     Q_PROPERTY(bool ndiSending READ ndiSending NOTIFY ndiChanged)
     Q_PROPERTY(QString ndiSendingOutputName READ ndiSendingOutputName NOTIFY ndiChanged)
     // Frames the sender has pushed (poll-refreshed with the preview feed).
+    // ---- THE READING POINTER (the centre page's Pointer button) ----------------
+    // The words pointed at ("" = nothing), with a little text on each side: every monitor and output lights those words.
+    Q_PROPERTY(QString readingPointerBefore READ readingPointerBefore NOTIFY readingPointerChanged)
+    Q_PROPERTY(QString readingPointerWords READ readingPointerWords NOTIFY readingPointerChanged)
+    Q_PROPERTY(QString readingPointerAfter READ readingPointerAfter NOTIFY readingPointerChanged)
     Q_PROPERTY(qulonglong ndiFramesSent READ ndiFramesSent NOTIFY ndiChanged)
     Q_PROPERTY(bool ndiWarming READ ndiWarming NOTIFY ndiChanged)
     // The roster name of the row being warmed ("" when not warming) — only
@@ -159,6 +165,12 @@ public:
     void shutdownMedia();
 
     bool live() const { return live_; }
+    QString readingPointerBefore() const { return readingPointerBefore_; }
+    QString readingPointerWords() const { return readingPointerWords_; }
+    QString readingPointerAfter() const { return readingPointerAfter_; }
+    // `color` is the mark on the engine's own outputs (SettingsService.pointerColor; none = amber).
+    Q_INVOKABLE void setReadingPointer(const QString &before, const QString &words, const QString &after,
+                                       const QColor &color = QColor());
     qulonglong frameRev() const { return frameRev_; }
     // The 10Hz poll's CACHED copy (see pollTick): right for a preview refresh,
     // too coarse to time anything against. Use the *Now() pair below to measure.
@@ -553,6 +565,7 @@ signals:
     void readingStageChanged();
     void readingWordBudgetChanged();
     void scrollModeChanged();
+    void readingPointerChanged();
     void readingScrollChanged();
     void readingPageChanged();
     // Emitted at the top of lineStep, before it reads the walk's state, so a pane
@@ -638,6 +651,10 @@ private:
     void goLiveBlank();
 
     bool live_ = false;
+    QString readingPointerBefore_;
+    QString readingPointerWords_;
+    QString readingPointerAfter_;
+    quint32 readingPointerRgb_ = 0xFFC208u;
     QHash<QString, bool> wallSteppers_;
     // The tab the ‹ › act for (see wallStepperId): the last one to claim, and when
     // it withdraws, any other tab still claiming.

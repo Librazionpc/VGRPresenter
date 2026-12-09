@@ -57,100 +57,81 @@ ModalCard {
     }
 
     // ---- Live readings ----
-    LabeledMeter {
+    FormSection {
         width: parent.width
-        label: qsTr("CPU")
-        pct: root.cpuMeasured ? root.health.cpuPct : 0
-        barColor: Theme.accent
-        readout: root.cpuMeasured ? "" : qsTr("Not measured")
-    }
+        title: qsTr("Live readings")
 
-    LabeledMeter {
-        width: parent.width
-        label: root.hasGpu && root.health.gpuName !== "" ? qsTr("GPU · %1").arg(root.health.gpuName) : qsTr("GPU")
-        pct: root.hasGpu ? root.health.gpuPct : 0
-        barColor: Theme.accent
-        readout: root.hasGpu ? "" : qsTr("Not measured")
-    }
+        LabeledMeter {
+            width: parent.width
+            label: qsTr("CPU")
+            pct: root.cpuMeasured ? root.health.cpuPct : 0
+            barColor: Theme.accent
+            readout: root.cpuMeasured ? "" : qsTr("Not measured")
+        }
 
-    LabeledMeter {
-        width: parent.width
-        label: qsTr("Memory")
-        pct: root.memMeasured ? root.health.memUsedPct : 0
-        barColor: Theme.accent
-        readout: root.memMeasured ? "" : qsTr("Not measured")
-    }
+        LabeledMeter {
+            width: parent.width
+            label: root.hasGpu && root.health.gpuName !== "" ? qsTr("GPU · %1").arg(root.health.gpuName) : qsTr("GPU")
+            pct: root.hasGpu ? root.health.gpuPct : 0
+            barColor: Theme.accent
+            readout: root.hasGpu ? "" : qsTr("Not measured")
+        }
 
-    Text {
-        visible: !root.hasGpu
-        width: parent.width
-        text: qsTr("GPU load is not measured on this machine's driver.")
-        color: Theme.textMuted
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.textXs
-        wrapMode: Text.WordWrap
-    }
+        LabeledMeter {
+            width: parent.width
+            label: qsTr("Memory")
+            pct: root.memMeasured ? root.health.memUsedPct : 0
+            barColor: Theme.accent
+            readout: root.memMeasured ? "" : qsTr("Not measured")
+        }
 
-    // ---- What the engine decided to do about it ----
-    Rectangle {
-        width: parent.width
-        height: engineCol.height + Theme.space3 * 2
-        radius: Theme.radiusMd
-        color: Theme.inset
-
-        Column {
-            id: engineCol
-            x: Theme.space3
-            y: Theme.space3
-            width: parent.width - Theme.space3 * 2
-            spacing: 4
-
-            Text {
-                text: qsTr("Engine management")
-                color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textSm
-                font.weight: Font.DemiBold
-            }
-            Text {
-                width: parent.width
-                text: qsTr("%1 mode · %2 layer · %3 quality")
-                    .arg(root.engine.mode === undefined ? "—" : root.engine.mode)
-                    .arg(root.engine.layer === undefined ? "—" : root.engine.layer)
-                    .arg(root.engine.quality === undefined ? "—" : root.engine.quality)
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-                wrapMode: Text.WordWrap
-            }
-            Text {
-                width: parent.width
-                text: qsTr("%1 worker threads · GPU cap %2% · CPU cap %3%")
-                    .arg(root.engine.workers === undefined ? "—" : root.engine.workers)
-                    .arg(root.engine.gpuCapPct === undefined ? "—" : root.engine.gpuCapPct)
-                    .arg(root.engine.cpuCapPct === undefined ? "—" : root.engine.cpuCapPct)
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-                wrapMode: Text.WordWrap
-            }
-            Text {
-                width: parent.width
-                text: qsTr("Memory budget %1 MB").arg(root.engine.memoryBudgetMb === undefined ? "—" : root.engine.memoryBudgetMb)
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-                wrapMode: Text.WordWrap
-            }
+        FieldNote {
+            visible: !root.hasGpu
+            width: parent.width
+            text: qsTr("GPU load is not measured on this machine's driver.")
         }
     }
 
-    Text {
+    // ---- What the engine decided to do about it ----
+    FormSection {
+        width: parent.width
+        title: qsTr("Engine management")
+        bodySpacing: 4
+
+        Text {
+            width: parent.width
+            text: qsTr("%1 mode · %2 layer · %3 quality")
+                .arg(root.engine.mode === undefined ? "—" : root.engine.mode)
+                .arg(root.engine.layer === undefined ? "—" : root.engine.layer)
+                .arg(root.engine.quality === undefined ? "—" : root.engine.quality)
+            color: Theme.textSecondary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.textXs
+            wrapMode: Text.WordWrap
+        }
+        Text {
+            width: parent.width
+            text: qsTr("%1 worker threads · GPU cap %2% · CPU cap %3%")
+                .arg(root.engine.workers === undefined ? "—" : root.engine.workers)
+                .arg(root.engine.gpuCapPct === undefined ? "—" : root.engine.gpuCapPct)
+                .arg(root.engine.cpuCapPct === undefined ? "—" : root.engine.cpuCapPct)
+            color: Theme.textSecondary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.textXs
+            wrapMode: Text.WordWrap
+        }
+        Text {
+            width: parent.width
+            text: qsTr("Memory budget %1 MB").arg(root.engine.memoryBudgetMb === undefined ? "—" : root.engine.memoryBudgetMb)
+            color: Theme.textSecondary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.textXs
+            wrapMode: Text.WordWrap
+        }
+    }
+
+    FieldNote {
         width: parent.width
         text: qsTr("Throttling compares the CPU's real clock with its nominal one and watches the package temperature; anything the machine cannot report is shown as not measured rather than as zero.")
-        color: Theme.textMuted
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.textXs
-        wrapMode: Text.WordWrap
     }
 }

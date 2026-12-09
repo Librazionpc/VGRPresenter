@@ -1,10 +1,13 @@
 import QtQuick
+import QtQuick.Controls
 import Qt.labs.platform as Platform
 import VGRPresenterUI
 
 Item {
     id: root
     z: ModalStack.base
+    // The same layer as every other popup, so the z above really decides who is on top.
+    parent: Overlay.overlay
 
     // Resolved automatically from ModalStack's open-dialog stack — see
     // ModalCard.qml's identical property for the full explanation.
@@ -105,34 +108,29 @@ Item {
         required property var format
         property bool wide: false
         width: 200
-        height: 60
-        radius: 8
-        color: hover.hovered && card.format.available ? Theme.hoverBg : Theme.rowBg
-        border.color: card.format.primary ? Qt.lighter(Theme.borderSubtle, 1.3) : Theme.borderSubtle
+        height: 66
+        radius: Theme.radiusLg
+        color: hover.hovered && card.format.available ? Theme.hoverBg : Theme.card
+        border.color: hover.hovered && card.format.available ? Qt.alpha(Theme.accent, 0.55) : Theme.borderSubtle
         border.width: 1
         opacity: card.format.available ? 1 : 0.5
 
-        Rectangle {
-            x: 8; anchors.verticalCenter: parent.verticalCenter
-            width: 44; height: 44; radius: 8
-            color: Theme.inset
-            IconGlyph {
-                anchors.centerIn: parent
-                name: card.format.icon
-                fit: true
-                color: card.format.available ? Theme.accentLight : Theme.textMuted
-                width: 20; height: 20
-            }
+        GlyphTile {
+            id: formatTile
+            x: 11; anchors.verticalCenter: parent.verticalCenter
+            glyph: card.format.icon
+            tint: card.format.available ? Theme.accentLight : Theme.textMuted
         }
         Column {
-            x: 62; anchors.verticalCenter: parent.verticalCenter
-            width: parent.width - 70
+            anchors.left: formatTile.right; anchors.leftMargin: 11
+            anchors.right: parent.right; anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
             spacing: 2
             Text {
                 width: parent.width
                 text: card.format.name
                 color: Theme.textPrimary; elide: Text.ElideRight
-                font.family: Theme.fontFamily; font.pixelSize: 15; font.weight: Font.Medium
+                font.family: Theme.fontFamily; font.pixelSize: 15; font.weight: Font.DemiBold
             }
             Text {
                 visible: !card.format.available
@@ -152,17 +150,11 @@ Item {
         TapHandler { onTapped: root.pick(card.format) }
     }
 
-    // A labelled divider between sections.
+    // A section's small caps heading, with room above it.
     component Rule: Item {
         property string title: ""
-        width: parent.width; height: 26
-        Rectangle { anchors.verticalCenter: parent.verticalCenter; width: parent.width; height: 1; color: Theme.border }
-        Rectangle {
-            anchors.centerIn: parent
-            width: label.width + 16; height: parent.height
-            color: Theme.surface
-            Text { id: label; anchors.centerIn: parent; text: parent.parent.title; color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
-        }
+        width: parent.width; height: 28
+        SectionLabel { anchors.bottom: parent.bottom; anchors.bottomMargin: 2; text: parent.title }
     }
 
     // An outlined action button (Paste from clipboard, Back...).
@@ -206,7 +198,7 @@ Item {
         // ---- title ----
         Item {
             id: header
-            x: 24; y: 18; width: parent.width - 48; height: 32
+            x: 24; y: 18; width: parent.width - 48; height: 46
 
             Rectangle {
                 visible: root.page !== ""
@@ -225,12 +217,25 @@ Item {
                 HoverHandler { id: backHover; cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: root.page = "" }
             }
-            Text {
+            Column {
                 x: root.page !== "" ? 36 : 0
+                width: parent.width - x - 40
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.page === "freeshow_more" ? qsTr("More FreeShow formats") : qsTr("Import")
-                color: Theme.textPrimary
-                font.family: Theme.fontFamily; font.pixelSize: 20; font.weight: Font.DemiBold
+                spacing: 4
+                Text {
+                    width: parent.width
+                    text: root.page === "freeshow_more" ? qsTr("More FreeShow formats") : qsTr("Import")
+                    color: Theme.textPrimary
+                    elide: Text.ElideRight
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.textXl; font.weight: Font.DemiBold
+                }
+                Text {
+                    width: parent.width
+                    text: qsTr("Choose what you are bringing in, then pick the files.")
+                    color: Theme.textMuted
+                    elide: Text.ElideRight
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.textSm
+                }
             }
             Rectangle {
                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
@@ -288,8 +293,9 @@ Item {
                             delegate: FormatCard { required property var modelData; format: modelData; width: (body.width - 16) / 3 }
                         }
                         Rectangle {
-                            width: (body.width - 16) / 3; height: 60; radius: 8
-                            color: moreHover.hovered ? Theme.hoverBg : Theme.rowBg; border.color: Theme.borderSubtle
+                            width: (body.width - 16) / 3; height: 66; radius: Theme.radiusLg
+                            color: moreHover.hovered ? Theme.hoverBg : Theme.card
+                            border.color: moreHover.hovered ? Qt.alpha(Theme.accent, 0.55) : Theme.borderSubtle
                             Text { x: 16; anchors.verticalCenter: parent.verticalCenter; text: qsTr("More options"); color: Theme.textPrimary; font.family: Theme.fontFamily; font.pixelSize: 15 }
                             IconGlyph { anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter; name: "chevronRight"; color: Theme.textSecondary; width: 12; height: 12 }
                             HoverHandler { id: moreHover; cursorShape: Qt.PointingHandCursor }

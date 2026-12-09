@@ -133,7 +133,8 @@ Problem classify(bps::LogLevel level, std::string_view category, std::string_vie
     if ((category == "LineStep" && (has(m, "OWED") || (has(m, "refused") && !has(m, "end of the text"))))
         || has(m, "Next() refused"))
         return Problem::Scroll;
-    if (has(m, "NDI send is slow") || has(m, "feed stalled") || (has(m, "NdiSender '") && ndiShortOfRate(m)))
+    if (has(m, "NDI send is slow") || has(m, "feed stalled") || (has(m, "OutputScreen: ") && has(m, " not showing ("))
+        || (has(m, "NdiSender '") && ndiShortOfRate(m)))
         return Problem::Output;
     if (level >= bps::LogLevel::Error)
         return Problem::Error;

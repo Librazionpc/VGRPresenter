@@ -59,14 +59,30 @@ ModalCard {
         })
     }
 
-    Text {
+    FormSection {
         width: parent.width
-        text: qsTr("If you don't save, your latest changes will be lost.")
-        color: Theme.textSecondary
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.textSm
-        wrapMode: Text.WordWrap
-        textFormat: Text.PlainText
+
+        Row {
+            id: warningRow
+            width: parent.width
+            spacing: Theme.space3
+
+            GlyphTile {
+                id: warningTile
+                glyph: "info"
+                tint: Theme.warning
+            }
+            Text {
+                width: warningRow.width - warningTile.width - warningRow.spacing
+                anchors.verticalCenter: warningTile.verticalCenter
+                text: qsTr("If you don't save, your latest changes will be lost.")
+                color: Theme.textSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.textSm
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+            }
+        }
     }
 
     AppButton {

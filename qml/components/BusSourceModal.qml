@@ -249,7 +249,7 @@ Item {
         anchors.centerIn: parent
         width: 700
         height: Math.min(parent.height - 80, content.height + 40)
-        radius: 14
+        radius: Theme.radiusLg
         color: Theme.surface
         border.color: Theme.border
         border.width: 1
@@ -277,10 +277,10 @@ Item {
                     Text {
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.creating ? qsTr("New Bus") : qsTr("Add Bus")
+                        text: root.creating ? qsTr("New bus") : qsTr("Add bus")
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
-                        font.pixelSize: 18
+                        font.pixelSize: Theme.textXl
                         font.weight: Font.DemiBold
                     }
 
@@ -296,9 +296,9 @@ Item {
                     // New Bus carries no description; only the pick-a-bus mode keeps its line.
                     visible: !root.creating
                     text: qsTr("Pick the bus this item carries. The window is the bus's live feed; the light says whether it is connected.")
-                    color: Theme.textMuted
+                    color: Theme.textSecondary
                     font.family: Theme.fontFamily
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.textSm
                 }
             }
 
@@ -313,6 +313,10 @@ Item {
             }
 
             // ---- the cards -------------------------------------------------
+            SectionLabel {
+                visible: root.creating ? root.anySource : root.rows.length > 0
+                text: root.creating ? qsTr("What feeds it") : qsTr("Buses")
+            }
             Flickable {
                 id: gridView
                 width: parent.width
@@ -533,66 +537,23 @@ Item {
             }
 
             // ---- footer ----------------------------------------------------
-            Item {
-                width: parent.width
-                height: 36
+            Row {
+                anchors.right: parent.right
+                spacing: Theme.space3
 
-                Rectangle {
-                    objectName: root.creating ? root.hookPrefix + "_create" : ""
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 88
-                    height: 36
-                    radius: 10
-                    opacity: root.hasPick ? 1 : 0.4
-                    color: addArea.containsMouse ? Qt.darker(Theme.accent, 1.1) : Theme.accent
-                    Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: root.creating ? qsTr("Create") : qsTr("Add")
-                        color: Theme.controlInk
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                    }
-
-                    MouseArea {
-                        id: addArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.accept()
-                    }
-                }
-
-                Rectangle {
+                AppButton {
                     objectName: root.creating ? root.hookPrefix + "_cancel" : ""
-                    anchors.right: parent.right
-                    anchors.rightMargin: 88 + 8
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 88
-                    height: 36
-                    radius: 10
-                    color: cancelArea.containsMouse ? Theme.hoverBg : "transparent"
-                    border.color: Theme.border
-                    border.width: 1
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("Cancel")
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 14
-                    }
-
-                    MouseArea {
-                        id: cancelArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.cancelled()
-                    }
+                    text: qsTr("Cancel")
+                    variant: "secondary"
+                    onClicked: root.cancelled()
+                }
+                AppButton {
+                    objectName: root.creating ? root.hookPrefix + "_create" : ""
+                    // (Dimmed, not disabled: pressing it with nothing picked says why, above.)
+                    opacity: root.hasPick ? 1 : 0.4
+                    text: root.creating ? qsTr("Create") : qsTr("Add")
+                    variant: "primary"
+                    onClicked: root.accept()
                 }
             }
         }

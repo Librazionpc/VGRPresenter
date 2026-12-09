@@ -186,6 +186,17 @@ public:
     // outputs on two differently named screens still draw over each other on the one monitor. The later row's window
     // stays closed (OutputWindow) and the operator is told why.
     Q_INVOKABLE int mirroredBy(int index) const;
+
+    // ---- Is each screen really showing its picture? Each OutputWindow watches its own while live and says
+    // here what is wrong ({} = nothing), for the output's tile: outputId -> { code, text }.
+    Q_PROPERTY(QVariantMap screenProblems READ screenProblems NOTIFY screenProblemsChanged)
+    QVariantMap screenProblems() const { return m_screenProblems; }
+    Q_INVOKABLE void setScreenProblem(const QString &outputId, const QString &code, const QString &text);
+    // The tile's warning was clicked: that output's window reopens and comes to the front, without going off air.
+    Q_INVOKABLE void restoreScreen(const QString &outputId) { emit screenRestoreRequested(outputId); }
+    // Whether other windows lie over most of this output window.
+    Q_INVOKABLE bool windowCovered(QObject *window) const;   // gui-ok: reads the desktop's window order only; no device or other process is asked
+
     Q_INVOKABLE void setScreenName(int index, const QString &screenName);
     Q_INVOKABLE void setBoundsLocked(int index, bool locked);
     Q_INVOKABLE void setStayOnTop(int index, bool stayOnTop);
@@ -229,8 +240,11 @@ signals:
     // switched back on — the same as deleting the output and creating it again.
     void ndiOutputToggled(const QString &name, bool enabled);
     void screensChanged();
+    void screenProblemsChanged();
+    void screenRestoreRequested(const QString &outputId);
 
 private:
+    QVariantMap m_screenProblems;
     void screensChangedNow();
     void trackScreens();
     void trackScreen(QScreen *screen);

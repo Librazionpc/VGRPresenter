@@ -19,6 +19,8 @@ Rectangle {
 
     // Something is loading for this row: a spinner takes the place of the count.
     property bool busy: false
+    // A quiet list: no box behind a row until it is picked or under the mouse.
+    property bool flat: false
     // Adds an "x" at the right while hovered; clicking it emits removeRequested().
     property bool removable: false
 
@@ -31,7 +33,7 @@ Rectangle {
     radius: 6
     // Same subtle pill ramp as the shows categories sidebar (the first
     // brighter ramp read too hot against the ground — user call).
-    color: selected ? "#1e2130" : "#14161e"
+    color: selected ? (flat ? Theme.accentSoft : "#1e2130") : (flat ? "transparent" : "#14161e")
     Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
     HoverGlow {

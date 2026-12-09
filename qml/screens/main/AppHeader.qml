@@ -341,7 +341,7 @@ Rectangle {
             SettingsService.setValue(key, HistoryWindow.withQuickWindow(String(SettingsService.values[key] ?? ""), kind, nowMin))
     }
 
-    // ONE button in the title strip, just left of the status light: "Service started now". Its tip names
+    // ONE button in the title strip, just left of the status light: "Service Start Now". Its tip names
     // the window History is counting, so the strip carries no extra caption.
     Rectangle {
         id: historyQuick
@@ -370,7 +370,7 @@ Rectangle {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: qsTr("Service started now")
+                text: qsTr("Service Start Now")
                 color: quickHover.hovered ? Theme.textPrimary : Theme.textSecondary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.textXs
@@ -384,7 +384,7 @@ Rectangle {
         }
         HoverDetail {
             anchors.fill: parent
-            title: qsTr("Service started now")
+            title: qsTr("Service Start Now")
             detail: qsTr("History counts from this minute on (now %1). Scripture follows it unless its tab has its own time.")
                     .arg(HistoryWindow.windowText(root.historyRaw))
         }

@@ -37,6 +37,9 @@ inline constexpr const char kMediaOutputMeta[] = "playsMedia";
 // screen with no audio device of its own is heard there (as it always was), anything else is not.
 // The Routing screen's wire from an output to the Speakers writes this.
 inline constexpr const char kOnSpeakersMeta[] = "onSpeakers";
+// Node meta of an output: "1" = one of the extra SPEAKER outputs (Routing · "+" · Speaker). Its own stream — which
+// plays on the device the output names — gets the node's volume, sides, effects and delay, as the Speakers card does.
+inline constexpr const char kSpeakerOutputMeta[] = "speakerOutput";
 
 // Is this output's sound heard on the speakers? An output that is switched off is not.
 bool OutputOnSpeakers(const NodeInfo &node);
@@ -180,7 +183,9 @@ private:
     // The speaker node's effects, channel gains, volume and delay, applied to the
     // finished speaker mix only (taps — recordings, NDI — are not touched). Caller
     // holds mutex_.
-    void ApplySpeakerStage(const NodeInfo &speakers, float *out, uint32_t frames,
+    // `stateKey` names the node whose filter state and delay line it runs on (the speaker node, or an extra
+    // speaker output's id).
+    void ApplySpeakerStage(const NodeInfo &speakers, const std::string &stateKey, float *out, uint32_t frames,
                            uint32_t channels, uint32_t rateHz);
     void PublishSpeakerFeed(const float *out, uint32_t frames, uint32_t channels);
     // Takes this chunk's worth of what PushMedia left waiting into mediaChunk_, at the mix

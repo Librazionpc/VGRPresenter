@@ -119,11 +119,13 @@ Item {
         // whose scrim has to stay window-sized.
         scale: AppScale.cardScale(card)
         transformOrigin: Item.Center
-        width: 380
+        width: 420
         height: dialogCol.implicitHeight + 2 * Theme.space6
         anchors.centerIn: parent
         radius: Theme.radiusLg
         color: Theme.surface
+        border.width: 1
+        border.color: Theme.border
 
         Column {
             id: dialogCol
@@ -132,14 +134,28 @@ Item {
             width: parent.width - 2 * Theme.space6
             spacing: Theme.space5
 
-            Text {
+            Item {
                 width: parent.width
-                text: root.title
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textLg
-                font.weight: Font.DemiBold
-                color: Theme.textPrimary
-                wrapMode: Text.WordWrap
+                height: glyphTile.height
+
+                GlyphTile {
+                    id: glyphTile
+                    glyph: "pencil"
+                }
+                Text {
+                    anchors.left: glyphTile.right
+                    anchors.leftMargin: 14
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.title
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textLg
+                    font.weight: Font.DemiBold
+                    color: Theme.textPrimary
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                }
             }
 
             SettingsField {

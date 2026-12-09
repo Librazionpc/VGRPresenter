@@ -24,6 +24,7 @@ ModalCard {
     }
 
     title: qsTr("%1 — Routing").arg(root.inputName)
+    subtitle: qsTr("Choose which buses each channel feeds.")
     cardWidth: 460
     saveText: qsTr("Apply")
     cancelText: qsTr("Discard")
@@ -50,9 +51,10 @@ ModalCard {
         root.routes = next
     }
 
-    Column {
+    FormSection {
         width: parent.width
-        spacing: Theme.space4
+        title: qsTr("Patch")
+        bodySpacing: Theme.space4
 
         // ---- Auto + caption row ------------------------------------
         Item {
@@ -221,7 +223,8 @@ ModalCard {
 
         Item {
             width: parent.width
-            height: matrixFlick.height + 10   // the bar's strip under the matrix
+            height: 10   // the bar's strip under the matrix
+            visible: matrixFlick.contentWidth > matrixFlick.width
 
             AppScrollBar {
                 id: matrixBar

@@ -2,10 +2,49 @@
 
 # VGRPresenter 0.1.6
 
-This release makes recording work, adds streaming, puts the everyday controls for each output on a right-click, gives
-the speakers their own settings screen, makes the sound effects work, and looks after cameras, microphones and speakers:
-what happens to memory while the app watches them, and what happens when one of them drops out in the middle of a
-service.
+This release adds streaming, makes recording work, and gives your speakers their own settings. Everyday controls for
+each output are now one right-click away. The app is also steadier when a camera, microphone or speaker is unplugged
+in the middle of a service.
+
+## What's New
+
+- **Point the reader to their place.** With a Bible passage or a sermon from The Table on air, press **Pointer** at the
+  top of the centre preview. The word under your mouse lights up on the screens, and pressing and dragging lights up a
+  whole stretch, in both Slide and Scroll mode. Press the button again to remove it. The highlight hugs the letters, and
+  you can choose its colour beside the button while it is on, or under Settings · General → Pointer color. Before you
+  are on air you can try it too: the words light up on the centre preview only.
+
+- **Highlights.** In Scripture and The Table, pick one or more verses or paragraphs and press **Highlight** above them.
+  They are kept under **Highlights** in the list on the left; click one to open it again, or press ✕ to remove it. The
+  list on the left is also cleaner.
+
+- **Auto scroll.** In Scroll mode, press **Auto scroll** at the top of the centre preview and the passage moves on by
+  itself, on the screens when it is on air and on the preview only before that. Set the speed with **Auto scroll every
+  (sec)** in the options on the right. It stops at the end, when you press the button again, or when you scroll back.
+
+- **You are told when a screen is not showing.** While you are live, an HDMI output whose screen is unplugged, whose
+  window was closed, minimised or covered by another window, or which has stopped updating now says so on its preview
+  tile and in a short message telling you what to do; clicking the warning brings a closed, minimised or covered
+  window back without going off air. The app cannot see the projector itself, so one that is switched off or on the
+  wrong input may not be noticed.
+
+- **The speakers have their own settings.** Choose where the sound comes out, and set its volume, delay, channels and
+  effects.
+- **Add as many speakers as you like.** In Settings · Routing, press **+** above Outputs and choose **Speaker**. Pick any
+  sound device on the computer, set its volume, delay and effects, then drag a sound bus to it. Each speaker plays on its
+  own device, so one bus can play on several at once (a hall, an overflow room, headphones for the booth).
+- **A cleaner Add-output list.** The **+** above Outputs now opens a tidy card that groups the choices into screens and
+  video, sound, and record and stream. **Recording** and **Streaming** are one choice each and open a small window where
+  you pick the preset, so the card stays the same size however many presets you make.
+- **Nothing can be used twice by mistake.** A sound device that is already playing, or a recording or streaming preset
+  another output already has, is shown with who has it and cannot be picked. Only one recording runs at a time, two
+  outputs cannot stream to the same channel at once, and a duplicated output starts without a sound device or preset.
+- **The sound effects are easier to use, and they work.** Each effect has its own tile with a switch, and the equalizer
+  has a slider for each pitch range.
+- **Hear any output on the speakers.** In Settings · Routing, drag from an output (a screen, NDI, a recording or a
+  stream) to the Speakers card to hear what it carries, including a video or sound file you play. Right-click the line
+  to take it off. Screens are connected by default; recordings, streams and NDI are not. If no output with media is
+  connected, the speakers stay silent for media.
 
 ## Improvements
 
@@ -26,14 +65,19 @@ service.
   recording and open the folder.
 - **A recording tile's light blinks while it records.** It blinks red for as long as the recording runs and turns amber
   while the recording is paused. Recording and streaming tiles no longer pulse just because the app is live.
-- **The speakers have their own settings.** Edit Speakers lets you choose the device the sound plays out of, and set its
-  volume, delay, channels and effects.
-- **The sound effects are easier to use.** Each one has a tidy tile with its own switch, and the equalizer has a slider
-  for each pitch range.
 - **Recordings live in the app's own folder, and you can move them.** Video goes into `recordings\video` and sound into
   `recordings\audio`. Settings · Recording shows both and lets you choose a different folder for each. A preset can still
   name its own folder, and a new preset starts with the folder you last used. Updating the app leaves your recordings
   where they are.
+- **A tidier Recording, Streaming & Audio page.** The two save folders sit side by side, and each preset is a card that
+  shows its format at a glance and whether Routing uses it. A **⋮** button on each card offers Edit, Duplicate and Delete.
+  The **Add preset** window matches: pick Recording, Audio or Streaming from three cards, then fill in the grouped fields.
+- **Tidier pop-up windows throughout.** Adding and editing outputs, sources, buses and styles, choosing templates and
+  colours, New show, Import and the other pop-ups now share that look: a short line saying what the window is for, and
+  related settings grouped together. A pop-up now always opens in front of the one before it, and notices stay readable
+  on top.
+- **Adding a style in Routing.** The **+** on the Styles column opens **Select style**: see every style, pick one for the
+  board, or make a new one there. The pencil on a style takes you straight to editing it.
 - **You are told where a recording was saved.** Stopping a recording shows the file name and its folder.
 - **A clean centre preview for media.** A picture, video or feed now takes the whole middle of the screen, with no title
   row or button bar around it. Point at it for one large play button; while a video plays it becomes pause. Wide
@@ -57,10 +101,13 @@ service.
 
 ## Fixes
 
-- **Outputs can be wired to the Speakers.** In Settings · Routing, drag from any output (screen, NDI, recording or
-  stream) to the Speakers card to hear what that output carries — its audio, and the played media file — on the
-  speakers; right-click the wire (or the card) to take it off. Screens with no sound device of their own are wired by
-  default; recordings, streams and NDI are not. With no media output wired, the speakers stay silent for media.
+- **Two HDMI outputs stay on their own screens.** One screen could be left without a picture: two identical
+  monitors or projectors were treated as one, an output set to a larger resolution than its screen spilled over onto
+  the next one, and a window that Windows moved after a cable or power blip stayed where it landed. An output also
+  keeps its screen now when the app is started with that screen switched off.
+- **Scripture History shows a new chapter straight away.** A chapter you had never used or starred before was saved but
+  did not appear in History, Favourite or Frequently used until the app was restarted. And when your history is all
+  outside the chosen time, the list now says so instead of saying nothing was ever opened.
 - **No more crash when the computer wakes from sleep.** Left open while the computer slept, the app tried on waking to
   catch up on every routine check it had missed, thousands at once, and could crash.
 - **No more crash just after the app starts.** A moment after opening, part of the app could crash in the background,
@@ -95,6 +142,9 @@ service.
   is not on air still scrolls by itself, and nothing else moves.
 - **A lower third's sermon label follows the paragraph.** While a sermon scrolled, a label made of the sermon code and
   paragraph number (such as "47-1100X 3") stayed on the paragraph you picked. It now shows the paragraph you are on.
+- **Esc closes a show on the centre page.** With rows selected in a list, the first Esc only cleared the selection and
+  the show stayed open over the Table's and Scripture's centre preview. One Esc now clears the selection and closes the
+  show, so the preview behind it shows.
 - **Enter and a click put a passage on air the same way.** Picking a verse or paragraph with Enter or Play could leave the
   outputs at a different place from a click or double-click. They now take the same route.
 - **A narrow output keeps up with the main one while scrolling.** In Scroll mode a Lower Third could rest up to a whole

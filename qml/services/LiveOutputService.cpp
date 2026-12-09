@@ -791,6 +791,25 @@ void LiveOutputService::goLiveBlank()
     goLiveWithSlides(QString(), { blank });
 }
 
+void LiveOutputService::setReadingPointer(const QString &before, const QString &words, const QString &after,
+                                          const QColor &color)
+{
+    const QString lead = words.isEmpty() ? QString() : before;
+    const QString tail = words.isEmpty() ? QString() : after;
+    const quint32 rgb = color.isValid() ? (color.rgb() & 0xFFFFFFu) : 0xFFC208u;
+    const bool sameWords = lead == readingPointerBefore_ && words == readingPointerWords_ && tail == readingPointerAfter_;
+    if (sameWords && (words.isEmpty() || rgb == readingPointerRgb_))
+        return;
+    readingPointerBefore_ = lead;
+    readingPointerWords_ = words;
+    readingPointerAfter_ = tail;
+    readingPointerRgb_ = rgb;
+    bps::live::LiveOutputController::Instance().SetReadingPointer(lead.toStdString(), words.toStdString(),
+                                                                  tail.toStdString(), rgb);
+    if (!sameWords)
+        emit readingPointerChanged();
+}
+
 void LiveOutputService::clearOnAirSlide()
 {
     if (!live_)

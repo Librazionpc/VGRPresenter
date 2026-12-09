@@ -97,7 +97,16 @@ std::vector<SettingDef> BuildDefinitions() {
         Accent("green", "Green", "#4ade80", "#7ee2a8"),
         Accent("purple", "Purple", "#6c5ce7", "#9b8ff5"),
     }));
-    d.push_back(IntRange("appearance.textScale", "appearance", "Text size", 120, 80, 160,
+    // The operator's Pointer: the mark behind the pointed words, on the app's previews and on every output.
+    d.push_back(Choice("appearance.pointerColor", "appearance", "Pointer color", "amber", {
+        Accent("amber", "Amber", "#ffc208", "#ffd75a"),
+        Accent("green", "Green", "#22c55e", "#7ee2a8"),
+        Accent("blue", "Blue", "#2f8cff", "#8ecbff"),
+        Accent("pink", "Pink", "#ff4fa3", "#ff94c8"),
+        Accent("red", "Red", "#ff4d3d", "#ff8a80"),
+        Accent("purple", "Purple", "#7c6cf2", "#b0a6fa"),
+    }));
+    d.push_back(IntRange("appearance.textScale","appearance", "Text size", 120, 80, 160,
                          "Scales the whole interface, text included. 100 is the design size."));
 
     // ---- Startup ----
@@ -178,6 +187,10 @@ std::vector<SettingDef> BuildDefinitions() {
         C("settle", "Settle", "Moves at once, then slows into the new line."),
         C("even", "Even", "One constant speed, no acceleration."),
     }, "How the words accelerate and settle during a line step."));
+    d.push_back(IntRange("scripture.autoScrollSecs", "scripture", "Auto scroll every (sec)", 4, 1, 30,
+                         "While Auto scroll is on, how many seconds between one line step and the next. A smaller number reads faster."));
+    d.push_back(IntRange("table.autoScrollSecs", "table", "Auto scroll every (sec)", 4, 1, 30,
+                         "While Auto scroll is on, how many seconds between one line step and the next. A smaller number reads faster."));
     d.push_back(IntRange("table.stepLines", "table", "Cursor frequency", 1, 1, 20,
                          "How many lines one press of the arrow moves. 1 walks a line at a time; raise it to read faster with fewer presses."));
     d.push_back(IntRange("table.stepMs", "table", "Reading step speed", 190, 60, 600,

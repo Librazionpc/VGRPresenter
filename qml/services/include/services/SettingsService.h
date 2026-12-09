@@ -45,6 +45,8 @@ class SettingsService : public QObject
     Q_PROPERTY(QVariantMap definitions READ definitions CONSTANT)
     Q_PROPERTY(QColor accent READ accent NOTIFY changed)
     Q_PROPERTY(QColor accentLight READ accentLight NOTIFY changed)
+    // The colour of the operator's reading Pointer (appearance.pointerColor), solid: each surface adds its own alpha.
+    Q_PROPERTY(QColor pointerColor READ pointerColor NOTIFY changed)
     // The app's theme choice ("dark" | "light"), applied by the Theme singleton.
     Q_PROPERTY(QString theme READ theme NOTIFY changed)
     // Bumped every time the LOCALE is re-applied (appearance.language changes).
@@ -93,6 +95,7 @@ public:
     QVariantMap definitions() const;
     QColor accent() const { return accent_; }
     QColor accentLight() const { return accentLight_; }
+    QColor pointerColor() const { return pointerColor_; }
     QString theme() const;
     int localeRevision() const { return localeRevision_; }
     QString appVersion() const;
@@ -295,6 +298,7 @@ private:
     QVariantMap values_;
     QColor accent_;
     QColor accentLight_;
+    QColor pointerColor_{0xff, 0xc2, 0x08};
     QVariantList hardwareRows_;
     QVariantList hardwareAdvice_;
     QString hardwareAdviceSummary_;

@@ -293,6 +293,10 @@ void SettingsService::refreshValues()
     const std::string accent = settings_->GetString("appearance.accent");
     for (const bs::SettingChoice &c : bs::AppSettings::Find("appearance.accent")->choices)
         if (c.value == accent) { accent_ = QColor(qstr(c.color)); accentLight_ = QColor(qstr(c.colorLight)); }
+
+    const std::string pointer = settings_->GetString("appearance.pointerColor");
+    for (const bs::SettingChoice &c : bs::AppSettings::Find("appearance.pointerColor")->choices)
+        if (c.value == pointer) pointerColor_ = QColor(qstr(c.color));
 }
 
 // ---------------------------------------------------------------------------

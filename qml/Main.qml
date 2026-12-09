@@ -75,7 +75,8 @@ ApplicationWindow {
         }
         for (let i = 0; i < OutputListModel.rowCount(); ++i) {
             const row = OutputListModel.getOutput(i)
-            const screen = String(row && row.screenName ? row.screenName : "").trim()
+            // (The roster's display key may carry a "|…" that tells identical displays apart.)
+            const screen = String(row && row.screenName ? row.screenName : "").split("|")[0].trim()
             if (screen !== "") screens.push(screen)
         }
         EngineBridge.requestUsedDevices(audio, video, screens)
@@ -442,17 +443,28 @@ ApplicationWindow {
         showScreen.centerItem = null
         window.currentView = "show"
     }
+    // THE ONE ESC. A dialog or panel that is open takes it first. A show on the centre page (every form of show: a show, a
+    // project item, a design, a media file...) closes on Esc even while a list's SELECTION is up — a selection is a passive
+    // scope that only wants Esc, and it used to eat the press (the selection cleared, the show stayed, and the Table's and
+    // Scripture's centre preview behind it could not show). The selection is cleared by the same press.
+    function handleEscape() {
+        const showOpen = window.currentView !== "edit" && window.escapeAvailable
+        const onlySelections = Hotkeys.canCancel && !Hotkeys.surfaceOpen
+        if (Hotkeys.canCancel && !(showOpen && onlySelections)) {
+            Hotkeys.cancel()
+            return
+        }
+        if (showOpen && onlySelections)
+            Hotkeys.cancel()
+        if (window.currentView === "edit")
+            window.closeToHome()
+        else
+            showScreen.escapeBack()
+    }
     Shortcut {
         action: "cancel"
         enabled: Hotkeys.canCancel || window.escapeAvailable
-        onActivated: {
-            if (Hotkeys.canCancel)
-                Hotkeys.cancel()
-            else if (window.currentView === "edit")
-                window.closeToHome()
-            else
-                showScreen.escapeBack()
-        }
+        onActivated: window.handleEscape()
     }
     Shortcut {
         action: "accept"
@@ -728,6 +740,16 @@ ApplicationWindow {
         }
     }
 
+    // A template's pencil in a picker inside Settings: Settings gives way to that template on the Edit screen.
+    function editTemplateFromSettings(id) {
+        if (editScreen.openDesign("template", id)) {
+            settingsScrim.visible = false
+            window.currentView = "edit"
+        } else {
+            EventBus.notify(qsTr("That template no longer exists."), "warning", qsTr("Edit"))
+        }
+    }
+
     Component {
         id: generalScreenComponent
         GeneralScreen {
@@ -753,14 +775,18 @@ ApplicationWindow {
     Component {
         id: stylesScreenComponent
         StylesScreen {
+            objectName: "stylesScreen"
             openStyleId: window.pendingEditStyleId
             onOpenStyleHandled: window.pendingEditStyleId = ""
+            onTemplateEditRequested: (id) => window.editTemplateFromSettings(id)
         }
     }
 
     Component {
         id: lookFeelScreenComponent
-        AppearanceActionsScreen {}
+        AppearanceActionsScreen {
+            onTemplateEditRequested: (id) => window.editTemplateFromSettings(id)
+        }
     }
 
     Component {
@@ -834,12 +860,15 @@ ApplicationWindow {
     NotificationOverlay {
         // Hook for the modal-fit scenario's toast step (see the sweep below).
         objectName: "selfTestToast"
+        // On the popups' own layer and above them: a notice raised by a popup (a refused save, an import) must be
+        // readable while it is up.
+        parent: Overlay.overlay
         anchors.bottom: parent.bottom
         anchors.right: parent.right
         anchors.margins: Theme.space5
         scale: window.uiScale
         transformOrigin: Item.BottomRight
-        z: 40000
+        z: 90000
     }
 
     // ---- SCROLL MODE / SLIDE MODE: the switch every reading walk lives behind --
@@ -1114,6 +1143,95 @@ ApplicationWindow {
     // "~fit" (use live:): after the first double-click is on air, double-click ANOTHER row and photograph the tiles every
     // ~200 ms for ~1.4 s (tw_fit<N>_<tile>.png): the passage must never flash small or blank-then-jump — it is at its real
     // size from the first frame it appears.
+    // "~pointer" / "~pointerslide" (use "live:"): the centre page's Pointer, driven with the real mouse (see twPointerCheck).
+    readonly property bool twPointerSlide: window.twQueryFull.endsWith("~pointerslide")
+    readonly property bool twPointer: window.twQueryFull.endsWith("~pointer") || window.twPointerSlide
+    Timer {
+        id: twPointerCheck
+        interval: 1600
+        repeat: true
+        property int stage: 0
+        property bool opened: false
+        function page() { return SelfTest.findItem("selfTestCenterPreview") }
+        function report(tag) {
+            const button = SelfTest.findItem("selfTestCenterPreviewPointer")
+            console.log("[SELFTEST-POINTER] " + tag + " button=" + (button ? button.visible : "missing")
+                        + " mode=" + (LiveOutputService.scrollMode ? "scroll" : "slide")
+                        + " before=" + JSON.stringify(LiveOutputService.readingPointerBefore)
+                        + " words=" + JSON.stringify(LiveOutputService.readingPointerWords))
+            SelfTest.grab("selfTestCenterPreview", "ptr_" + tag + "_page.png")
+            window.twGrab("ptr" + tag)
+        }
+        // (the real mouse, at fractions of the way across and down the page)
+        function spot(across, down) {
+            const c = SelfTest.itemCenter("selfTestCenterPreview")
+            const d = twPointerCheck.page()
+            return Qt.point(c.x + (across - 0.5) * d.width, c.y + (down - 0.5) * d.height)
+        }
+        // (a few places, so one that falls between two words does not leave nothing)
+        function mouseTo(down) {
+            SelfTest.activate()
+            for (let i = 0; i < 4; ++i) {
+                const p = twPointerCheck.spot(0.36 + 0.05 * i, down)
+                SelfTest.move(p.x, p.y)
+            }
+        }
+        // (press on one word, drag to another, release)
+        function drag(downFrom, downTo) {
+            const a = twPointerCheck.spot(0.3, downFrom), b = twPointerCheck.spot(0.6, downTo)
+            SelfTest.activate()
+            SelfTest.move(a.x, a.y)
+            SelfTest.press(a.x, a.y)
+            for (let i = 1; i <= 6; ++i)
+                SelfTest.move(a.x + (b.x - a.x) * i / 6, a.y + (b.y - a.y) * i / 6)
+            SelfTest.release(b.x, b.y)
+        }
+        onTriggered: {
+            const pane = window.twPane()
+            if (!pane) { console.log("[SELFTEST-POINTER] FAIL no-pane"); stop(); SelfTest.quit(); return }
+            const s = twPointerCheck.stage++
+            if (s === 0) {
+                if (!pane.centerPreviewOpen) { twPointerCheck.opened = true; pane.toggleCenterPreview() }
+            } else if (s === 2) {
+                twPointerCheck.report("0off")
+                SelfTest.activate()
+                SelfTest.clickItem("selfTestCenterPreviewPointer")
+            } else if (s === 3) {
+                twPointerCheck.mouseTo(0.42)
+            } else if (s === 4) {
+                twPointerCheck.report("1line")
+                SelfTest.grabWindow("", "ptr_window.png")
+                EngineBridge.log("info", "TWGRAB", "phase=pointer")
+            } else if (s === 8) {
+                if (LiveOutputService.scrollMode) { LiveOutputService.lineStep(1); LiveOutputService.lineStep(1) }
+            } else if (s === 10) {
+                twPointerCheck.report("2scrolled")
+                twPointerCheck.mouseTo(0.62)
+            } else if (s === 11) {
+                twPointerCheck.report("3moved")
+                twPointerCheck.drag(0.35, 0.62)
+            } else if (s === 12) {
+                twPointerCheck.report("4dragged")
+                EngineBridge.log("info", "TWGRAB", "phase=drag")
+                twPointerCheck.mouseTo(0.15)          // (a plain move leaves the dragged stretch)
+            } else if (s === 14) {
+                twPointerCheck.report("5kept")
+                SelfTest.activate()
+                SelfTest.clickItem("selfTestCenterPreviewPointer")
+            } else if (s === 15) {
+                twPointerCheck.report("6off")
+                if (twPointerCheck.opened)
+                    pane.toggleCenterPreview()
+            } else if (s === 16) {
+                stop()
+                if (window.twPointerSlide && window.twFitSaved) {   // put the dev profile back
+                    SettingsService.setValue("table.scrollWalk", String(window.twFitSaved.t ?? "scroll"))
+                    SettingsService.setValue("scripture.scrollWalk", String(window.twFitSaved.s ?? "scroll"))
+                }
+                SelfTest.quit()
+            }
+        }
+    }
     readonly property bool twFitSlide: window.twQueryFull.endsWith("~fitslide")   // probe: Slide-mode fit (see AGENTS.md, ~fitslide)
     property var twFitSaved: null   // probe: Slide-mode fit (see AGENTS.md, ~fitslide)
     readonly property bool twFit: window.twQueryFull.endsWith("~fit") || window.twFitSlide
@@ -1154,7 +1272,8 @@ ApplicationWindow {
                                         : window.twBlur ? window.twQueryFull.slice(0, -5)
                                         : window.twDynDouble ? window.twQueryFull.slice(0, -7)
                                         : window.twEditUi ? window.twQueryFull.slice(0, -7)
-        : window.twFit ? window.twQueryFull.slice(0, window.twFitSlide ? -9 : -4) : window.twQueryFull
+                                        : window.twPointer ? window.twQueryFull.slice(0, window.twPointerSlide ? -13 : -8)
+        : window.twFit ?window.twQueryFull.slice(0, window.twFitSlide ? -9 : -4) : window.twQueryFull
     readonly property bool twGoLive: window.twQueryRaw.indexOf("live:") === 0
     // "live:swap:<table query>" = after the Table pick is on air, change to a Bible pick, show it, and
     // go off air (the user's stall report), timing every step with a GUI-gap heartbeat.
@@ -1306,7 +1425,7 @@ ApplicationWindow {
             // ON AIR (a "live:" query): do what a double-click on paragraph/verse 3 does, and let the
             // walk stay still while the output settles — the report was that NDI kept showing the
             // OLD start until the first step. TWGRAB phase=pick3 marks it in engine.log.
-            if (window.twFitSlide && window.twFitSaved === null) {   // Slide mode BEFORE the first pick, so the fit pick is slide to slide (restored at the end)
+            if ((window.twFitSlide || window.twPointerSlide) && window.twFitSaved === null) {   // Slide mode BEFORE the first pick, so the fit pick is slide to slide (restored at the end)
                 window.twFitSaved = { t: SettingsService.values["table.scrollWalk"], s: SettingsService.values["scripture.scrollWalk"] }
                 SettingsService.setValue("table.scrollWalk", "slide"); SettingsService.setValue("scripture.scrollWalk", "slide")
                 window.setReadingScrollMode(false, "fitslide")
@@ -1546,6 +1665,10 @@ ApplicationWindow {
                 window.soakLastTick = Date.now()
                 twSoakLag.restart()
                 twSoakRun.restart()
+                return
+            }
+            if (window.twPointer) {
+                twPointerCheck.restart()
                 return
             }
             if (window.twFit) {
@@ -2713,6 +2836,180 @@ ApplicationWindow {
             }
             window.newBusAdvance()
         }
+    }
+
+    // ---- Speaker outputs and the Add-output picker (VGR_SPEAKERS_TEST=1, with VGR_SELFTEST) ----------------
+    // Opens Settings · Routing, photographs the picker (spk_picker.png), adds a SPEAKER output, picks the first
+    // output device and wires a bus to it (spk_dialog.png), photographs the card on the board (spk_card.png),
+    // then removes everything it made. Look for "[SELFTEST-SPEAKERS]" lines and "plays on its own audio endpoint"
+    // in engine.log.
+    property int spkStep: 0
+    property int spkRow: -1
+    property int spkBus: -1
+    function spkAdvance() {
+        const screen = SelfTest.findItem("routingScreen")
+        if (window.spkStep === 0) {
+            window.openSettings("routing")
+            window.spkStep = 1
+            return
+        }
+        if (!screen) {
+            console.log("[SELFTEST-SPEAKERS] routingScreen=missing")
+            return
+        }
+        if (window.spkStep === 1) {
+            screen.addMenu = "output"
+            window.spkStep = 2
+            return
+        }
+        if (window.spkStep === 2) {
+            SelfTest.grab("routingScreen", "spk_picker.png")
+            SelfTest.grab("routingAddPicker", "spk_picker_card.png")
+            SelfTest.grabWindow("", "spk_picker_window.png")
+            const picker = SelfTest.findItem("routingAddPicker")
+            console.log("[SELFTEST-SPEAKERS] picker=" + (picker !== null)
+                        + " visible=" + (picker !== null && picker.visible)
+                        + " x=" + (picker !== null ? picker.x : "-") + " y=" + (picker !== null ? picker.y : "-")
+                        + " w=" + (picker !== null ? picker.width : "-") + " h=" + (picker !== null ? picker.height : "-")
+                        + " addMenu=" + screen.addMenu)
+            console.log("[SELFTEST-SPEAKERS] sections=" + screen.outputSections.map((s) => s.title + ":" + s.items.length).join(" | "))
+            window.spkStep = 20
+            return
+        }
+        // The Recording and Streaming popups: open each, photograph it with its preset list down; add the
+        // Recording one (and take it out again), only look at the Streaming one.
+        if (window.spkStep === 20 || window.spkStep === 23) {
+            screen.addOutput({ kind: window.spkStep === 20 ? "REC" : "STREAM" })
+            window.spkStep += 1
+            return
+        }
+        if (window.spkStep === 21 || window.spkStep === 24) {
+            console.log("[SELFTEST-SPEAKERS] popup kind=" + screen.outKind + " shown=" + screen.outputDialogShown
+                        + " name=" + screen.outName + " preset=" + screen.outPresetId
+                        + " presets=" + screen.presetsFor(screen.outKind).length)
+            SelfTest.clickItem("selfTestOutputPreset_box")
+            window.spkStep += 1
+            return
+        }
+        if (window.spkStep === 22) {
+            SelfTest.grabWindow("", "spk_popup_rec.png")
+            const list = SelfTest.findItem("selfTestOutputPreset_menu")
+            if (list)
+                list.visible = false
+            const before = OutputListModel.rowCount()
+            const wanted = screen.outPresetId
+            screen.submitOutput()
+            const made = OutputListModel.getOutput(before)
+            console.log("[SELFTEST-SPEAKERS] rec added=" + (OutputListModel.rowCount() === before + 1)
+                        + " kind=" + String(made.kind) + " name=" + String(made.name)
+                        + " samePreset=" + (String(made.presetId) === wanted))
+            // The preset just taken must now be named as taken, and a duplicate must not carry it.
+            console.log("[SELFTEST-SPEAKERS] guard holder=" + screen.presetHolder(wanted, -1)
+                        + " pickedNext=" + (screen.presetsFor("REC").filter((p) => screen.presetHolder(p.presetId, -1) === "")
+                                            .every((p) => p.presetId !== wanted)))
+            OutputListModel.duplicateOutput(before)
+            console.log("[SELFTEST-SPEAKERS] guard duplicate preset='"
+                        + String(OutputListModel.getOutput(before + 1).presetId || "") + "'")
+            OutputListModel.removeOutput(before + 1)
+            if (String(made.presetId) === wanted)
+                OutputListModel.removeOutput(before)
+            window.spkStep = 23
+            return
+        }
+        if (window.spkStep === 25) {
+            SelfTest.grabWindow("", "spk_popup_stream.png")
+            const list = SelfTest.findItem("selfTestOutputPreset_menu")
+            if (list)
+                list.visible = false
+            screen.outputDialogShown = false
+            window.spkRow = OutputListModel.rowCount()
+            screen.addOutput({ kind: "SPEAKER", label: "Speaker" })
+            window.spkStep = 3
+            return
+        }
+        if (window.spkStep === 3) {
+            const added = OutputListModel.getOutput(window.spkRow)
+            console.log("[SELFTEST-SPEAKERS] added kind=" + String(added.kind) + " name=" + String(added.name)
+                        + " onAirOnly=" + added.onAirOnly + " rows=" + OutputListModel.rowCount())
+            const dialog = SelfTest.findItem("selfTestSpeakerDialog")
+            console.log("[SELFTEST-SPEAKERS] dialog=" + (dialog !== null && dialog.shown === true)
+                        + " forOutput=" + (dialog !== null && dialog.forOutput === true)
+                        + " loaded=" + SpeakerService.loaded)
+            let device = ""
+            const list = EngineBridge.audioDevices
+            for (let i = 0; i < list.length && device === ""; ++i)
+                if (list[i].isInput !== true && list[i].id !== undefined && String(list[i].id) !== "")
+                    device = String(list[i].id)
+            if (dialog && device !== "")
+                dialog.pickDevice(device)
+            for (let b = 0; b < BusListModel.rowCount() && window.spkBus < 0; ++b) {
+                const type = String(BusListModel.getBus(b).type)
+                if (type === "audio" || type === "both")
+                    window.spkBus = b
+            }
+            if (window.spkBus >= 0)
+                RoutingService.assignBus(window.spkRow, "audio", window.spkBus)
+            console.log("[SELFTEST-SPEAKERS] device=" + device + " bus=" + window.spkBus)
+            SpeakerService.setLevel(50)
+            window.spkStep = 4
+            return
+        }
+        if (window.spkStep === 4) {
+            SelfTest.grab("selfTestSpeakerDialog", "spk_dialog.png")
+            console.log("[SELFTEST-SPEAKERS] saved device=" + String(OutputListModel.getOutput(window.spkRow).audioDevice)
+                        + " level=" + SpeakerService.level + " loaded=" + SpeakerService.loaded)
+            const dialog = SelfTest.findItem("selfTestSpeakerDialog")
+            SelfTest.grabWindow("", "spk_dialog_window.png")
+            const field = SelfTest.findItem("selfTestSpeakerDevice")
+            console.log("[SELFTEST-SPEAKERS] field value=" + (field ? field.value : "-")
+                        + " visible=" + (field ? field.visible : "-"))
+            console.log("[SELFTEST-SPEAKERS] dialog label=" + (dialog ? dialog.deviceLabel : "-")
+                        + " chosen=" + (dialog ? dialog.chosenDevice : "-")
+                        + " options=" + (dialog ? dialog.deviceOptions.length : "-"))
+            if (dialog)
+                console.log("[SELFTEST-SPEAKERS] guard options="
+                            + dialog.deviceOptions.map((o) => o.label + (o.disabled === true ? " [off]" : "")).join(" ; "))
+            // A SECOND speaker output on the same device: the list refuses it, and forced in anyway it stays silent.
+            const second = OutputListModel.rowCount()
+            OutputListModel.addScreen("Speaker two", "SPEAKER", "", "", "none", false)
+            const chosen = String(OutputListModel.getOutput(window.spkRow).audioDevice)
+            console.log("[SELFTEST-SPEAKERS] guard forSecond holder=" + SpeakerService.devicesInUse(second, false)[chosen])
+            OutputListModel.setAudioDevice(second, chosen)
+            RoutingService.refresh()
+            if (window.spkBus >= 0)
+                RoutingService.assignBus(second, "audio", window.spkBus)
+            if (dialog)
+                dialog.finish()
+            window.spkStep = 5
+            return
+        }
+        if (window.spkStep === 5) {
+            SelfTest.grab("routingScreen", "spk_card.png")
+            const row = RoutingService.rows.find((r) => Number(r.row) === window.spkRow)
+            console.log("[SELFTEST-SPEAKERS] card name=" + (row ? row.name : "missing")
+                        + " audioDevice=" + (row ? row.audioDevice : "-")
+                        + " wired=" + (row ? row.wired : "-")
+                        + " speakerServiceBack=" + (SpeakerService.level))
+            window.spkStep = 6
+            return
+        }
+        const second = window.spkRow + 1
+        if (second < OutputListModel.rowCount() && String(OutputListModel.getOutput(second).name) === "Speaker two") {
+            RoutingService.assignBus(second, "audio", -1)
+            OutputListModel.removeOutput(second)
+        }
+        if (window.spkBus >= 0)
+            RoutingService.assignBus(window.spkRow, "audio", -1)
+        if (window.spkRow >= 0 && String(OutputListModel.getOutput(window.spkRow).kind) === "SPEAKER")
+            OutputListModel.removeOutput(window.spkRow)
+        console.log("[SELFTEST-SPEAKERS] result done rows=" + OutputListModel.rowCount())
+        SelfTest.quit()
+    }
+    Timer {
+        id: selfTestSpeakersTick
+        interval: 2500
+        repeat: true
+        onTriggered: window.spkAdvance()
     }
 
     // ---- Bus status light (VGR_BUSLIGHT_TEST=1) ------------------------------
@@ -7530,6 +7827,13 @@ ApplicationWindow {
             }
 
             Timer {
+                id: selfTestSpeakers
+                running: typeof SelfTestSpeakers !== "undefined" && SelfTestSpeakers
+                interval: 12000         // boot, then the rosters' own restore
+                onTriggered: selfTestSpeakersTick.start()
+            }
+
+            Timer {
                 id: selfTestBusLightBoot
                 running: typeof SelfTestBusLight !== "undefined" && SelfTestBusLight
                 interval: 15000         // boot, then the rosters' own restore
@@ -9529,6 +9833,400 @@ ApplicationWindow {
                         return
                     }
                     window.lsPhase++
+                }
+            }
+
+            // ---- HISTORY LIST PROBE (VGR_SELFTEST=1 VGR_HISTVIEW_TEST=1): what Scripture's History lists ----
+            Timer {
+                id: selfTestHistView
+                running: typeof SelfTestHistView !== "undefined" && SelfTestHistView
+                interval: 4000
+                repeat: true
+                property int phase: 0
+                property int tries: 0
+                onTriggered: {
+                    const pane = SelfTest.findItem("selfTestScripturePane")
+                    if (phase === 0) {
+                        if ((!pane || !pane.canPush) && ++tries < 30)
+                            return
+                        SelfTest.clickItem("selfTestTab_scripture")
+                        pane.section = "history"
+                        phase = 1
+                        return
+                    }
+                    const rows = pane.sectionRows || []
+                    const listed = () => "saved=" + pane.historyAllRows.length + " listed=" + rows.length
+                            + " rail=" + (pane.sidebarRows || []).map((r) => r.count).join("/")
+                            + " day=" + pane.effectiveDayName + " from=" + pane.historyFromMin
+                            + " to=" + pane.historyToMin + " keys=" + rows.map((r) => r.key).join(",")
+                    if (phase === 1) {
+                        console.log("[SELFTEST-HISTVIEW] before " + listed())
+                        // A chapter the record has never held, used while History is open.
+                        pane.noteSermonUsed("OBA", 1)
+                        phase = 2
+                        return
+                    }
+                    if (phase === 2) {
+                        console.log("[SELFTEST-HISTVIEW] after " + listed())
+                        console.log("[SELFTEST-HISTVIEW] newChapterListed=" + rows.some((r) => r.key === "OBA:1"))
+                        SelfTest.grabWindow("", "hist_view.png")
+                        // Entries exist but none in the time window: the empty text must say that.
+                        pane.historyFromMin = 0
+                        pane.historyToMin = 1
+                        phase = 3
+                        return
+                    }
+                    console.log("[SELFTEST-HISTVIEW] window listed=" + rows.length + " empty=\"" + pane.sectionEmptyText() + "\"")
+                    stop()
+                    SelfTest.quit()
+                }
+            }
+
+            // TWO HDMI OUTPUTS ON TWO DISPLAYS (VGR_SCREENS_TEST=1, needs two displays; VGR_TWIN_SCREENS=1 makes
+            // them report one name): each output keeps its own display and its window is exactly that display — also
+            // with an oversized resolution saved, and after the window is dragged onto the other display.
+            Timer {
+                id: selfTestScreens
+                running: typeof SelfTestScreens !== "undefined" && SelfTestScreens
+                interval: 3000
+                repeat: true
+                property int phase: 0
+                property var rows: []
+                function report(label) {
+                    const wins = SelfTest.windows()
+                    for (const row of rows) {
+                        const d = OutputListModel.displayFor(row)
+                        const w = wins.find((x) => x.objectName === "outputWindow_" + row)
+                        const g = w ? w.geometry : ({})
+                        console.log("[SELFTEST-SCREENS] " + label + " output='" + OutputListModel.getOutput(row).name
+                                    + "' key='" + OutputListModel.getOutput(row).screenName
+                                    + "' display=" + d.x + "," + d.y + " " + d.width + "x" + d.height
+                                    + " window=" + g.x + "," + g.y + " " + g.width + "x" + g.height
+                                    + " onIt=" + (g.x === d.x && g.y === d.y && g.width === d.width && g.height === d.height))
+                    }
+                }
+                onTriggered: {
+                    if (phase === 0) {
+                        const hdmi = []
+                        for (let i = 0; i < OutputListModel.rowCount(); ++i) {
+                            const o = OutputListModel.getOutput(i)
+                            if (o.kind === "HDMI" && o.enabled !== false)
+                                hdmi.push(i)
+                        }
+                        const displays = OutputListModel.displays()
+                        console.log("[SELFTEST-SCREENS] displays=" + displays.map((d) => d.name).join(" ; ") + " hdmiOutputs=" + hdmi.length)
+                        if (displays.length < 2 || hdmi.length < 2) {
+                            stop()
+                            SelfTest.quit()
+                            return
+                        }
+                        rows = [hdmi[0], hdmi[1]]
+                        OutputListModel.setScreenName(rows[0], displays[0].name)
+                        OutputListModel.setScreenName(rows[1], displays[1].name)
+                        OutputListModel.setResolution(rows[0], "3840 × 2160")   // bigger than the display
+                        outputWindows.selfTestForceVisible = true
+                        phase = 1
+                        return
+                    }
+                    if (phase === 1) {
+                        report("placed")
+                        // What Windows does when a cable drops: the second window lands on the first display.
+                        const other = OutputListModel.displayFor(rows[0])
+                        const win = outputWindows.objectAt(rows[1])
+                        win.x = other.x
+                        win.y = other.y
+                        phase = 2
+                        return
+                    }
+                    report("after-move")
+                    outputWindows.selfTestForceVisible = false
+                    stop()
+                    SelfTest.quit()
+                }
+            }
+
+            // THE SCREEN WARNINGS (VGR_SCREENHEALTH_TEST=1, needs two displays): each fault is made on purpose and
+            // the output's warning read back; the healthy steps must report nothing.
+            Timer {
+                id: selfTestScreenHealth
+                running: typeof SelfTestScreenHealth !== "undefined" && SelfTestScreenHealth
+                interval: 7000
+                repeat: true
+                property int step: 0
+                property int a: -1
+                property int b: -1
+                function report(label, expected) {
+                    const of = (row) => (OutputListModel.screenProblems[String(OutputListModel.getOutput(row).id)] || {}).code || "ok"
+                    const got = of(a) + "," + of(b)
+                    console.log("[SELFTEST-HEALTH] " + label + " got=" + got + " expected=" + expected
+                                + " pass=" + (got === expected) + " live=" + LiveOutputService.live
+                                + " frames=" + outputWindows.objectAt(a).framesDrawn + "/" + outputWindows.objectAt(b).framesDrawn)
+                }
+                onTriggered: {
+                    ++step
+                    if (step === 1) {
+                        const hdmi = []
+                        for (let i = 0; i < OutputListModel.rowCount(); ++i) {
+                            const o = OutputListModel.getOutput(i)
+                            if (o.kind === "HDMI" && o.enabled !== false)
+                                hdmi.push(i)
+                        }
+                        const displays = OutputListModel.displays()
+                        if (displays.length < 2 || hdmi.length < 2) {
+                            console.log("[SELFTEST-HEALTH] needs two displays and two HDMI outputs")
+                            stop()
+                            SelfTest.quit()
+                            return
+                        }
+                        a = hdmi[0]
+                        b = hdmi[1]
+                        OutputListModel.setScreenName(a, displays[0].name)
+                        OutputListModel.setScreenName(b, displays[1].name)
+                        // On top, so that whatever is already open on that display cannot upset the healthy steps
+                        // (the covering window of the "covered" step is also on-top, and newer).
+                        OutputListModel.setStayOnTop(a, true)
+                        OutputListModel.setStayOnTop(b, true)
+                        LiveOutputService.goLive()
+                    } else if (step === 2) {
+                        report("healthy", "ok,ok")
+                    } else if (step === 3) {
+                        report("still-healthy", "ok,ok")
+                        outputWindows.objectAt(b).dismissed = true   // what Esc / double-click does
+                    } else if (step === 4) {
+                        report("window-closed", "ok,closed")
+                        SelfTest.clickItem("selfTestTileKind" + b)   // the real path: a click on the tile's warning
+                    } else if (step === 5) {
+                        report("restored-by-click", "ok,ok")
+                        outputWindows.objectAt(b).showMinimized()
+                    } else if (step === 6) {
+                        report("minimised", "ok,minimised")
+                        SelfTest.clickItem("selfTestTileKind" + b)
+                    } else if (step === 7) {
+                        report("restored-by-click", "ok,ok")
+                        // The runner now puts ANOTHER PROGRAM'S window over the second display (the app's own
+                        // window cannot go above its output windows).
+                        console.log("[SELFTEST-HEALTH] cover-now owned=" + (outputWindows.objectAt(b).transientParent !== null))
+                    } else if (step === 8) {
+                        report("covered", "ok,covered")
+                        SelfTest.grabWindow("", "screen_health.png")
+                        LiveOutputService.goLive()
+                    } else if (step === 9) {
+                        report("go-live-again", "ok,ok")
+                        OutputListModel.setScreenName(b, "Unplugged projector|sn:none")
+                    } else if (step === 10) {
+                        report("unplugged", "ok,gone")
+                        // The app's OWN window over an output (a is on the app's display).
+                        OutputListModel.setStayOnTop(a, false)
+                        SelfTest.activate()
+                        window.raise()
+                    } else {
+                        report("app-window-over-output", "covered,gone")
+                        stop()
+                        SelfTest.quit()
+                    }
+                }
+            }
+
+            Timer {
+                id: selfTestRecScreen
+                running: typeof SelfTestRecScreen !== "undefined" && SelfTestRecScreen
+                interval: 2500
+                repeat: true
+                property int step: 0
+                function toBottom() {
+                    const dialog = SelfTest.findItem("selfTestPresetDialog")
+                    const f = dialog ? dialog.contentFlickable : null
+                    if (f)
+                        f.contentY = Math.max(0, f.contentHeight - f.height)
+                    console.log("[SELFTEST-RECSCREEN] dialog content=" + (f ? Math.round(f.contentHeight) : "?")
+                                + " view=" + (f ? Math.round(f.height) : "?"))
+                }
+                // Nothing is ever saved: every popup is left with Cancel.
+                onTriggered: {
+                    const shot = (name) => SelfTest.grabWindow("", name)
+                    switch (step) {
+                    case 0: window.openSettings("recording"); break
+                    case 1: shot("recscreen.png"); SelfTest.clickItem("selfTestPresetMore0"); break
+                    case 2: shot("recscreen_menu.png"); SelfTest.clickItem("selfTestPresetMore0"); break
+                    case 3: SelfTest.clickItem("selfTestAddPreset"); break
+                    case 4: shot("recform_recording.png"); toBottom(); break
+                    case 5: shot("recform_recording_end.png"); SelfTest.clickItem("selfTestPresetDialog_cancel"); break
+                    case 6: SelfTest.clickItem("selfTestAddPreset"); break
+                    case 7: SelfTest.clickItem("selfTestPresetType_audio"); break
+                    case 8: shot("recform_audio.png"); SelfTest.clickItem("selfTestPresetType_streaming"); break
+                    case 9: shot("recform_streaming.png"); toBottom(); break
+                    case 10: shot("recform_streaming_end.png"); SelfTest.clickItem("selfTestPresetDialog_cancel"); break
+                    case 11: {
+                        const page = SelfTest.findItem("selfTestRecordingScreen")
+                        if (page)
+                            page.openEdit(0)
+                        console.log("[SELFTEST-RECSCREEN] edit page-found=" + (page !== null))
+                        break
+                    }
+                    case 12: shot("recform_edit.png"); SelfTest.clickItem("selfTestPresetDialog_cancel"); break
+                    default: stop(); SelfTest.quit()
+                    }
+                    ++step
+                }
+            }
+
+            // Opens every popup in turn and photographs it (build/popup_<name>.png). Nothing is saved: each one is
+            // left the way Cancel leaves it.
+            Timer {
+                id: selfTestPopups
+                running: typeof SelfTestPopups !== "undefined" && SelfTestPopups
+                interval: 1400
+                repeat: true
+                property int index: 0
+                property int phase: 0
+                property var current: null
+                property var jobs: []
+
+                property Timer pencilClick: Timer {
+                    id: pencilClick
+                    interval: 600   // the card has faded in
+                    onTriggered: {
+                        SelfTest.activate()   // a real click lands only on the window in front
+                        SelfTest.clickItem("selfTestStyleCard0_edit")
+                    }
+                }
+                function make(type) { return Qt.createQmlObject("import VGRPresenterUI\n" + type + " {}", window.contentItem) }
+                function item(name) { return SelfTest.findItem(name) }
+                // A component with an `open` flag.
+                function flagged(name, type, setup) {
+                    return { name: name, show: () => {
+                                 const d = make(type)
+                                 if (setup) setup(d)
+                                 d.open = true
+                                 return d
+                             }, hide: (d) => { d.open = false; d.destroy() } }
+                }
+                // A component with open() / close().
+                function called(name, type, show) {
+                    return { name: name, show: () => { const d = make(type); show(d); return d },
+                             hide: (d) => { d.close(); d.destroy() } }
+                }
+                // A popup that belongs to a settings page.
+                function paged(name, section, screen, dialog, show) {
+                    return { name: name, section: section, show: () => {
+                                 const page = screen === "" ? null : item(screen)
+                                 show(page)
+                                 return dialog === "" ? null : item(dialog)
+                             }, hide: (d) => { if (d) d.cancelled() } }
+                }
+                function build() {
+                    return [
+                        called("confirm", "ConfirmDialog", (d) => {
+                            d.title = "Delete show?"; d.message = "\"Amazing Grace\" will be moved out of the library."; d.open() }),
+                        called("name", "NameDialog", (d) => { d.title = "New category"; d.placeholder = "e.g. Youth"; d.open("") }),
+                        flagged("template", "TemplatePickerModal", (d) => {
+                            d.contentType = "shows"; d.contentTypeLabel = "Shows"
+                            d.templates = TemplateLibraryService.designs().map((t) => ({
+                                key: t.id, name: t.name, color: t.color, category: t.category, categoryName: t.category })) }),
+                        flagged("style", "StylePickerModal"),
+                        flagged("colour", "BackgroundColorModal"),
+                        flagged("clock", "ClockSourceModal"),
+                        flagged("timer", "TimerSourceModal"),
+                        flagged("shape", "ShapeSourceModal"),
+                        flagged("bus_pick", "BusSourceModal"),
+                        flagged("bus_new", "BusSourceModal", (d) => d.mode = "newBus"),
+                        called("newshow", "NewShowDialog", (d) => d.open()),
+                        flagged("import", "ImportDialog"),
+                        called("groups", "ManageGroupsModal", (d) => d.open()),
+                        called("actions", "ManageActionsModal", (d) => d.open()),
+                        called("speakers", "SpeakerSettingsDialog", (d) => d.openSettings()),
+                        called("matrix", "RoutingMatrixModal", (d) => { d.inputName = "Pulpit mic"; d.channelCount = 2; d.open() }),
+                        called("health", "ResourceHealthModal", (d) => d.open()),
+                        paged("edit_audio", "av", "audioVideoScreen", "selfTestEditAudioDialog", (p) => p.openEditAudio(0)),
+                        paged("edit_video", "av", "audioVideoScreen", "selfTestEditVideoDialog", (p) => p.openEditVideo(0)),
+                        paged("add_bus", "av", "audioVideoScreen", "selfTestBusDialog", (p) => p.openAddBus()),
+                        paged("add_source", "av", "audioVideoScreen", "selfTestAddSourceDialog", (p) => p.openAddSource("audio")),
+                        paged("edit_style", "styles", "stylesScreen", "selfTestEditStyleDialog", (p) => p.openEditStyle(0)),
+                        paged("out_hdmi", "routing", "routingScreen", "selfTestRoutingOutputDialog", (p) => {
+                            p.openAddOutput("HDMI")
+                            // A pick in the Resolution list must reach the form (the dialog is cancelled afterwards).
+                            Qt.callLater(() => {
+                                const menu = item("selfTestScreenRes_menu")
+                                if (menu)
+                                    menu.itemActivated("1280 × 720", ({}))
+                                console.log("[SELFTEST-POPUPS] screen-res menu=" + (menu !== null) + " form=" + p.outRes)
+                            })
+                        }),
+                        paged("out_ndi", "routing", "routingScreen", "selfTestRoutingOutputDialog", (p) => p.openAddOutput("NDI")),
+                        paged("out_rec", "routing", "routingScreen", "selfTestRoutingOutputDialog", (p) => p.openAddOutput("REC")),
+                        paged("backups", "general", "", "selfTestBackupsDialog", () => { const d = item("selfTestBackupsDialog"); if (d) d.open() }),
+                        // The Styles column's own + : Select style must open from it.
+                        paged("routing_style_plus", "routing", "routingScreen", "selfTestStylePicker", (p) => p.beginAdd(1, null)),
+                        called("search", "QuickSearchDialog", (d) => d.openSearch()),
+                        called("search_results", "QuickSearchDialog", (d) => d.openSearch("amazing grace")),
+                        flagged("media", "MediaSourceModal"),
+                        called("unsaved", "UnsavedChangesDialog", (d) => d.open()),
+                        called("newshow_lyrics", "NewShowDialog", (d) => { d.open(); d.stage = "text" }),
+                        // The pencil on a style in Select style: a real click must land on that style's Edit window.
+                        { name: "style_pencil", section: "routing", show: () => {
+                              item("routingScreen").beginAdd(1, null)
+                              pencilClick.start()
+                              return {}
+                          }, hide: () => {
+                              const edit = item("selfTestEditStyleDialog")
+                              console.log("[SELFTEST-POPUPS] style-pencil section=" + window.settingsSection
+                                          + " edit-open=" + (edit !== null && edit.shown))
+                              if (edit)
+                                  edit.cancelled()
+                          } },
+                        // Stacking: a popup a page switches on (Edit style) must come up above one already open.
+                        { name: "stack_order", section: "styles", show: () => {
+                              const first = make("ResourceHealthModal")
+                              first.open()
+                              item("stylesScreen").openEditStyle(0)
+                              const second = item("selfTestEditStyleDialog")
+                              Qt.callLater(() => console.log("[SELFTEST-POPUPS] stack-order first=" + first.z
+                                                             + " later=" + second.z + " ok=" + (second.z > first.z)))
+                              return { first: first, second: second }
+                          }, hide: (d) => { d.second.cancelled(); d.first.close(); d.first.destroy() } }
+                    ]
+                }
+                // Phase 0 gets to the page, 1 opens, 2 photographs (and scrolls), 3 photographs the end and closes.
+                onTriggered: {
+                    if (jobs.length === 0)
+                        jobs = build()
+                    if (index >= jobs.length) {
+                        stop()
+                        SelfTest.quit()
+                        return
+                    }
+                    const job = jobs[index]
+                    if (phase === 0) {
+                        if (job.section)
+                            window.openSettings(job.section)
+                        phase = 1
+                    } else if (phase === 1) {
+                        try {
+                            current = job.show()
+                            console.log("[SELFTEST-POPUPS] " + job.name + " opened=" + (current !== null))
+                        } catch (e) {
+                            current = null
+                            console.log("[SELFTEST-POPUPS] " + job.name + " FAILED " + e)
+                        }
+                        phase = 2
+                    } else if (phase === 2) {
+                        SelfTest.grabWindow("", "popup_" + job.name + ".png")
+                        const f = current && current.contentFlickable ? current.contentFlickable : null
+                        if (f && f.contentHeight > f.height + 4) {
+                            f.contentY = f.contentHeight - f.height
+                            phase = 3
+                        } else {
+                            phase = 4
+                        }
+                    } else {
+                        if (phase === 3)
+                            SelfTest.grabWindow("", "popup_" + job.name + "_end.png")
+                        if (current)
+                            job.hide(current)
+                        current = null
+                        phase = 0
+                        ++index
+                    }
                 }
             }
 

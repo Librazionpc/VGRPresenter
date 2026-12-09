@@ -156,6 +156,9 @@ Item {
         // A use re-orders History and Frequently used only — Favourite and the browse pair stay put.
         if (root.activeSection === "history" || root.activeSection === "frequent")
             void root.useRevision
+        // (a highlight shows its words, which are read in the background: ask again when they land)
+        if (root.activeSection === "highlights")
+            Deps.on(root.corpusRevision)
         return root.adapter.sectionRows(root.activeSection) || []
     }
 
@@ -174,8 +177,9 @@ Item {
     // the sermon (or the starred paragraph) where sermons are read. Each keeps ITS OWN day (History's window, Push
     // and Auto are not touched by them). Favourite files a row by the day it was STARRED (a star made before that
     // was kept has none, and is listed under "All dates" only); Frequently used by the day it was last used.
+    // Highlights is a list of the same kind, with no dates (and so no day picker).
     readonly property bool listSection: root.hasSidebarRows
-        && (root.activeSection === "favourite" || root.activeSection === "frequent")
+        && (root.activeSection === "favourite" || root.activeSection === "frequent" || root.activeSection === "highlights")
     property var listDays: ({})            // section -> "all" or a day's local midnight (as a string)
     function listDateOf(row) {
         return Number(root.activeSection === "favourite" ? row.starredAt : row.usedAt) || 0
@@ -220,7 +224,10 @@ Item {
         if (!row)
             return
         root.showBrowseSection()
-        if (row.number !== undefined)
+        if (row.highlight === true)
+            root.goTo({ bookId: row.bookId, chapter: Number(row.chapter), verseStart: Number(row.number),
+                        verseEnd: Number(row.verseEnd) })
+        else if (row.number !== undefined)
             root.openFavouritePart(row)
         else
             root.openSermonRow(row)
@@ -885,20 +892,24 @@ Item {
                ? Qt.formatTime(new Date(t), "h:mm ap") : Qt.formatDate(new Date(t), "d MMM")
     }
     function sectionEmptyText() {
+        // History that HAS entries, none of them in the chosen day and time: say so (for every
+        // tab — "nothing opened yet" there reads as lost history).
+        if (root.activeSection === "history" && root.allSectionRows.length > 0)
+            return root.historyFromMin > 0 || root.historyToMin >= 0
+                   ? qsTr("Nothing was used on this day between %1 and %2.")
+                         .arg(root.clockText(root.historyFromMin))
+                         .arg(root.historyToMin < 0 ? qsTr("now") : root.clockText(root.historyToMin))
+                   : qsTr("Nothing was used on this day.")
         if (root.adapter && root.adapter.sectionEmptyText)
             return root.adapter.sectionEmptyText(root.activeSection)
         if (root.activeSection === "history")
-            return root.allSectionRows.length > 0
-                   ? (root.historyFromMin > 0 || root.historyToMin >= 0
-                      ? qsTr("Nothing was used on this day between %1 and %2.")
-                            .arg(root.clockText(root.historyFromMin))
-                            .arg(root.historyToMin < 0 ? qsTr("now") : root.clockText(root.historyToMin))
-                      : qsTr("Nothing was used on this day."))
-                   : qsTr("No sermons opened yet — a sermon you open or put on air lands here.")
+            return qsTr("No sermons opened yet — a sermon you open or put on air lands here.")
         if (root.activeSection === "favourite")
             return qsTr("Nothing starred yet — star a paragraph with the ☆ beside its pencil, or a sermon with the ☆ beside its name.")
         if (root.activeSection === "frequent")
             return qsTr("Nothing used yet — the sermons you use most gather here.")
+        if (root.activeSection === "highlights")
+            return qsTr("No highlights yet — pick a paragraph, then press Highlight above the paragraphs.")
         return ""
     }
     // ---- PUSHING HISTORY into a list variable (Functions · Variables) -----------------------------
@@ -1510,6 +1521,25 @@ Item {
         root.userApi.setHighlighted(root.sourceId, root.refOfVerse(v), !root.markFor(v).highlight)
     }
 
+    // ---- HIGHLIGHTS: what is picked goes into the rail's Highlights list, and comes out of it ----------------------
+    readonly property bool selectionHighlighted: root.selected.length > 0
+        && root.selected.every((n) => root.markFor(n).highlight === true)
+    function toggleSelectionHighlight() {
+        if (!root.hasUserData || !root.book || root.selected.length === 0)
+            return
+        const on = !root.selectionHighlighted
+        for (const n of root.selected)
+            if ((root.markFor(n).highlight === true) !== on)
+                root.userApi.setHighlighted(root.sourceId, root.refOfVerse(n), on)
+    }
+    function removeHighlightRow(row) {
+        const book = root.books.find((b) => String(b.id) === String(row.bookId))
+        if (!root.hasUserData || !book)
+            return
+        for (let n = Number(row.number); n <= Number(row.verseEnd); ++n)
+            root.userApi.setHighlighted(root.sourceId, root.adapter.reference(book.name, Number(row.chapter), [n]), false)
+    }
+
     function openNoteEditor(v) {
         if (!root.hasUserData || !root.book)
             return
@@ -1920,6 +1950,9 @@ Item {
             root.centerRow(piece.number, piece.partIndex ?? 0, true)
             return String(root.adapter.reference(root.book.name, root.chapterNumber, [Number(piece.number)]) || "")
         }
+        // Is what this tab is reading the thing on air? (the page offers its Pointer only then)
+        readonly property bool onAir: LiveOutputService.live && !!(root.adapter && root.adapter.liveIsOurs
+            && root.adapter.liveIsOurs(root.lineStepOwnerRef !== "" ? root.lineStepOwnerRef : root.referenceText))
         // The name this tab's own walk is staged under (its reference label is only drawn while THAT walk is the shared one).
         readonly property string walkOwner: root.lineStepOwnerRef
         function browsePassage() {
@@ -1934,6 +1967,11 @@ Item {
             const words = Number(SettingsService.values[prefix + ".wordsPerSlide"] ?? 40)
             return { text: passage.text, start: item ? item.start : 0, words: words > 0 ? words : 40 }
         }
+        // The page's Auto scroll: this tab's own speed, and its lines per press (what one ‹ › press moves).
+        readonly property int autoScrollSecs: Number(SettingsService.values[
+            (root.adapter && root.adapter.optionsPrefix ? String(root.adapter.optionsPrefix) : "") + ".autoScrollSecs"] ?? 4)
+        readonly property int stepLines: Number(SettingsService.values[
+            (root.adapter && root.adapter.optionsPrefix ? String(root.adapter.optionsPrefix) : "") + ".stepLines"] ?? 1)
         // The page's mode tag: Slide / Scroll, and a click switches it (this tab's own choice).
         readonly property bool scrollMode: LiveOutputService.scrollMode
         function toggleMode() { root.toggleScrollMode() }
@@ -1944,8 +1982,13 @@ Item {
     // and when the centre page is scrolling it sits on the same top line at the same size. When this tab's own walk is the
     // shared one, the tile shows that walk, as before.
     property var browseLook: null      // { start, top, number }: where the centre page's scroll is (see browseFollow)
-    readonly property bool tileWalkIsOurs: LiveOutputService.scrollMode && LiveOutputService.readingBudgetFitActive === true
-        && root.lineStepOwnerRef !== "" && String(LiveOutputService.readingSetName ?? "") === root.lineStepOwnerRef
+    readonly property bool tileWalkIsOurs: {
+        Deps.on(LiveOutputService.stagedRev, LiveOutputService.stagedValid, LiveOutputService.live)
+        const owner = root.lineStepOwnerRef
+        return LiveOutputService.scrollMode && LiveOutputService.readingBudgetFitActive === true
+               && owner !== "" && String(LiveOutputService.readingSetName ?? "") === owner
+               && (root.centerPreviewFrame.onAir === true || LiveOutputService.stagedIsOurs(owner))
+    }
     function syncTileScroll() {
         if (!root.visible)
             return
@@ -4332,7 +4375,8 @@ Item {
                     required property var modelData
 
                     width: parent.width
-                    height: 38
+                    height: 34
+                    flat: true
                     icon: modelData.icon !== undefined ? String(modelData.icon) : "folder"
                     label: String(modelData.label)
                     count: modelData.count !== undefined ? String(modelData.count) : ""
@@ -4352,19 +4396,18 @@ Item {
         // are how its browse section is read, not a section of their own).
         readonly property bool sourceListShown: !root.hasSidebarRows
                                                 || !!(root.adapter && root.adapter.sourceListWithRail)
-        Rectangle {
+        // A thin line and a small heading divide the sections from the sources under them.
+        Item {
             id: sourcesHeader
             visible: sidebar.sourceListShown
             x: 8
             y: root.hasSidebarRows ? sectionRail.y + sectionRail.height + 10 : 8
             width: parent.width - 16; height: 27
-            color: Theme.panelBg; radius: 6
-            Text {
-                x: 10; y: 7
+            Rectangle { visible: root.hasSidebarRows; width: parent.width; height: 1; color: Theme.borderSubtle }
+            SectionLabel {
+                x: 12; anchors.bottom: parent.bottom; anchors.bottomMargin: 2
                 text: (root.adapter && root.adapter.sidebarLabel) ? root.adapter.sidebarLabel
                                                                   : qsTr("Sources")
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily; font.pixelSize: 13; font.bold: true
             }
         }
 
@@ -4390,7 +4433,7 @@ Item {
                         id: sourceRow
                         required property var modelData
                         readonly property bool active: modelData.id === root.sourceId
-                        width: sourceList.width; height: 29; radius: 6
+                        width: sourceList.width; height: 34; radius: 6
                         color: active ? Theme.accentSoft : "transparent"
 
                         HoverGlow {
@@ -4400,15 +4443,17 @@ Item {
                             glowColor: Theme.hoverBg
                         }
 
-                        Rectangle { visible: sourceRow.active; x: 0; y: 4; width: 3; height: 21; color: Theme.accent; radius: 1.5 }
+                        Rectangle { visible: sourceRow.active; x: 0; anchors.verticalCenter: parent.verticalCenter
+                                    width: 3; height: 20; color: Theme.accent; radius: 1.5 }
                         IconGlyph {
-                            x: 10; anchors.verticalCenter: parent.verticalCenter
+                            x: 12; anchors.verticalCenter: parent.verticalCenter
                             name: "bible"
-                            color: sourceRow.active ? Theme.accent : root.textDim
-                            width: 12; height: 12
+                            color: sourceRow.active ? Theme.accent : Theme.textSecondary
+                            width: 14; height: 14
+                            fit: true
                         }
                         Text {
-                            x: 28; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 34
+                            x: 34; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 40
                             text: { root.probeEvals.source++; return sourceRow.modelData.name }   // (scroll-cost probe: the row's label binding)
                             color: sourceRow.active ? Theme.textPrimary : root.textDim
                             elide: Text.ElideRight
@@ -4777,7 +4822,7 @@ Item {
         // ---- Favourite / Frequently used: just the day (History's header has Push, Auto, Make show besides) ----
         Item {
             id: listBar
-            visible: root.listSection
+            visible: root.listSection && root.activeSection !== "highlights"
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
@@ -5116,6 +5161,8 @@ Item {
                                                         && Number(root.chapterNumber) === Number(modelData.chapter)
                         // A STARRED PARAGRAPH (carries `number`) vs a sermon row.
                         readonly property bool isPart: modelData.number !== undefined
+                        // A HIGHLIGHT: drawn like a part, removed with its ✕ instead of a star.
+                        readonly property bool isMark: modelData.highlight === true
                         // The paragraphs the reader has been through in this sermon ("1, 2, 3-10") —
                         // History shows them under the citation, with how many are left OUT of a show.
                         readonly property string readLabel: {
@@ -5320,7 +5367,7 @@ Item {
                         Item {
                             id: starButton
                             z: 2
-                            visible: sermonRow.isPart || root.canFavourite
+                            visible: !sermonRow.isMark && (sermonRow.isPart || root.canFavourite)
                             anchors.right: parent.right
                             anchors.rightMargin: 4
                             anchors.verticalCenter: parent.verticalCenter
@@ -5351,6 +5398,26 @@ Item {
                                                                    sermonRow.modelData.chapter)
                                 }
                             }
+                        }
+                        Item {
+                            z: 2
+                            visible: sermonRow.isMark
+                            anchors.right: parent.right
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 24; height: 24
+                            Rectangle {
+                                anchors.fill: parent; radius: 5
+                                color: unmarkHover.hovered ? Theme.hoverBg : "transparent"
+                            }
+                            IconGlyph {
+                                anchors.centerIn: parent
+                                name: "close"
+                                color: Theme.textSecondary
+                                width: 10; height: 10
+                            }
+                            HoverHandler { id: unmarkHover; cursorShape: Qt.PointingHandCursor }
+                            TapHandler { onTapped: root.removeHighlightRow(sermonRow.modelData) }
                         }
                     }
                 }
@@ -5386,11 +5453,42 @@ Item {
         width: parent.width - x - previewCol.width; height: parent.height
         color: Theme.referenceContentBg
 
+        // ---- THE HIGHLIGHT BAR: what is picked, and the button that keeps it in Highlights -------------------------
+        Item {
+            id: markBar
+            visible: root.hasUserData && root.hasSidebarRows && !!root.book && versesFlick.visible
+            y: root.crossTopInset
+            width: parent.width
+            height: 40
+            Text {
+                x: 14; anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, parent.width - highlightButton.width - 40)
+                elide: Text.ElideRight
+                text: root.selected.length > 0 && root.book
+                      ? String(root.adapter.reference(root.book.name, root.chapterNumber, root.selected))
+                      : ""
+                color: Theme.textSecondary
+                font.family: Theme.fontFamily; font.pixelSize: 13
+            }
+            AppButton {
+                id: highlightButton
+                objectName: "selfTestHighlightButton-" + root.paneTag
+                anchors.right: parent.right; anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                implicitHeight: 28
+                variant: "secondary"
+                enabled: root.selected.length > 0
+                text: root.selectionHighlighted ? qsTr("Remove highlight") : qsTr("Highlight")
+                onClicked: root.toggleSelectionHighlight()
+            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.borderSubtle }
+        }
+
         ListView {
             id: versesFlick
             objectName: "selfTestVersesList-" + root.paneTag   // (the scroll probe scrolls it by name)
             anchors.fill: parent
-            anchors.topMargin: root.crossTopInset
+            anchors.topMargin: root.crossTopInset + (markBar.visible ? markBar.height : 0)
             anchors.bottomMargin: root.crossBottomInset
             visible: !root.searching && root.citationMatches.length === 0
             clip: true
@@ -5438,7 +5536,8 @@ Item {
                 Rectangle {
                     anchors.fill: parent; anchors.margins: 1; radius: 4
                     color: verseRow.active ? Qt.alpha(Theme.accent, 0.24)
-                                           : ListRows.stripeOverlay(verseRow.index)
+                           : verseRow.marked ? Qt.alpha(Theme.markedInk, 0.14)
+                           : ListRows.stripeOverlay(verseRow.index)
                     border.width: verseRow.active ? 1.5 : 0
                     border.color: verseRow.active ? Qt.alpha(Theme.accentLight, 0.95) : "transparent"
                     Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
@@ -6732,6 +6831,8 @@ Item {
                             width: parent.width
                             OptionNumber { settingKey: root.adapter.optionsPrefix + ".wordsPerSlide"; step: 5 }
                         }
+                        // The speed of the centre page's Auto scroll button.
+                        OptionNumber { settingKey: root.adapter.optionsPrefix + ".autoScrollSecs"; step: 1 }
                         // ---- THE READING STEP (Alt+Down / Alt+Up) ----
                         OptionNumber { settingKey: root.adapter.optionsPrefix + ".stepLines"; step: 1 }   // cursor frequency: lines per press
                         OptionNumber { settingKey: root.adapter.optionsPrefix + ".stepMs"; step: 10 }
@@ -6820,9 +6921,14 @@ Item {
         // "All" now that the list is the whole catalog, not just this tab's own content type - "Collections" (this tab's sidebar
         // label) would misname it once designs from every category are in the list.
         contentTypeLabel: qsTr("All")
+        canEdit: true
         onApplied: (tpl) => {
             templatePicker.open = false
             root.chooseTemplate(tpl.key === root.adapter.defaultTemplateId() ? "" : tpl.key)
+        }
+        onEditRequested: (key) => {
+            templatePicker.open = false
+            root.templateEditRequested(key)
         }
         onCancelled: templatePicker.open = false
     }

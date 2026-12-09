@@ -280,7 +280,9 @@ Item {
             const n = OutputListModel.rowCount()
             for (let i = 0; i < n; ++i) {
                 const output = OutputListModel.getOutput(i)
-                if (output && (output.isEnabled === true || output.isPaused === true))
+                // A speaker output is sound on a device: it has no picture, so no tile.
+                if (output && String(output.kind).toUpperCase() !== "SPEAKER"
+                        && (output.isEnabled === true || output.isPaused === true))
                     rows.push(i)
             }
             return rows
@@ -479,6 +481,22 @@ Item {
                                                    && RecordingService.recordingNode === "out:" + String(outputId))
                 readonly property bool takeRunning: stream !== undefined ? stream.sending === true
                                                     : taking && !RecordingService.paused
+                // This output's screen is not showing the picture ({} = nothing wrong): see OutputWindow.
+                readonly property var screenProblem: OutputListModel.screenProblems[String(outputId)] || ({})
+                readonly property bool screenRestorable:
+                    ["closed", "minimised", "covered"].indexOf(String(screenProblem.code || "")) >= 0
+                readonly property string screenWord: {
+                    switch (String(screenProblem.code || "")) {
+                    case "unset": return qsTr("NO SCREEN")
+                    case "gone": return qsTr("NOT CONNECTED")
+                    case "shared": return qsTr("SAME SCREEN")
+                    case "closed": return qsTr("CLOSED")
+                    case "minimised": return qsTr("MINIMISED")
+                    case "covered": return qsTr("COVERED")
+                    case "frozen": return qsTr("STUCK")
+                    }
+                    return ""
+                }
                 // What a stream that is not getting through says where the tile names its transport.
                 readonly property string streamWord: {
                     const state = stream === undefined ? "" : String(stream.state)
@@ -564,6 +582,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 6; height: 6; radius: 3
                     color: nameCard.taking ? (nameCard.takeRunning ? Theme.dangerLight : Theme.warning)
+                         : nameCard.screenWord !== "" ? Theme.warning
                          : !nameCard.isEnabled ? Theme.border
                          : root.live ? Theme.success : Theme.textMuted
                     Behavior on color { ColorAnimation { duration: Theme.hoverFade } }
@@ -595,7 +614,8 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     height: parent.height
                     title: nameCard.name
-                    detail: nameCard.active
+                    detail: nameCard.screenWord !== "" ? String(nameCard.screenProblem.text)
+                            : nameCard.active
                             ? qsTr("Selected output. Click another output to switch the monitor.")
                             : qsTr("Click to select this output for the monitor controls.")
                     Text {
@@ -636,7 +656,7 @@ Item {
                     height: 13
                     width: kindLabel.implicitWidth + 10
                     radius: 3.5
-                    readonly property bool warns: nameCard.isPaused || nameCard.streamWord !== ""
+                    readonly property bool warns: nameCard.isPaused || nameCard.streamWord !== "" || nameCard.screenWord !== ""
                     color: warns ? Qt.alpha(Theme.warning, 0.22) : Qt.alpha(Theme.chip, 0.75)
                     Text {
                         id: kindLabel
@@ -645,12 +665,21 @@ Item {
                         // A paused output, or a stream that is not getting through, says so where its transport
                         // (HDMI / NDI …) is named.
                         text: nameCard.streamWord !== "" ? nameCard.streamWord
+                              : nameCard.screenWord !== "" ? nameCard.screenWord
                               : nameCard.isPaused ? qsTr("PAUSED") : nameCard.kind.toUpperCase()
                         color: kindChip.warns ? Theme.warning : Theme.textMuted
                         font.family: Theme.fontFamily
                         font.pixelSize: 8
                         font.weight: Font.Bold
                         font.letterSpacing: 0.6
+                    }
+                    // A closed, minimised or covered output window comes back with a click, still live.
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: -4
+                        enabled: nameCard.screenRestorable
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: OutputListModel.restoreScreen(String(nameCard.outputId))
                     }
                 }
 
@@ -678,7 +707,8 @@ Item {
                 // THE CLICK TARGET: from the left edge of the transport tag to the plate's right edge, full height of the plate.
                 Item {
                     id: pauseZone
-                    anchors.left: pauseHighlight.left
+                    // (While the tag is a warning that a click puts right, only the button itself pauses.)
+                    anchors.left: nameCard.screenRestorable ? powerBtn.left : pauseHighlight.left
                     anchors.right: pauseHighlight.right
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom

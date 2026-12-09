@@ -195,6 +195,10 @@ public:
 
     // This process's memory, handles and CPU time (see ProcessUsage); light enough to call every few seconds.
     virtual ProcessUsage SampleProcess() { return {}; }
+
+    // Whether other windows lie over most of a window of ours (its native handle), going by the desktop's own
+    // stacking order — or the desktop is not drawing it at all. False where the platform cannot tell.
+    virtual bool IsWindowCovered(std::uintptr_t /*window*/) { return false; }
 };
 
 // Platform factory — the only platform-specific symbol the core links.

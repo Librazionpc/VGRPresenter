@@ -1166,8 +1166,11 @@ void ScriptureService::refreshMarksOffThread(const QString &bibleId, bool force)
         return;
     if (marksWarm_.contains(id) && !force)
         return;   // already read once; only a write asks again
-    if (marksInFlight_.contains(id))
+    if (marksInFlight_.contains(id)) {
+        if (force)
+            marksAgain_.insert(id);   // a write landed while the read was out: read once more after it
         return;   // one read per Bible at a time
+    }
     marksInFlight_.insert(id);
     vgr::EngineWorker::instance().runPooledOffThread([this, id]() {
         QList<CachedMark> marks;
@@ -1200,6 +1203,8 @@ void ScriptureService::publishMarks(const QString &bibleId, QList<CachedMark> ma
     // landed, so this is what makes a highlight or a note appear (the same signal
     // the old inline write emitted).
     emit const_cast<ScriptureService *>(this)->userDataChanged();
+    if (marksAgain_.remove(bibleId))
+        refreshMarksOffThread(bibleId, true);
 }
 
 const QString *ScriptureService::canonicalRef(const QString &bibleId, const QString &text) const
@@ -1421,6 +1426,59 @@ QVariantList ScriptureService::highlights(const QString &bibleId) const
     // header) — the same strings the old inline walk produced.
     for (const CachedMark &m : marksFor(bibleId))
         out.append(m.reference);
+    return out;
+}
+
+QVariantList ScriptureService::highlightRows(const QString &bibleId) const
+{
+    QVariantList out;
+    if (!EngineBridge::instance().booted())
+        return out;
+    // book -> chapter -> its marked verses, in number order.
+    QHash<QString, QMap<int, QList<int>>> marked;
+    for (const CachedMark &m : marksFor(bibleId))
+        if (m.verseStart > 0)
+            marked[m.bookId][m.chapter].append(m.verseStart);
+    if (marked.isEmpty())
+        return out;
+    // The open Bible's own book order and names; a mark in a book it does not have is not listed.
+    for (const QVariant &v : books(bibleId)) {
+        const QVariantMap book = v.toMap();
+        const QString id = book.value(QStringLiteral("id")).toString();
+        const QString name = book.value(QStringLiteral("name")).toString();
+        const auto found = marked.constFind(id);
+        if (found == marked.constEnd())
+            continue;
+        for (auto ch = found->constBegin(); ch != found->constEnd(); ++ch) {
+            QList<int> verses = ch.value();
+            std::sort(verses.begin(), verses.end());
+            // (empty until it is read in the background; the list asks again when it lands)
+            const QVariantList words = chapter(bibleId, id, ch.key());
+            for (int i = 0; i < verses.size(); ++i) {
+                const int first = verses[i];
+                QVariantList run{ first };
+                while (i + 1 < verses.size() && verses[i + 1] == verses[i] + 1)
+                    run.append(verses[++i]);
+                QString text;
+                for (const QVariant &w : words)
+                    if (w.toMap().value(QStringLiteral("number")).toInt() == first) {
+                        text = w.toMap().value(QStringLiteral("text")).toString().simplified();
+                        break;
+                    }
+                out.append(QVariantMap{
+                    { QStringLiteral("key"), id + QLatin1Char(':') + QString::number(ch.key())
+                                                 + QLatin1Char(':') + QString::number(first) },
+                    { QStringLiteral("bookId"), id },
+                    { QStringLiteral("chapter"), ch.key() },
+                    { QStringLiteral("number"), first },
+                    { QStringLiteral("verseEnd"), run.last() },
+                    { QStringLiteral("citation"), reference(name, ch.key(), run) },
+                    { QStringLiteral("text"), text },
+                    { QStringLiteral("highlight"), true },
+                });
+            }
+        }
+    }
     return out;
 }
 

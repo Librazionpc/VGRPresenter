@@ -407,6 +407,58 @@ Item {
                                 }
                             }
                         }
+                        Rectangle { x: 2; width: parent.width - 2; height: 1; color: Theme.border }
+
+                        // Pointer color — the mark behind the pointed words, on every screen.
+                        Item {
+                            width: appearanceCol.width
+                            height: 38
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: root.definitions["appearance.pointerColor"].label
+                                color: Theme.textPrimary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.textSm
+                            }
+
+                            Row {
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 8
+
+                                Repeater {
+                                    model: root.definitions["appearance.pointerColor"].choices
+                                    delegate: Rectangle {
+                                        id: markSwatch
+                                        required property var modelData
+                                        readonly property bool selected:
+                                            root.values["appearance.pointerColor"] === markSwatch.modelData.value
+                                        width: 26
+                                        height: 26
+                                        radius: 13
+                                        color: "transparent"
+                                        border.width: markSwatch.selected ? 2 : 0
+                                        border.color: markSwatch.modelData.color
+
+                                        Rectangle {
+                                            anchors.centerIn: parent
+                                            width: 18
+                                            height: 18
+                                            radius: 9
+                                            color: markSwatch.modelData.color
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: SettingsService.setValue("appearance.pointerColor",
+                                                                                markSwatch.modelData.value)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1189,7 +1241,9 @@ Item {
     // ---- The all-shows backups browser --------------------------------------
     ModalCard {
         id: backupsBrowser
+        objectName: "selfTestBackupsDialog"
         title: qsTr("Backups")
+        subtitle: qsTr("Copies kept of your shows and settings.")
         cardWidth: 620
         showSave: false
         cancelText: qsTr("Close")

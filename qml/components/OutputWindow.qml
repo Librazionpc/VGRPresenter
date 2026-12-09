@@ -15,15 +15,6 @@ Window {
     property bool onAirOnly: false
     property string outputScreenName: ""
     property string ownBuffer: ""
-    property string outputRes: ""
-    readonly property var parsedRes: {
-        const parts = root.outputRes.split("×")
-        if (parts.length !== 2)
-            return null
-        const w = parseInt(parts[0], 10)
-        const h = parseInt(parts[1], 10)
-        return (w > 0 && h > 0) ? { width: w, height: h } : null
-    }
 
     property bool outputStayOnTop: false
     flags: Qt.FramelessWindowHint | (root.outputStayOnTop ? Qt.WindowStaysOnTopHint : 0)
@@ -36,6 +27,8 @@ Window {
     property bool alphaLogged: false
     onVisibleChanged: {
         // A HIDDEN WINDOW DOES NO WORK (see refreshOnAirSlide): it composes again the moment it is shown.
+        if (root.visible)
+            root.place()
         root.refreshOnAirSlide()
         if (!root.visible || root.alphaLogged)
             return
@@ -69,7 +62,7 @@ Window {
         // replace it. Now the old picture is dropped at the press and the screen shows NOTHING until the new
         // one is there: a fresh composition, or an engine frame made after the press.
         function onGoLivePressed() {
-            root.dismissed = false
+            root.bringBack()
             root.frameRevAtPress = LiveOutputService.frameRev
             root.forgetPicture()
             root.awaitingNewPicture = true
@@ -99,6 +92,122 @@ Window {
             root.refreshOnAirSlide()
         }
     }
+    // ---- IS THIS SCREEN REALLY SHOWING THE PICTURE? -----------------------------------------------------
+    // Watched while live: the screen gone, the window closed / minimised / under another, or no longer drawing.
+    // What the app cannot see is the projector itself (off, wrong input, a bad cable Windows still lists).
+    property string outputKey: ""
+    property string outputKind: ""
+    property string outputName: ""
+    readonly property bool watched: root.outputKind === "HDMI" && root.outputEnabled && !root.onAirOnly
+                                    && LiveOutputService.live && !root.selfTestForceVisible
+    property int framesDrawn: 0
+    property int framesAtCheck: -1
+    property int stillChecks: 0
+    property string suspectedProblem: ""
+    property string reportedProblem: ""
+    onFrameSwapped: root.framesDrawn++
+    // Reopened, un-minimised, back on its display and in front (Go Live, or the tile's warning clicked).
+    function bringBack() {
+        root.dismissed = false
+        if (root.visibility === Window.Minimized)
+            root.showNormal()
+        root.place()
+        if (root.visible)
+            root.raise()
+    }
+    Connections {
+        target: OutputListModel
+        function onScreenRestoreRequested(outputId) {
+            if (outputId === root.outputKey)
+                root.bringBack()
+        }
+    }
+
+    function screenProblem() {
+        if (!root.hasDisplay)
+            return root.outputScreenName === "" ? "unset" : "gone"
+        if (root.mirroredByRow >= 0)
+            return "shared"
+        if (root.dismissed)
+            return "closed"
+        if (!root.visible)
+            return ""
+        if (root.visibility === Window.Minimized)
+            return "minimised"
+        if (OutputListModel.windowCovered(root))
+            return "covered"
+        return root.stillChecks >= 2 ? "frozen" : ""
+    }
+    function screenProblemText(code) {
+        const name = root.outputName
+        switch (code) {
+        case "unset": return qsTr("“%1” is not showing: no screen is chosen for it. Pick one in Settings · Routing.").arg(name)
+        case "gone": return qsTr("“%1” is not showing: its screen is not connected. Check the cable and the projector, and that Windows is set to Extend (Win+P).").arg(name)
+        case "shared": return qsTr("“%1” is not showing: its screen is the same one as another output's. Set Windows to Extend (Win+P) or give it its own screen.").arg(name)
+        case "closed": return qsTr("“%1” is not showing: its window was closed. Click CLOSED on its tile to bring it back.").arg(name)
+        case "minimised": return qsTr("“%1” is not showing: its window was minimised. Click MINIMISED on its tile to bring it back.").arg(name)
+        case "covered": return qsTr("“%1” may not be showing: another window is on top of it. Move that window, or click COVERED on its tile.").arg(name)
+        case "frozen": return qsTr("“%1” has stopped updating. Check that screen; if it is stuck, restart the app.").arg(name)
+        }
+        return ""
+    }
+    function reportScreen(code) {
+        if (code === root.reportedProblem)
+            return
+        root.reportedProblem = code
+        OutputListModel.setScreenProblem(root.outputKey, code, root.screenProblemText(code))
+        if (code === "") {
+            console.info("OutputScreen: '" + root.outputName + "' is showing again")
+            return
+        }
+        // No screen chosen is a setup state: its tile says so, and that is all.
+        if (code === "unset")
+            return
+        console.warn("OutputScreen: '" + root.outputName + "' not showing (" + code + ")")
+        if (code !== "shared")   // a shared screen has its own notice above
+            EventBus.notify(root.screenProblemText(code), "warning", qsTr("Outputs"), "outputs.screen." + root.outputKey)
+    }
+    function checkScreen() {
+        if (root.visible && root.visibility !== Window.Minimized) {
+            root.stillChecks = root.framesDrawn === root.framesAtCheck ? root.stillChecks + 1 : 0
+            root.framesAtCheck = root.framesDrawn
+            heartbeat.beat = !heartbeat.beat   // something to draw: a healthy window has drawn it by the next check
+        } else {
+            root.stillChecks = 0
+            root.framesAtCheck = -1
+        }
+        const found = root.screenProblem()
+        // Seen twice running before it is said (a screen being re-detected passes through odd states).
+        if (found === root.suspectedProblem)
+            root.reportScreen(found)
+        root.suspectedProblem = found
+    }
+    Timer {
+        interval: 1500
+        repeat: true
+        running: root.watched
+        onTriggered: root.checkScreen()
+    }
+    onWatchedChanged: {
+        if (root.watched)
+            return
+        root.stillChecks = 0
+        root.framesAtCheck = -1
+        root.suspectedProblem = ""
+        root.reportedProblem = ""
+        OutputListModel.setScreenProblem(root.outputKey, "", "")
+    }
+    Component.onDestruction: OutputListModel.setScreenProblem(root.outputKey, "", "")
+    Rectangle {   // one all-but-invisible pixel, flipped so there is always a frame to draw (see checkScreen)
+        id: heartbeat
+        property bool beat: false
+        width: 1
+        height: 1
+        z: 1000
+        color: heartbeat.beat ? "#02000000" : "#01000000"
+        visible: root.watched
+    }
+
     // While the new picture is on its way the window draws nothing at all — never the old one.
     Binding {
         target: root.contentItem
@@ -135,10 +244,12 @@ Window {
                         "warning", qsTr("Outputs"), "outputs.mirrored")
     }
 
+    // THE WINDOW IS EXACTLY ITS DISPLAY. The output's saved resolution used to size it: a bigger one than the
+    // display's own (a scaled TV, a resolution picked in the dialog) spilled over the next screen and covered
+    // the output there.
     readonly property var targetGeometry: root.hasDisplay
         ? { x: root.displayInfo.x, y: root.displayInfo.y,
-            width: root.parsedRes ? root.parsedRes.width : root.displayInfo.width,
-            height: root.parsedRes ? root.parsedRes.height : root.displayInfo.height }
+            width: root.displayInfo.width, height: root.displayInfo.height }
         : { x: 0, y: 0, width: 480, height: 270 }
 
     width: root.targetGeometry.width
@@ -146,12 +257,17 @@ Window {
     x: root.targetGeometry.x
     y: root.targetGeometry.y
 
-    onTargetGeometryChanged: {
+    function place() {
         root.x = root.targetGeometry.x
         root.y = root.targetGeometry.y
         root.width = root.targetGeometry.width
         root.height = root.targetGeometry.height
     }
+    onTargetGeometryChanged: root.place()
+    // WINDOWS MOVES WINDOWS ON ITS OWN when a cable or a projector drops for a moment, onto whatever screen is
+    // left — on top of the other output. So it is put back where it belongs: on being moved to another screen,
+    // on being shown, and on every Go Live.
+    onScreenChanged: if (root.hasDisplay) Qt.callLater(root.place)
     visible: root.selfTestForceVisible
              || (root.outputEnabled && root.hasDisplay && !root.onAirOnly && root.mirroredByRow < 0
                  && !root.dismissed && LiveOutputService.live)

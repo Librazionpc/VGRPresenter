@@ -189,7 +189,7 @@ bool ReaderRecord::setFavourite(const QString &key, bool on)
     } else {
         return true;   // already this way: nothing to write
     }
-    invalidateLists();
+    refreshFor(key);
     save();
     if (changed_)
         changed_();
@@ -204,7 +204,7 @@ void ReaderRecord::noteUsed(const QString &key, qint64 nowMs)
     const bool newEntry = !uses_.contains(key) && !lastUsed_.contains(key);
     uses_.insert(key, uses_.value(key) + 1);
     lastUsed_.insert(key, nowMs);
-    invalidateLists();
+    refreshFor(key);
     save();
     if (used_)
         used_(newEntry);
@@ -262,6 +262,17 @@ void ReaderRecord::invalidateRows() const
     rows_.clear();
     byKey_.clear();
     invalidateLists();
+}
+
+// The lists are cut from the rows, so a passage the rows do not hold yet (one never used or
+// starred before, for a tab whose rows are the record's own keys) needs the rows built again —
+// or it is saved but not listed until the next launch.
+void ReaderRecord::refreshFor(const QString &key) const
+{
+    if (byKey_.contains(key))
+        invalidateLists();
+    else
+        invalidateRows();
 }
 
 void ReaderRecord::invalidateLists() const

@@ -159,6 +159,9 @@ public:
     Q_INVOKABLE bool setHighlighted(const QString &reference, bool on);
     Q_INVOKABLE bool isHighlighted(const QString &reference) const;
     Q_INVOKABLE QVariantList highlights() const;
+    // The Highlights section: the marked paragraphs, paragraphs in a row as ONE entry, in library order:
+    // [{ key, bookId, chapter, number, verseEnd, citation, text, highlight: true }].
+    Q_INVOKABLE QVariantList highlightRows() const;
     // Id-shaped reads (no reference synthesis in QML): the ONE batched call the rows read —
     // { "5": { highlight: true, note: "..." } }. (It replaced isVerseHighlighted / verseNote, which
     // asked the same two questions one paragraph at a time — a whole-library sweep for each row.)

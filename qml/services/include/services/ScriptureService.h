@@ -125,6 +125,9 @@ public:
     Q_INVOKABLE QVariantList notes(const QString &bibleId) const;
     // Highlight on/off (a re-toggle removes it).
     Q_INVOKABLE bool setHighlighted(const QString &bibleId, const QString &reference, bool on);
+    // The Highlights section: the marked verses, verses in a row as ONE entry, in the Bible's book order:
+    // [{ key, bookId, chapter, number, verseEnd, citation, text, highlight: true }].
+    Q_INVOKABLE QVariantList highlightRows(const QString &bibleId) const;
     // ONE call per open chapter: { "16": { highlight: true, note: "..." } } —
     // the verse rows read this instead of each re-resolving a reference.
     Q_INVOKABLE QVariantMap chapterUserData(const QString &bibleId, const QString &bookId,
@@ -308,6 +311,7 @@ private:
     mutable QHash<QString, QList<CachedNote>> notesByBible_;
     mutable QSet<QString> marksWarm_;      // rosters read at least once
     mutable QSet<QString> marksInFlight_;  // one read per Bible at a time
+    mutable QSet<QString> marksAgain_;     // written to while its read was out
     void refreshMarksOffThread(const QString &bibleId, bool force = false) const;
     void publishMarks(const QString &bibleId, QList<CachedMark> marks,
                       QList<CachedNote> notes) const;

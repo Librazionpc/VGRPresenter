@@ -24,6 +24,7 @@ class Presentation;   // full type comes from PresentationTypes.hpp above
 namespace bps::rendering {
 class FrameBufferOutput;
 class RenderEngine;
+struct ReadingPointer;
 }
 
 namespace bps::live {
@@ -80,6 +81,10 @@ public:
     // The position the outputs are drawn with: the stored number, and whether it is
     // still moving ("keep composing" — see FlowCharMoving).
     float FlowChar() const { return flowChar_.load(); }
+
+    // The operator's pointer into the reading on air (rendering::ReadingPointer); empty `words` remove it. The loop
+    // composes a new frame when it moves. Any thread.
+    void SetReadingPointer(std::string before, std::string words, std::string after, uint32_t rgb = 0xFFC208);
 
     // ---- A READING PAGE COMMIT IS AN OFFSET UPDATE, NOT A NEW PICK ----------
     Result<void> UpdateReadingSlide(std::string_view name, const presentation::Slide& slide);
@@ -206,6 +211,12 @@ private:
     double scrollFrameMs_ = 0.0;
     float lastComposedFlowChars_ = 0.0f;
     bool hasComposedFlow_ = false;
+
+    std::mutex pointerMutex_;
+    std::shared_ptr<const rendering::ReadingPointer> pointer_;     // pointerMutex_
+    std::atomic<uint64_t> pointerRev_{0};
+    uint64_t lastPointerRev_ = 0;                                  // the loop's own
+    std::shared_ptr<const rendering::ReadingPointer> framePointer_; // the loop's own: this iteration's copy
 
     std::atomic<bool> previewRunning_{false};
     QtThread previewWorker_;

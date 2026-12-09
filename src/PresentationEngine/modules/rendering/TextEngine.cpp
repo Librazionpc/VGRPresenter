@@ -550,6 +550,10 @@ bool FontManager::SystemLineMetrics(const std::string& family, float sizePx, boo
 
     out.baselineStep = static_cast<float>(lineSpacing);
     out.inkHeight = static_cast<float>(height);
+    // (the pointer's mark sits on this; ReadingPointerLayer.qml measures the same letters)
+    const QRectF letters = metrics.tightBoundingRect(QStringLiteral("Hbdfhklgjpqy"));
+    out.letterTop = static_cast<float>(metrics.ascent() + letters.top());
+    out.letterHeight = static_cast<float>(letters.height());
     return true;
 }
 

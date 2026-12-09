@@ -4,6 +4,9 @@ import VGRPresenterUI
 Item {
     id: root
 
+    // A template's pencil in a picker: the host closes Settings and opens it on the Edit screen.
+    signal templateEditRequested(string id)
+
     Flickable {
         id: flick
         anchors.fill: parent
@@ -233,6 +236,7 @@ Item {
 
     ManageGroupsModal {
         id: manageGroups
+        onTemplateEditRequested: (id) => root.templateEditRequested(id)
     }
     ManageActionsModal {
         id: manageActions

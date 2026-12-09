@@ -58,6 +58,7 @@ private:
         quint64 serial = 0;
         QString name;
         QString state;
+        QByteArray destination;   // a hash of server + stream key, to refuse sending the same channel twice
         bool soundOnly = false;
         bool sending = false;
         bool announced = false;      // "on air" has been said

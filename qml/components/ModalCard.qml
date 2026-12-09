@@ -101,13 +101,14 @@ Item {
 
     property bool shown: false
     function open() {
-        shown = true
+        root.shown = true
+        root.raise()
+    }
+    function close() { root.shown = false }
+    // On top of every popup already up, and the one whose scrim blurs what is behind it.
+    function raise() {
         root.z = ModalStack.nextZ()
         ModalStack.push(card)
-    }
-    function close() {
-        shown = false
-        ModalStack.pop(card)
     }
 
     // ---- Esc = cancel, Enter = accept (qml/settings/Hotkeys.qml) ---------
@@ -138,7 +139,15 @@ Item {
             root.hotkeyScope = 0
         }
     }
-    onShownChanged: root.syncHotkeyScope()
+    // Most settings dialogs bind `shown` instead of calling open(), so the stacking order is kept here: without it a
+    // bound dialog stayed at the base z and came up BEHIND one opened earlier.
+    onShownChanged: {
+        if (root.shown)
+            root.raise()
+        else
+            ModalStack.pop(card)
+        root.syncHotkeyScope()
+    }
     // A dialog that gains or loses its Save (or its footer) while open must
     // claim/release Enter with it.
     onShowSaveChanged: root.rebuildHotkeyScope()

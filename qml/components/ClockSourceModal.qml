@@ -1,18 +1,14 @@
 import QtQuick
-import QtQuick.Controls
 import VGRPresenterUI
 
 Item {
     id: root
-    // Shared top-level modal layer: keep the scrim and card above the page
-    // so clicks and hover never reach the controls behind the dialog.
-    z: 30000
+    // Holds no room of its own wherever it is declared: the card lives on the window's overlay.
+    visible: false
 
     property bool open: false
 
-    // ---- Esc = cancel, Enter = the Add button (qml/settings/Hotkeys.qml) --
-    // The picker's own pair, pushed as a Hotkeys scope while it is up.
-    property int hotkeyScope: 0
+    // The card does Esc = cancel, Enter = Add, and stacks above whatever dialog is already up.
     function accept() {
         root.applied({
             format: root.format,
@@ -23,23 +19,7 @@ Item {
             background: root.background
         })
     }
-    onOpenChanged: {
-        // Above whatever dialog is already up: a flat z would open this BEHIND an Edit/Add card (ModalCard bumps its own
-        // z on every open), which is how the colour card appeared below the Edit Style card.
-        if (root.open)
-            root.z = ModalStack.nextZ()
-        if (root.open && root.hotkeyScope === 0) {
-            root.hotkeyScope = Hotkeys.open({
-                name: qsTr("Clock"),
-                cancel: function () { root.cancelled() },
-                accept: function () { root.accept() }
-            })
-        } else if (!root.open && root.hotkeyScope !== 0) {
-            Hotkeys.close(root.hotkeyScope)
-            root.hotkeyScope = 0
-        }
-    }
-    Component.onDestruction: Hotkeys.close(root.hotkeyScope)
+    onOpenChanged: root.open ? card.open() : card.close()
 
     property string format: "12"
     property string style: "digital"
@@ -56,240 +36,146 @@ Item {
     signal applied(var config)
     signal cancelled()
 
-    anchors.fill: parent
-    visible: root.open
-
     LiveClock {
         id: previewClock
         running: root.open
     }
 
-    parent: Overlay.overlay
+    // A captioned row of chips, one of which is on.
+    component ChipChoice: Column {
+        id: chipChoice
+        property string caption: ""
+        property var choices: []
+        property string current: ""
+        signal picked(string key)
+        spacing: 8
 
-    ModalScrim {
-        anchors.fill: parent
-        onDismissed: root.cancelled()
+        FieldCaption { text: chipChoice.caption }
+        Row {
+            spacing: Theme.space2
+            Repeater {
+                model: chipChoice.choices
+                delegate: SelectableChip {
+                    required property var modelData
+                    label: modelData.label
+                    selected: chipChoice.current === modelData.key
+                    onPicked: chipChoice.picked(modelData.key)
+                }
+            }
+        }
     }
 
-    Rectangle {
+    ModalCard {
         id: card
-        // The app's one scale, on the card (see AppScale.qml) — never on the root,
-        // whose scrim IS the dialog's black box and has to stay window-sized.
-        scale: AppScale.cardScale(card)
-        transformOrigin: Item.Center
-        anchors.centerIn: parent
-        width: 440
-        height: content.height + 40
-        radius: 14
-        color: Theme.surface
-        border.color: Theme.border
-        border.width: 1
+        objectName: "selfTestClockModal"
+        title: qsTr("Add clock")
+        subtitle: qsTr("A live clock for this slide.")
+        cardWidth: 480
+        saveText: qsTr("Add Clock")
+        onAccepted: root.accept()
+        onCancelled: root.cancelled()
 
-        MouseArea { anchors.fill: parent; onClicked: {} }
+        // Live preview — ticks for real via previewClock above, so what
+        // you see here is exactly what the canvas item will show.
+        Rectangle {
+            width: parent.width
+            height: 90
+            radius: Theme.radiusLg
+            color: root.background === "none" ? Theme.surface : Theme.windowBg
+            border.color: Theme.borderSubtle
+            border.width: 1
+            clip: true
 
-        Column {
-            id: content
-            x: 24
-            y: 20
-            width: parent.width - 48
-            spacing: 16
+            // "None" is shown the way the canvas shows transparency: a checkerboard.
+            Grid {
+                visible: root.background === "none"
+                anchors.fill: parent
+                columns: Math.ceil(parent.width / 10)
+                Repeater {
+                    model: Math.ceil(parent.width / 10) * 9
+                    delegate: Rectangle {
+                        required property int index
+                        readonly property int perRow: parent.columns
+                        width: 10; height: 10
+                        color: (Math.floor(index / perRow) + (index % perRow)) % 2 === 0 ? "#1c1e29" : Theme.panelBg
+                    }
+                }
+            }
 
-            Column {
-                width: parent.width
-                spacing: 4
+            Text {
+                anchors.centerIn: parent
+                color: root.tint
+                font.family: Theme.fontFamily
+                font.pixelSize: 32
+                font.weight: Font.DemiBold
+                text: previewClock.formatClock(previewClock.now, root.format === "12", root.showSeconds)
+            }
+        }
 
-                Item {
+        FormSection {
+            width: parent.width
+            title: qsTr("Clock")
+
+            ChipChoice {
+                caption: qsTr("Format")
+                choices: [{ key: "12", label: qsTr("12-hour") }, { key: "24", label: qsTr("24-hour") }]
+                current: root.format
+                onPicked: (key) => root.format = key
+            }
+            ChipChoice {
+                caption: qsTr("Style")
+                choices: [{ key: "digital", label: qsTr("Digital") }, { key: "analog", label: qsTr("Analog") }]
+                current: root.style
+                onPicked: (key) => root.style = key
+            }
+
+            // Toggles — "Show seconds" / "Show date".
+            Repeater {
+                model: [
+                    { key: "seconds", label: qsTr("Show seconds") },
+                    { key: "date", label: qsTr("Show date") }
+                ]
+                delegate: Item {
+                    id: toggleRow
+                    required property var modelData
                     width: parent.width
-                    height: closeBtn.height
+                    height: 24
 
                     Text {
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Add Clock")
+                        text: toggleRow.modelData.label
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
-                        font.pixelSize: 18
-                        font.weight: Font.DemiBold
+                        font.pixelSize: Theme.textSm
                     }
 
-                    ModalCloseButton {
-                        id: closeBtn
-                        onClicked: root.cancelled()
-                    }
-                }
-
-                Text {
-                    width: parent.width
-                    text: qsTr("Configure a live clock display for this slide")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 14
-                }
-            }
-
-            Rectangle { width: parent.width; height: 1; color: Theme.border }
-
-            // Live preview — ticks for real via previewClock above, so what
-            // you see here is exactly what the canvas item will show.
-            Rectangle {
-                width: parent.width
-                height: 90
-                radius: 10
-                color: root.background === "none" ? Theme.surface : Theme.windowBg
-                border.color: Theme.borderSubtle
-                border.width: 1
-                clip: true
-
-                // "None" is shown the way the canvas shows transparency: a checkerboard.
-                Grid {
-                    visible: root.background === "none"
-                    anchors.fill: parent
-                    columns: 20
-                    Repeater {
-                        model: 20 * 9
-                        delegate: Rectangle {
-                            required property int index
-                            width: 10; height: 10
-                            color: (Math.floor(index / 20) + (index % 20)) % 2 === 0 ? "#1c1e29" : Theme.panelBg
-                        }
-                    }
-                }
-
-                Text {
-                    anchors.centerIn: parent
-                    color: root.tint
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 32
-                    font.weight: Font.DemiBold
-                    text: previewClock.formatClock(previewClock.now, root.format === "12", root.showSeconds)
-                }
-            }
-
-            Column {
-                width: parent.width
-                spacing: 8
-
-                Text {
-                    text: qsTr("Format")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 14
-                    font.weight: Font.Medium
-                }
-
-                Row {
-                    width: parent.width
-                    spacing: 8
-
-                    Repeater {
-                        model: [
-                            { key: "12", label: qsTr("12-hour") },
-                            { key: "24", label: qsTr("24-hour") }
-                        ]
-                        delegate: Rectangle {
-                            id: fmtBtn
-                            required property var modelData
-                            readonly property bool active: root.format === fmtBtn.modelData.key
-
-                            width: (parent.width - 8) / 2
-                            height: 32
-                            radius: 8
-                            color: fmtBtn.active ? Theme.accent : (fmtArea.containsMouse ? Theme.hoverBg : Theme.inset)
-                            border.color: fmtBtn.active ? Theme.accent : Theme.borderSubtle
-                            border.width: 1
-                            Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                            Text {
-                                anchors.centerIn: parent
-                                text: fmtBtn.modelData.label
-                                color: fmtBtn.active ? "#ffffff" : Theme.textPrimary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 14
-                                font.weight: fmtBtn.active ? Font.DemiBold : Font.Medium
-                            }
-
-                            MouseArea {
-                                id: fmtArea
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.format = fmtBtn.modelData.key
-                            }
+                    ToggleSwitch {
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 44
+                        height: 24
+                        checked: toggleRow.modelData.key === "seconds" ? root.showSeconds : root.showDate
+                        onToggled: {
+                            if (toggleRow.modelData.key === "seconds")
+                                root.showSeconds = !root.showSeconds
+                            else
+                                root.showDate = !root.showDate
                         }
                     }
                 }
             }
+        }
+
+        FormSection {
+            width: parent.width
+            title: qsTr("Look")
 
             Column {
-                width: parent.width
                 spacing: 8
-
-                Text {
-                    text: qsTr("Style")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 14
-                    font.weight: Font.Medium
-                }
-
-                Row {
-                    width: parent.width
-                    spacing: 8
-
-                    Repeater {
-                        model: [
-                            { key: "digital", label: qsTr("Digital") },
-                            { key: "analog", label: qsTr("Analog") }
-                        ]
-                        delegate: Rectangle {
-                            id: styleBtn
-                            required property var modelData
-                            readonly property bool active: root.style === styleBtn.modelData.key
-
-                            width: (parent.width - 8) / 2
-                            height: 32
-                            radius: 8
-                            color: styleBtn.active ? Theme.accent : (styleArea.containsMouse ? Theme.hoverBg : Theme.inset)
-                            border.color: styleBtn.active ? Theme.accent : Theme.borderSubtle
-                            border.width: 1
-                            Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                            Text {
-                                anchors.centerIn: parent
-                                text: styleBtn.modelData.label
-                                color: styleBtn.active ? "#ffffff" : Theme.textPrimary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 14
-                                font.weight: styleBtn.active ? Font.DemiBold : Font.Medium
-                            }
-
-                            MouseArea {
-                                id: styleArea
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.style = styleBtn.modelData.key
-                            }
-                        }
-                    }
-                }
-            }
-
-            Column {
-                width: parent.width
-                spacing: 8
-
-                Text {
-                    text: qsTr("Colour")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 14
-                    font.weight: Font.Medium
-                }
-
+                FieldCaption { text: qsTr("Colour") }
                 Row {
                     spacing: 10
-
                     Repeater {
                         model: root.tints
                         delegate: Rectangle {
@@ -313,156 +199,11 @@ Item {
                     }
                 }
             }
-
-            Column {
-                width: parent.width
-                spacing: 8
-
-                Text {
-                    text: qsTr("Background")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 14
-                    font.weight: Font.Medium
-                }
-
-                Row {
-                    width: parent.width
-                    spacing: 8
-
-                    Repeater {
-                        model: [
-                            { key: "dark", label: qsTr("Dark box") },
-                            { key: "none", label: qsTr("None (transparent)") }
-                        ]
-                        delegate: Rectangle {
-                            id: bgBtn
-                            required property var modelData
-                            readonly property bool active: root.background === bgBtn.modelData.key
-
-                            width: (parent.width - 8) / 2
-                            height: 32
-                            radius: 8
-                            color: bgBtn.active ? Theme.accent : (bgArea.containsMouse ? Theme.hoverBg : Theme.inset)
-                            border.color: bgBtn.active ? Theme.accent : Theme.borderSubtle
-                            border.width: 1
-                            Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                            Text {
-                                anchors.centerIn: parent
-                                text: bgBtn.modelData.label
-                                color: bgBtn.active ? "#ffffff" : Theme.textPrimary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 14
-                                font.weight: bgBtn.active ? Font.DemiBold : Font.Medium
-                            }
-
-                            MouseArea {
-                                id: bgArea
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.background = bgBtn.modelData.key
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Toggles — "Show seconds" / "Show date".
-            Repeater {
-                model: [
-                    { key: "seconds", label: qsTr("Show seconds") },
-                    { key: "date", label: qsTr("Show date") }
-                ]
-                delegate: Item {
-                    required property var modelData
-                    width: content.width
-                    height: 24
-
-                    Text {
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: modelData.label
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 14
-                    }
-
-                    ToggleSwitch {
-                        id: toggleSwitch
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 44
-                        height: 24
-                        checked: modelData.key === "seconds" ? root.showSeconds : root.showDate
-                        onToggled: {
-                            if (modelData.key === "seconds")
-                                root.showSeconds = !root.showSeconds
-                            else
-                                root.showDate = !root.showDate
-                        }
-                    }
-                }
-            }
-
-            Rectangle { width: parent.width; height: 1; color: Theme.border }
-
-            Row {
-                anchors.right: parent.right
-                spacing: 10
-
-                Rectangle {
-                    width: 90
-                    height: 32
-                    radius: 9
-                    color: cancelArea.containsMouse ? Theme.hoverBg : Theme.inset
-                    border.color: Theme.borderSubtle
-                    border.width: 1
-                    Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("Cancel")
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 14
-                        font.weight: Font.Medium
-                    }
-
-                    MouseArea {
-                        id: cancelArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.cancelled()
-                    }
-                }
-
-                Rectangle {
-                    width: 90
-                    height: 32
-                    radius: 9
-                    color: addArea.containsMouse ? Qt.darker(Theme.accent, 1.1) : Theme.accent
-                    Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("Add Clock")
-                        color: "#ffffff"
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                    }
-
-                    MouseArea {
-                        id: addArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.accept()
-                    }
-                }
+            ChipChoice {
+                caption: qsTr("Background")
+                choices: [{ key: "dark", label: qsTr("Dark box") }, { key: "none", label: qsTr("None (transparent)") }]
+                current: root.background
+                onPicked: (key) => root.background = key
             }
         }
     }

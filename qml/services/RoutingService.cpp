@@ -47,10 +47,16 @@ bool IsStreamKind(const QString &kind)
     return kind.compare(QLatin1String("STREAM"), Qt::CaseInsensitive) == 0;
 }
 
+// An extra speaker output: sound on one audio device of its own, no picture.
+bool IsSpeakerKind(const QString &kind)
+{
+    return kind.compare(QLatin1String("SPEAKER"), Qt::CaseInsensitive) == 0;
+}
+
 bps::production::OutputConfig CapsFor(const QString &kind)
 {
     bps::production::OutputConfig cfg;
-    if (IsSystemKind(kind)) {
+    if (IsSystemKind(kind) || IsSpeakerKind(kind)) {
         cfg.caps.supportsVideo = false;
         cfg.caps.supportsAudio = true;
         cfg.caps.supportsSeparateAudio = true;
@@ -280,6 +286,9 @@ void RoutingService::rebuildRows()
             entry.insert(QStringLiteral("presetId"),
                          outputs->data(index, OutputListModel::PresetIdRole).toString());
             entry.insert(QStringLiteral("res"), outputs->data(index, OutputListModel::ResRole).toString());
+            // Where its sound plays ("" = the program's): an extra speaker output's card names it.
+            entry.insert(QStringLiteral("audioDevice"),
+                         outputs->data(index, OutputListModel::AudioDeviceRole).toString());
             entry.insert(QStringLiteral("styleId"),
                          outputs->data(index, OutputListModel::StyleIdRole).toString());
             // ON here means "has a tile on the wall": a PAUSED output (stopped from the wall, tile kept) is still on —
@@ -711,6 +720,12 @@ void RoutingService::refresh()
                 const auto flag = nodeInfo.value().meta.find("playsLocally");
                 if (flag == nodeInfo.value().meta.end() || flag->second != wantLocal)
                     (void)graph.SetMeta(nodeId, "playsLocally", wantLocal);
+                // An extra speaker output is shaped like the Speakers card (volume, sides, effects, delay).
+                if (IsSpeakerKind(spec.kind)) {
+                    const auto speaker = nodeInfo.value().meta.find(kSpeakerOutputMeta);
+                    if (speaker == nodeInfo.value().meta.end() || speaker->second != "1")
+                        (void)graph.SetMeta(nodeId, kSpeakerOutputMeta, "1");
+                }
                 // A played file is heard where it is seen (see AudioMixer's taps).
                 const std::string wantMedia = spec.showMedia ? "1" : "0";
                 const auto media = nodeInfo.value().meta.find(kMediaOutputMeta);
@@ -901,6 +916,10 @@ void RoutingService::bindOutputAudio(const QVector<RowSpec> &specs,
                                      const QHash<QString, QVector<int>> &wiredAudio)
 {
     auto &engine = bps::audio::AudioEngine::Instance();
+    // ONE PLAYER PER SOUND DEVICE. Two streams on one device play the show twice, out of step (an echo, or a
+    // hollow sound, and twice the loudness into a microphone). The Speakers come first, then the rows in order.
+    QHash<uint32_t, QString> taken;
+    bool speakersAsked = false;
     for (const RowSpec &spec : specs) {
         if (spec.nodeId.isEmpty())
             continue;
@@ -914,6 +933,22 @@ void RoutingService::bindOutputAudio(const QVector<RowSpec> &specs,
             audioTrouble_.remove(spec.nodeId);
             continue;
         }
+        if (!speakersAsked) {   // reading the device list costs a little: only when a row wants one
+            speakersAsked = true;
+            if (const auto own = engine.SpeakerEndpoint())
+                taken.insert(*own, tr("the Speakers"));
+        }
+        if (const auto holder = taken.constFind(device); holder != taken.cend()) {
+            engine.StopOutputAudio(node);
+            const QString reason = tr("“%1” is silent: its sound device is already used by %2. Choose another device "
+                                      "for it.").arg(spec.name, holder.value());
+            if (audioTrouble_.value(spec.nodeId) != reason) {
+                audioTrouble_.insert(spec.nodeId, reason);
+                reportRefused(reason);
+            }
+            continue;
+        }
+        taken.insert(device, tr("“%1”").arg(spec.name));
         const auto started = engine.StartOutputAudio(node, device);
         if (started.ok()) {
             audioTrouble_.remove(spec.nodeId);

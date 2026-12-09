@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -75,6 +76,9 @@ public:
     void StopOutputAudio(const std::string &outputNodeId);
     void StopAllOutputAudio();
     bool OutputAudioRunning(const std::string &outputNodeId) const;
+    // The playback device the Speakers output holds (the chosen one, else the system's default), as the number
+    // StartOutputAudio takes; nothing while the Speakers are switched off. An output must not open it too.
+    std::optional<uint32_t> SpeakerEndpoint() const;
 
     // Whether the Speakers output is switched on in Routing (a read of the published graph snapshot).
     // Other players of sound that do not run through the mixer (the media file on air) obey the same switch.

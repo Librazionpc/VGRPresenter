@@ -761,6 +761,20 @@ void LiveOutputController::FlowCharPush(float chars) {
     flowCharSettle_.store(true);
 }
 
+void LiveOutputController::SetReadingPointer(std::string before, std::string words, std::string after, uint32_t rgb) {
+    std::shared_ptr<const rendering::ReadingPointer> next;
+    if (!words.empty()) {
+        const rendering::Color color{static_cast<float>((rgb >> 16) & 0xFF) / 255.0f,
+                                     static_cast<float>((rgb >> 8) & 0xFF) / 255.0f,
+                                     static_cast<float>(rgb & 0xFF) / 255.0f};
+        next = std::make_shared<const rendering::ReadingPointer>(
+            rendering::ReadingPointer{std::move(before), std::move(words), std::move(after), color});
+    }
+    std::lock_guard<std::mutex> lock(pointerMutex_);
+    pointer_ = std::move(next);
+    pointerRev_.fetch_add(1);
+}
+
 bool LiveOutputController::FlowCharMoving(int64_t nowMs) {
     const int64_t at = flowCharAtMs_.load();
     if (at != 0 && nowMs - at < kFlowCharSettleMs)
@@ -840,8 +854,14 @@ Result<void> LiveOutputController::RenderOnce() {
     const bool timeMoved = std::chrono::duration_cast<std::chrono::milliseconds>(
                                std::chrono::system_clock::now().time_since_epoch()).count()
                            >= render.NextTimeFaceChangeMs();
+    const uint64_t pointerRev = pointerRev_.load();
+    const bool pointerMoved = pointerRev != lastPointerRev_;
+    {
+        std::lock_guard<std::mutex> pointerLock(pointerMutex_);
+        framePointer_ = pointer_;
+    }
     if (!scrollMoving && !scrollUncomposed && !hasLiveCompositorContent && !filtersChanged
-        && !freshScene && !timeMoved && styleRev == lastStyleRevision_) {
+        && !freshScene && !timeMoved && !pointerMoved && styleRev == lastStyleRevision_) {
         if (std::chrono::steady_clock::now() - lastRaster_
             < std::chrono::milliseconds(kHeartbeatMs))
             return Ok();
@@ -872,6 +892,7 @@ Result<void> LiveOutputController::RenderOnce() {
     opts.contentScrollFrom = spanFrom;
     opts.contentScrollTo = spanTo;
     opts.contentScrollFromScene = freshScene;
+    opts.readingPointer = framePointer_;
     const auto tRender = std::chrono::steady_clock::now();
     render.ResetTimeFaceChange();   // this compose and its output passes say when the next one is due
     auto frame = render.Render(sceneId, opts);
@@ -884,6 +905,7 @@ Result<void> LiveOutputController::RenderOnce() {
         // any frame the budget skipped) recognisable as still owing a compose.
         lastComposedFlowChars_ = scrollChars;
         hasComposedFlow_ = true;
+        lastPointerRev_ = pointerRev;
         // ...and which scene this compose was OF, for the loop's cost publish
         // once RenderOnce has let go of control_ (see the member's comment).
         {
@@ -1048,6 +1070,7 @@ void LiveOutputController::RenderPerOutputPasses(float contentScrollChars, float
         passOpts.contentScrollFrom = spanFrom;
         passOpts.contentScrollTo = spanTo;
         passOpts.contentScrollFromScene = false;
+        passOpts.readingPointer = framePointer_;
         const auto tPassRender = std::chrono::steady_clock::now();
         auto img = engine.Render(sceneId.value(), passOpts);
         passTiming.Add("render", timing::MsSince(tPassRender));

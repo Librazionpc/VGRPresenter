@@ -25,6 +25,17 @@ Item {
         return Math.min(Math.max((inner - pitch) / (lines - 1), pitch), pitch * 1.5)
     }
     property string readingStyleId: ""
+
+    // ---- THE OPERATOR'S POINTER (see ReadingPointerLayer) ------------------------------------------------------------
+    // Every surface marks LiveOutputService's pointed words. The one the operator points ON sets `pointerPicking` and
+    // asks which word is under the mouse (surface coordinates): { start, end, text } of its reading block, or null.
+    // While that surface shows words that are NOT on air it holds the mark itself (`ownPointer`), so no screen sees it.
+    property bool pointerPicking: false
+    property var ownPointer: null
+    function pointerWordAt(x, y) {
+        const el = root.readingBlockIndex >= 0 ? blockItems.itemAt(root.readingBlockIndex) : null
+        return el ? el.wordAt(x, y) : null
+    }
     readonly property real stepLine: {
         const ch = LiveOutputService.readingChar
         if (!root.animateLineSteps || root.readingStyleId === "" || ch < 0)
@@ -603,6 +614,7 @@ Item {
         }
 
         Repeater {
+            id: blockItems
             model: root.blocks ? root.blocks.length : 0
 
             delegate: Item {
@@ -943,6 +955,37 @@ Item {
                     radius: MetadataFields.lineRadius(el.meta)
                     textCase: el.meta.textCase ?? "none"
                 }
+                readonly property bool pointerShown: el.readingBlock && !root.paintOnly && !el.browsing
+                    && (root.pointerPicking || LiveOutputService.readingPointerWords !== "")
+                function wordAt(x, y) {
+                    const inBlock = el.mapFromItem(root, x, y)
+                    if (inBlock.x < 0 || inBlock.y < 0 || inBlock.x > el.width || inBlock.y > el.height)
+                        return null
+                    if (el.browsing) {   // (only the lines the window shows: the ones cut off below are not there)
+                        const inWindow = browseWindow.mapFromItem(root, x, y)
+                        if (inWindow.y < 0 || inWindow.y > browseWindow.height)
+                            return null
+                    }
+                    const layer = el.browsing ? pointerBrowse.item : el.drawsFlow ? pointerFlow.item : pointerSlide.item
+                    if (!layer)
+                        return null
+                    const p = layer.mapFromItem(root, x, y)
+                    return layer.wordAt(p.x, p.y)
+                }
+                Loader {
+                    id: pointerSlide
+                    anchors.fill: parent
+                    active: el.pointerShown && !el.drawsFlow
+                    sourceComponent: ReadingPointerLayer {
+                        own: root.ownPointer
+                        layout: fitText
+                        pitch: fitText.lineCount > 0 ? fitText.contentHeight / fitText.lineCount : 0
+                        firstTop: fitText.verticalAlignment === Text.AlignTop ? 0
+                                  : fitText.verticalAlignment === Text.AlignBottom
+                                    ? fitText.height - fitText.contentHeight
+                                    : (fitText.height - fitText.contentHeight) / 2
+                    }
+                }
                 Text {
                     id: fitText
                     visible: el.kind === "text" && !root.paintOnly && !el.drawsFlow && !el.browsing
@@ -1029,6 +1072,17 @@ Item {
                             textCase: el.meta.textCase ?? "none"
                         }
 
+                        Loader {
+                            id: pointerFlow
+                            anchors.fill: parent
+                            active: el.pointerShown && el.drawsFlow
+                            sourceComponent: ReadingPointerLayer {
+                                own: root.ownPointer
+                                layout: flowText
+                                pitch: el.flowPitch
+                            }
+                        }
+
                         Text {
                             id: flowText
                             width: parent.width
@@ -1088,6 +1142,19 @@ Item {
                     width: el.width
                     height: Math.max(el.browseStep, (root.browseVisible - 1) * el.browseDrawPitch + el.browseStep)
                     clip: true
+
+                    Loader {
+                        id: pointerBrowse
+                        y: browseFlow.y
+                        width: browseFlow.width
+                        height: browseFlow.height
+                        active: el.browsing && !root.paintOnly && root.pointerPicking
+                        sourceComponent: ReadingPointerLayer {
+                            own: root.ownPointer
+                            layout: browseFlow
+                            pitch: el.browseDrawPitch
+                        }
+                    }
 
                     Text {
                         id: browseFlow

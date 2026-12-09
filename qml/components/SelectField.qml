@@ -9,6 +9,8 @@ Item {
     // Two-column forms embed the field beside their own label — hide this
     // component's caption line entirely (no reserved empty line).
     property bool showLabel: true
+    // A form that sets it beside SettingsFields passes Theme.textSub, so the captions match.
+    property int labelSize: Theme.textXs
     property string value: ""
     property string placeholder: ""
     // [{ label: "...", value: "..." }] — value falls back to label.
@@ -34,7 +36,7 @@ Item {
             text: root.label
             color: Theme.textSecondary
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.textXs
+            font.pixelSize: root.labelSize
         }
 
         Rectangle {

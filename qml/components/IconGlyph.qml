@@ -11,7 +11,7 @@ Item {
     property real strokeWidth: 1.5
     property bool fit: false
     // The glyphs drawn on the Lucide 24-unit grid (the ones `fit` can scale). The others are hand-sized.
-    readonly property bool grid24: ["camera", "mic", "micOff", "volume2", "clock", "play", "bookOpen", "wrench", "music", "star", "info", "cash", "lock", "sliders", "zoomIn", "gridView", "listView", "textLines", "download", "pencil", "flag", "link", "typeCase", "blend", "ban", "copy", "trash", "actions", "clickAction", "lineReveal", "timeIn", "timeOut", "rearrange", "toFront", "toBack", "moveUp", "moveDown", "paste", "selectAll", "duplicate", "delete", "edit", "groups", "alignLeft", "alignCenter", "alignRight", "alignJustify", "alignTop", "alignMiddle", "alignBottom", "listBullets", "transition", "locked", "unlocked", "image", "overlays", "audio", "slide", "scripture", "timerFill", "previous", "next", "shows", "newShow", "media", "template", "bible", "book", "calendar", "overlay", "layoutDashboard", "layers", "folder", "penTool", "fileText", "close", "presentation", "home", "cpu", "activity", "memoryStick", "thermometer", "gauge", "eye", "eyeOff", "cornerDownLeft", "zap", "refresh"].indexOf(name) >= 0
+    readonly property bool grid24: ["camera", "mic", "micOff", "volume2", "clock", "play", "bookOpen", "wrench", "music", "star", "info", "cash", "lock", "sliders", "zoomIn", "gridView", "listView", "textLines", "download", "pencil", "flag", "highlighter", "link", "typeCase", "blend", "ban", "copy", "trash", "actions", "clickAction", "lineReveal", "timeIn", "timeOut", "rearrange", "toFront", "toBack", "moveUp", "moveDown", "paste", "selectAll", "duplicate", "delete", "edit", "groups", "alignLeft", "alignCenter", "alignRight", "alignJustify", "alignTop", "alignMiddle", "alignBottom", "listBullets", "transition", "locked", "unlocked", "image", "overlays", "audio", "slide", "scripture", "timerFill", "previous", "next", "shows", "newShow", "media", "template", "bible", "book", "calendar", "overlay", "layoutDashboard", "layers", "folder", "penTool", "fileText", "close", "presentation", "home", "cpu", "activity", "memoryStick", "thermometer", "gauge", "eye", "eyeOff", "cornerDownLeft", "zap", "refresh"].indexOf(name) >= 0
     implicitWidth: 14
     implicitHeight: 14
 
@@ -48,6 +48,7 @@ Item {
             case "blend": return blendC
             case "copy": return copyC
             case "flag": return flagC
+            case "highlighter": return highlighterC
             case "link": return linkC
             case "pencil": return pencilC
             case "trash": return trashC
@@ -329,6 +330,18 @@ Item {
                 fillColor: "transparent"; strokeColor: root.color; strokeWidth: 2
                 capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
                 PathSvg { path: "M 20 8 L 10 8 A 2 2 0 0 0 8 10 L 8 20 A 2 2 0 0 0 10 22 L 20 22 A 2 2 0 0 0 22 20 L 22 10 A 2 2 0 0 0 20 8 Z M 4 16 C 2.9 16 2 15.1 2 14 L 2 4 C 2 2.9 2.9 2 4 2 L 14 2 C 15.1 2 16 2.9 16 4" }
+            }
+        }
+    }
+
+    Component {
+        id: highlighterC
+        StrokeIcon {
+            width: 24; height: 24; scale: 0.5833
+            ShapePath {
+                fillColor: "transparent"; strokeColor: root.color; strokeWidth: 2
+                capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
+                PathSvg { path: "M 9 11 L 3 17 L 3 20 L 12 20 L 15 17 M 22 12 L 17.4 16.6 A 2 2 0 0 1 14.6 16.6 L 9.4 11.4 A 2 2 0 0 1 9.4 8.6 L 14 4" }
             }
         }
     }

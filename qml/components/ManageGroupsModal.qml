@@ -9,6 +9,8 @@ ModalCard {
     cardWidth: 720
     showFooter: false
     onCancelled: root.close()
+    // The pencil on a template in the picker: this window and Settings give way to that template's Edit screen.
+    signal templateEditRequested(string id)
 
     // The trailing cells hold their widths, so every row's Name cell is the
     // same width and the captions line up down the list.
@@ -330,11 +332,18 @@ ModalCard {
         z: 30000
         contentType: "shows"
         contentTypeLabel: qsTr("All")
+        canEdit: true
         onApplied: (tpl) => {
             groupTemplatePicker.open = false
             if (root.templatePickerRow >= 0)
                 GroupListModel.setTemplate(root.templatePickerRow, tpl.key)
             root.templatePickerRow = -1
+        }
+        onEditRequested: (key) => {
+            groupTemplatePicker.open = false
+            root.templatePickerRow = -1
+            root.close()
+            root.templateEditRequested(key)
         }
         onCancelled: {
             groupTemplatePicker.open = false

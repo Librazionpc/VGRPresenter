@@ -1245,6 +1245,26 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(
         QStringLiteral("SelfTestListSection"),
         QVariant(qEnvironmentVariableIsSet("VGR_LISTSECTION_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // The History list probe: opens Scripture's History and logs what it lists (VGR_HISTVIEW_TEST=1).
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestHistView"),
+        QVariant(qEnvironmentVariableIsSet("VGR_HISTVIEW_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // Two HDMI outputs on two displays: each stays on its own (VGR_SCREENS_TEST=1; VGR_TWIN_SCREENS=1 = same name).
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestScreens"),
+        QVariant(qEnvironmentVariableIsSet("VGR_SCREENS_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // The screen warnings: each fault made on purpose, the output's warning read back (VGR_SCREENHEALTH_TEST=1).
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestScreenHealth"),
+        QVariant(qEnvironmentVariableIsSet("VGR_SCREENHEALTH_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // Photographs Settings · Recording, Streaming & Audio, with its "more" menu open too (build/recscreen*.png).
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestRecScreen"),
+        QVariant(qEnvironmentVariableIsSet("VGR_RECSCREEN_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // Opens and photographs every popup (build/popup_*.png); saves nothing (VGR_POPUPS_TEST=1).
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestPopups"),
+        QVariant(qEnvironmentVariableIsSet("VGR_POPUPS_TEST") && qEnvironmentVariableIsSet("VGR_SELFTEST")));
     // The History row click probe: a click on a History row's title must open its sermon, not flip its switch.
     engine.rootContext()->setContextProperty(
         QStringLiteral("SelfTestHistClick"),
@@ -1431,6 +1451,10 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(
         QStringLiteral("SelfTestNewBus"),
         QVariant(qEnvironmentVariableIsSet("VGR_NEWBUS_TEST")
+                 && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestSpeakers"),
+        QVariant(qEnvironmentVariableIsSet("VGR_SPEAKERS_TEST")
                  && qEnvironmentVariableIsSet("VGR_SELFTEST")));
     engine.rootContext()->setContextProperty(
         QStringLiteral("SelfTestGpu"),

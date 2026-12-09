@@ -392,11 +392,11 @@ ModalCard {
     // ---- the search box ----
     Rectangle {
         width: parent.width
-        height: 42
-        radius: Theme.radiusMd
+        height: 46
+        radius: Theme.radiusLg
         color: Theme.inset
         border.width: 1
-        border.color: queryInput.activeFocus ? Theme.accent : Theme.border
+        border.color: queryInput.activeFocus ? Theme.accent : Theme.borderSubtle
 
         IconGlyph {
             id: glass
@@ -600,7 +600,7 @@ ModalCard {
                 Column {
                     id: resultsCol
                     width: flick.width - 10   // room for the scrollbar
-                    spacing: 2
+                    spacing: 6
 
         Repeater {
             id: resultsRepeater
@@ -642,26 +642,21 @@ ModalCard {
                 width: parent.width
 
                 // Group header
-                Text {
+                SectionLabel {
                     visible: entry.firstOfKind
-                    topPadding: index === 0 ? 2 : 10
-                    bottomPadding: 4
-                    leftPadding: 4
-                    text: entry.info.group.toUpperCase()
-                    color: Theme.textMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 12
-                    font.bold: true
-                    font.letterSpacing: 0.6
+                    topPadding: index === 0 ? 2 : 8
+                    bottomPadding: 6
+                    leftPadding: 2
+                    text: entry.info.group
                 }
 
                 Rectangle {
                     width: parent.width
                     height: rowText.implicitHeight + 16
-                    radius: Theme.radiusMd
-                    color: entry.selected ? Qt.alpha(Theme.accent, 0.13) : "transparent"
-                    border.width: entry.selected ? 1 : 0
-                    border.color: Qt.alpha(Theme.accent, 0.33)
+                    radius: Theme.radiusLg
+                    color: entry.selected ? Qt.alpha(Theme.accent, 0.13) : Theme.card
+                    border.width: 1
+                    border.color: entry.selected ? Qt.alpha(Theme.accent, 0.55) : Theme.borderSubtle
 
                     Rectangle {
                         id: badge
@@ -803,6 +798,17 @@ ModalCard {
         }   // listArea
 
         // Empty / hint states
+        Item {
+            visible: root.results.length === 0 && root.query.trim() === ""
+            width: parent.width
+            height: visible ? emptyTile.height + 12 : 0
+            GlyphTile {
+                id: emptyTile
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                glyph: "search"
+            }
+        }
         Text {
             visible: root.results.length > 0 && root.listed.length === 0
             width: parent.width

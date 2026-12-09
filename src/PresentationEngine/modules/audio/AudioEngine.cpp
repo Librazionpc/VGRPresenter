@@ -278,6 +278,21 @@ bool AudioEngine::SpeakersAudible() const
     return speakers != snap->nodes.end() && speakers->second.enabled;
 }
 
+std::optional<uint32_t> AudioEngine::SpeakerEndpoint() const
+{
+    if (!SpeakersAudible() || !platform::PlatformAccessor::Installed())
+        return std::nullopt;
+    const auto roster = platform::PlatformAccessor::Get().Audio().Enumerate();
+    if (const std::string name = SpeakerDeviceName(); !name.empty())
+        if (const auto chosen = ResolveDevice(roster, name, false))
+            return chosen;
+    // Nothing chosen, or the chosen one is unplugged: the Speakers play on the system's default.
+    for (const auto &device : roster)
+        if (!device.isInput && device.isDefault)
+            return ResolveDevice(roster, device.name, false);
+    return std::nullopt;
+}
+
 Result<void> AudioEngine::OpenSpeakerDevice(uint32_t device)
 {
     return platform::PlatformAccessor::Get().Audio().StartRender(

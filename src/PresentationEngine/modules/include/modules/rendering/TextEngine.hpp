@@ -161,6 +161,8 @@ public:
     struct LineMetrics {
         float baselineStep = 0.0f;   // natural baseline-to-baseline distance
         float inkHeight = 0.0f;      // ascent+descent — one line's visual height
+        float letterTop = 0.0f;      // from the line's top to the top of the tall letters
+        float letterHeight = 0.0f;   // tall letters down to the descenders' foot (no spare room above or below)
     };
     bool SystemLineMetrics(const std::string& family, float sizePx, bool bold, bool italic,
                            LineMetrics& out, QFont::Weight fontWeight = QFont::Medium) const;

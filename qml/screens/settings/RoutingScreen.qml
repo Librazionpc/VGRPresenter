@@ -121,18 +121,12 @@ Item {
         }
         return out
     }
-    readonly property var unboardedStyles: {
-        root.modelsRev
-        const out = []
-        for (let i = 0; i < root.styleRoster.length; ++i)
-            if (root.styleRoster[i].onBoard !== true) out.push(i)
-        return out
-    }
 
     // ---- The Outputs column is SEGMENTED -------------------------------------
     function sinkGroupOf(o) {
         if (o.system) return "audio"
         const kind = String(o.kind || "").toUpperCase()
+        if (kind === "SPEAKER") return "audio"
         if (kind === "NDI") return "network"
         if (kind === "SDI" || kind === "HDMI") return "physical"
         if (kind === "REC") return "recording"
@@ -149,7 +143,11 @@ Item {
         const buckets = {}
         for (let k = 0; k < keys.length; ++k) buckets[keys[k]] = []
         const rows = root.sinkRows
-        for (let i = 0; i < rows.length; ++i) buckets[root.sinkGroupOf(rows[i])].push(rows[i])
+        // The Speakers card leads its group; the speaker outputs added after it follow in the order made.
+        for (let i = 0; i < rows.length; ++i) {
+            if (rows[i].system) buckets[root.sinkGroupOf(rows[i])].unshift(rows[i])
+            else buckets[root.sinkGroupOf(rows[i])].push(rows[i])
+        }
         const out = []
         for (let k = 0; k < keys.length; ++k)
             if (buckets[keys[k]].length > 0)
@@ -341,10 +339,6 @@ Item {
             busAddMenu.openAt(root.addAnchor, 0, root.addAnchor.height + 4, root)
         else if (busAddMenu.visible)
             busAddMenu.visible = false
-        if (root.addMenu === "style" && root.addAnchor)
-            styleAddMenu.openAt(root.addAnchor, 0, root.addAnchor.height + 4, root)
-        else if (styleAddMenu.visible)
-            styleAddMenu.visible = false
     }
     function beginAdd(column, anchorItem) {
         const menu = root.addMenuFor(column)
@@ -354,14 +348,18 @@ Item {
             root.toggleAddMenu("output")
             return
         }
+        if (menu === "style") {
+            root.addMenu = ""
+            root.openStylePicker()
+            return
+        }
         if (!anchorItem)
             return
         root.addAnchor = anchorItem
         // The same "+" closes the list it opened.
         root.addMenu = root.addMenu === menu ? "" : menu
     }
-    // What each "+" offers: every roster item not on the board yet, then the
-    // column's own create flow.
+    // What the Buses "+" offers: every bus not on the board yet, then New bus. (The Styles "+" opens Select style.)
     readonly property var addBusMenuItems: {
         root.modelsRev
         const out = []
@@ -376,43 +374,20 @@ Item {
         out.push({ id: -1, label: qsTr("New bus…") })
         return out
     }
-    readonly property var addStyleMenuItems: {
-        root.modelsRev
-        const out = []
-        for (let i = 0; i < root.unboardedStyles.length; ++i) {
-            const row = root.unboardedStyles[i]
-            const style = root.styleRoster[row]
-            out.push({ id: row, label: String(style.name || ""),
-                       trailing: root.styleSubtitle(style) })
-        }
-        if (out.length > 0)
-            out.push({ divider: true })
-        out.push({ id: -1, label: qsTr("New style…") })
-        return out
-    }
-    function pickAddMenuItem(column, item) {
+    function pickAddBus(item) {
         root.addMenu = ""
         const id = (item && item.id !== undefined && item.id !== null) ? Number(item.id) : -1
-        if (column === 0) {
-            if (id < 0) {
-                busPicker.open = true
-                return
-            }
+        if (id < 0)
+            busPicker.open = true
+        else
             BusListModel.setBusOnBoard(id, true)
-            return
-        }
-        if (id < 0) {
-            StyleListModel.addStyle()
-            StyleListModel.setOnBoard(StyleListModel.rowCount() - 1, true)
-            return
-        }
-        StyleListModel.setOnBoard(id, true)
     }
 
     // ---- Styles: picked from the roster, never drawn onto the canvas -------
-    function openStylePicker() {
-        stylePicker.selectedId = ""
-        stylePicker.open = true
+    function openStylePicker() { stylePicker.open = true }
+    function addNewStyle() {
+        StyleListModel.addStyle()
+        StyleListModel.setOnBoard(StyleListModel.rowCount() - 1, true)
     }
     function markStyle(styleId) {
         const at = root.styleById(String(styleId || ""))
@@ -453,13 +428,22 @@ Item {
         root.outLocked = false
         root.outStayOnTop = false
         root.outAudioDevice = ""
-        root.outPresetId = ""
+        // A Recording / Streaming popup opens ready to add: the first free preset picked, the output named after it.
+        const presets = root.presetsFor(root.outKind).filter((p) => root.presetHolder(p.presetId, -1) === "")
+        root.outPresetId = presets.length > 0 ? presets[0].presetId : ""
+        if (presets.length > 0)
+            root.outName = presets[0].name
         root.outputDialogShown = true
     }
     function openEditOutput(row) {
         if (row < 0 || row >= OutputListModel.rowCount())
             return
         const o = OutputListModel.getOutput(row)
+        // A speaker output has no screen form: it is a device, a volume and effects — the speakers' own dialog.
+        if (String(o.kind || "").toUpperCase() === "SPEAKER") {
+            speakersDialog.openSettings(row)
+            return
+        }
         root.editOutputRow = row
         root.outName = String(o.name || "")
         root.outKind = String(o.kind || "HDMI").toUpperCase()
@@ -516,7 +500,8 @@ Item {
         }
         if (root.outIsPreset) {
             const added = OutputListModel.rowCount()
-            OutputListModel.addScreen(root.outName, root.outKind, "", "", "none", draft)
+            OutputListModel.addScreen(root.outName !== "" ? root.outName : PresetListModel.nameOf(root.outPresetId),
+                                      root.outKind, "", "", "none", draft)
             OutputListModel.setPresetId(added, root.outPresetId)
             root.outputDialogShown = false
             RoutingService.refresh()
@@ -548,31 +533,71 @@ Item {
         RoutingService.refresh()
     }
     readonly property var outputKinds: {
-        root.modelsRev
+        Deps.on(root.modelsRev)
+        Deps.on(root.addMenu)   // which presets are free is read afresh each time the picker opens
+        // `group` says which block of the picker an entry sits in; `icon` is its glyph.
         const out = [
-            { kind: "HDMI", label: qsTr("HDMI"), note: qsTr("A monitor or projector — pick its display next") },
-            { kind: "SDI",  label: qsTr("SDI"),  note: qsTr("A capture card's output") },
-            { kind: "NDI",  label: qsTr("NDI"),  note: qsTr("Video + audio over the network — name the sender next") }
+            { group: "video", icon: "presentation", kind: "HDMI", label: qsTr("HDMI"),
+              note: qsTr("A monitor or projector — pick its display next") },
+            { group: "video", icon: "layers", kind: "SDI", label: qsTr("SDI"),
+              note: qsTr("A capture card's output") },
+            { group: "video", icon: "link", kind: "NDI", label: qsTr("NDI"),
+              note: qsTr("Video and sound over the network") },
+            { group: "sound", icon: "volume2", kind: "SPEAKER", label: qsTr("Speaker"),
+              note: qsTr("Sound on any device you choose — add as many as you like") }
         ]
-        const kinds = [
-            { preset: "recording", kind: "REC", noun: qsTr("Recording"),
-              none: qsTr("No recording presets yet — make one in Settings · Recording") },
-            { preset: "audio", kind: "REC", noun: qsTr("Audio"),
-              none: qsTr("No audio presets yet — make one in Settings · Recording") },
-            { preset: "streaming", kind: "STREAM", noun: qsTr("Streaming"),
-              none: qsTr("No streaming presets yet — make one in Settings · Recording") }
+        // One row each, however many presets there are: the preset is picked in the popup the row opens.
+        const captures = [
+            { kind: "REC", icon: "fileText", label: qsTr("Recording"),
+              note: qsTr("Save the show to a file — video or sound") },
+            { kind: "STREAM", icon: "activity", label: qsTr("Streaming"),
+              note: qsTr("Send the show to a live streaming service") }
         ]
-        for (let k = 0; k < kinds.length; ++k) {
-            const list = PresetListModel.presetsOfKind(kinds[k].preset)
-            if (list.length === 0) {
-                out.push({ kind: "PRESETS", label: qsTr("%1 preset…").arg(kinds[k].noun),
-                           note: kinds[k].none })
+        for (let c = 0; c < captures.length; ++c) {
+            const entry = captures[c]
+            // No preset to pick: the row says why and leads to where one is made.
+            const all = root.presetsFor(entry.kind)
+            const free = all.filter((p) => root.presetHolder(p.presetId, -1) === "")
+            out.push({ group: "capture", icon: entry.icon, kind: free.length === 0 ? "PRESETS" : entry.kind,
+                       label: entry.label,
+                       note: all.length === 0 ? qsTr("No presets yet — make one in Settings · Recording")
+                             : free.length === 0 ? qsTr("Every preset is in use — make another one")
+                                                 : entry.note })
+        }
+        return out
+    }
+    // The presets an output of this kind can use. A Recording output takes a recording preset or an audio one.
+    function presetsFor(kind) {
+        const k = String(kind || "").toUpperCase()
+        if (k === "STREAM")
+            return PresetListModel.presetsOfKind("streaming")
+        if (k === "REC")
+            return PresetListModel.presetsOfKind("recording").concat(PresetListModel.presetsOfKind("audio"))
+        return []
+    }
+    // ONE OUTPUT PER PRESET: two streaming to one channel, or two writing one preset's files, only get in each
+    // other's way. The name of the output (other than `exceptRow`) that has this preset, "" while it is free.
+    function presetHolder(presetId, exceptRow) {
+        for (let r = 0; r < OutputListModel.rowCount(); ++r) {
+            if (r === exceptRow)
                 continue
-            }
-            for (let i = 0; i < list.length; ++i)
-                out.push({ kind: kinds[k].kind, presetId: list[i].presetId,
-                           label: list[i].name,
-                           note: kinds[k].noun + " · " + list[i].summary })
+            const o = OutputListModel.getOutput(r)
+            if (String(o.presetId || "") === presetId)
+                return String(o.name || "")
+        }
+        return ""
+    }
+    // The same entries in the picker's three blocks, in order, empty blocks left out.
+    readonly property var outputSections: {
+        const titles = { video: qsTr("Screens and video"), sound: qsTr("Sound"),
+                         capture: qsTr("Record and stream") }
+        const order = ["video", "sound", "capture"]
+        const entries = root.outputKinds
+        const out = []
+        for (let g = 0; g < order.length; ++g) {
+            const items = entries.filter((e) => e.group === order[g])
+            if (items.length > 0)
+                out.push({ title: titles[order[g]], items: items })
         }
         return out
     }
@@ -590,19 +615,13 @@ Item {
             root.sectionRequested("recording")
             return
         }
-        if (k === "REC" || k === "STREAM") {
+        // A speaker output is made at once and its own dialog opens on it: pick the device, set the volume.
+        if (k === "SPEAKER") {
             root.addMenu = ""
-            const verdict = CapacityService.assess(k, "", "", String(entry.presetId || ""), -1)
-            // MORE THAN THIS COMPUTER CAN CARRY: it is added as a draft, switched off, and the operator is told why.
             const row = OutputListModel.rowCount()
-            OutputListModel.addScreen(String(entry.label || k), k, "", "", "none", verdict.level === "over")
-            OutputListModel.setPresetId(row, String(entry.presetId || ""))
+            OutputListModel.addScreen(qsTr("Speaker"), "SPEAKER", "", "", "none", false)
             RoutingService.refresh()
-            if (verdict.level === "over")
-                EventBus.notify(qsTr("Saved as a draft, switched off.") + " " + verdict.message,
-                                "warning", qsTr("Outputs"), "outputs.capacity")
-            if (verdict.level === "heavy")
-                EventBus.notify(verdict.message, "warning", qsTr("Outputs"), "outputs.capacity")
+            speakersDialog.openSettings(row)
             return
         }
         root.openAddOutput(k)
@@ -646,6 +665,16 @@ Item {
                 { id: "toggleSpeakers", label: o.enabled === false
                     ? qsTr("Turn speakers on") : qsTr("Turn speakers off") }
             ]
+        // An extra speaker output: sound on a device of its own. No picture, so no overlay / media gates and no wire
+        // to the Speakers card.
+        if (o && String(o.kind || "").toUpperCase() === "SPEAKER") {
+            const items = [{ id: "edit", label: qsTr("Edit speaker") }]
+            if (Number(o.audioBus) >= 0)
+                items.push({ id: "unwireAudio", label: qsTr("Unwire audio") })
+            items.push({ divider: true })
+            items.push({ id: "delete", label: qsTr("Delete speaker"), danger: true })
+            return items
+        }
         const gateItems = []
         if (o) {
             gateItems.push({ id: "toggleOverlay", label: o.showOverlay === false
@@ -1296,7 +1325,7 @@ Item {
         const rows = root.outputRows
         for (let i = 0; i < rows.length; ++i) {
             const o = rows[i]
-            if (o.system)
+            if (o.system || String(o.kind || "").toUpperCase() === "SPEAKER")
                 continue
             const on = gate === "overlay" ? o.showOverlay === true : o.showMedia === true
             if (on)
@@ -1359,7 +1388,9 @@ Item {
             if (o.acceptsAudio) add(key, "audio", "in")
             // The speaker dot, on the right edge: an output's sound can be wired to the Speakers card,
             // whose own dot is the other end.
-            add(key, "speaker", o.system ? "in" : "out")
+            // (an extra speaker output is itself a speaker: it has no wire to the Speakers card)
+            if (String(o.kind || "").toUpperCase() !== "SPEAKER")
+                add(key, "speaker", o.system ? "in" : "out")
         }
         // A style SENDS its look out of its right edge, into the screen beside it.
         for (let i = 0; i < root.styleRoster.length; ++i)
@@ -1493,11 +1524,9 @@ Item {
     // Only this page's own holds are released — a trip through Routing must not
     // silence a meter the Media pane or Audio & Video is still showing.
     Component.onDestruction: {
-        // The add lists live in the window overlay: close them with the page.
+        // The add list lives in the window overlay: close it with the page.
         if (busAddMenu)
             busAddMenu.visible = false
-        if (styleAddMenu)
-            styleAddMenu.visible = false
         for (const label of root.heldMeters)
             EngineBridge.stopInputMeter(label)
         root.heldMeters = []
@@ -1779,9 +1808,23 @@ Item {
     }
     // A sink's second line names its TRANSPORT and what that transport carries —
     // the two facts that decide what can be wired to it.
+    // The name of an audio output device from its id ("" = none chosen); an id that is not on the list is shown as is.
+    function speakerDeviceName(id) {
+        if (id.length === 0) return ""
+        const list = EngineBridge.audioDevices
+        for (let i = 0; i < list.length; ++i)
+            if (String(list[i].id) === id) return String(list[i].label)
+        return qsTr("%1 (not connected)").arg(id)
+    }
     function sinkSubtitle(o) {
         if (o.system) return qsTr("System audio")
         const kind = String(o.kind || "")
+        // An extra speaker output says where it plays.
+        if (kind.toUpperCase() === "SPEAKER") {
+            void root.modelsRev
+            const device = root.speakerDeviceName(String(o.audioDevice || ""))
+            return device.length > 0 ? device : qsTr("Choose a device — double-click")
+        }
         // A recording or a stream is its PRESET: the card says which settings it will
         // use, or that it has none yet — never a bare transport name.
         if (kind.toUpperCase() === "REC" || kind.toUpperCase() === "STREAM") {
@@ -1797,6 +1840,7 @@ Item {
     function sinkIcon(o) {
         if (o.system) return "volume2"
         const kind = String(o.kind || "").toUpperCase()
+        if (kind === "SPEAKER") return "volume2"
         if (kind === "NDI") return "link"
         if (kind === "SDI") return "layers-intersect"
         if (kind === "HDMI") return "presentation"
@@ -2120,9 +2164,10 @@ Item {
         if (o.enabled === false) return false
         const row = Number(o.row)
         if (!(row >= 0)) return false
-        void root.modelsRev   // the display is chosen in the output's own editor: follow it
-        const out = OutputListModel.getOutput(row)
-        return !!out && String(out.screenName || "") === ""
+        Deps.on(root.modelsRev)   // the display is chosen in the output's own editor: follow it
+        Deps.on(OutputListModel.screensRevision)
+        // No display picked, or the one picked is not connected now.
+        return OutputListModel.displayFor(row).width === undefined
     }
 
     function sinkStatusColor(o) {
@@ -2130,7 +2175,8 @@ Item {
                       || root.audioBusesOf(o).length > 0
                       || root.screenFeedsOf(o).length > 0
         if (!wired) return Theme.textMuted
-        if (o.system) return Theme.textSecondary      // no frame of its own to wait on
+        if (o.system || String(o.kind || "").toUpperCase() === "SPEAKER")
+            return Theme.textSecondary      // no frame of its own to wait on
         return o.feedLive === true ? Theme.textSecondary : Theme.warningLight
     }
 
@@ -2552,31 +2598,14 @@ Item {
                     matchAnchorWidth: true
                     rowHeight: 32
                     model: root.addBusMenuItems
-                    onItemActivated: (label, item) => root.pickAddMenuItem(0, item)
+                    onItemActivated: (label, item) => root.pickAddBus(item)
                 }
                 MenuCatcher { menu: busAddMenu }
-
-                DropdownPanel {
-                    id: styleAddMenu
-                    visible: false
-                    matchAnchorWidth: true
-                    rowHeight: 32
-                    model: root.addStyleMenuItems
-                    onItemActivated: (label, item) => root.pickAddMenuItem(1, item)
-                }
-                MenuCatcher { menu: styleAddMenu }
 
                 Connections {
                     target: busAddMenu
                     function onVisibleChanged() {
                         if (!busAddMenu.visible && root.addMenu === "bus")
-                            root.addMenu = ""
-                    }
-                }
-                Connections {
-                    target: styleAddMenu
-                    function onVisibleChanged() {
-                        if (!styleAddMenu.visible && root.addMenu === "style")
                             root.addMenu = ""
                     }
                 }
@@ -2828,7 +2857,7 @@ Item {
                         status: modelData.draft === true ? qsTr("Draft")
                               : root.sinkNeedsScreen(modelData) ? qsTr("no display")
                                                                 : root.receivesLabel(modelData)
-                        gateChips: !modelData.system
+                        gateChips: !modelData.system && String(modelData.kind || "").toUpperCase() !== "SPEAKER"
                         overlayOn: modelData.showOverlay !== false
                         mediaOn: modelData.showMedia !== false
                         onGateToggled: (hoverKey, gate) => root.toggleCardGate(hoverKey, gate)
@@ -2853,95 +2882,209 @@ Item {
                 }
 
                 // ---- The "+" pickers ---------------------------------------
-                Rectangle {
+                // THE ADD-OUTPUT PICKER: a titled card, the kinds in three labelled groups (screens, sound, record and
+                // stream), each a row with its own glyph. It lifts off the board with a soft shadow ring.
+                Item {
                     id: addPicker
-                    readonly property var entries: root.addMenu === "output" ? root.outputKinds : []
+                    objectName: "routingAddPicker"
                     readonly property bool showing: root.addMenu === "output"
+                    readonly property var sections: root.outputSections
 
                     visible: showing
                     z: 25
-                    width: 304
-                    height: pickerCol.height + Theme.space2
-                           + (root.addMenu === "output" ? pickerFoot.height + Theme.space2 : 0)
-                           + Theme.space3 * 2
-                    x: root.addMenu === "output" ? root.columnX(3) - width - 10
-                                                 : root.columnX(0) + root.colW + 10
+                    width: 336
+                    height: card.height
+                    x: root.columnX(3) - width - 10
                     y: root.colHeaderH + root.rowGap
-                    radius: Theme.radiusMd
-                    color: Theme.panelBg
-                    border.width: 1
-                    border.color: Theme.border
 
-                    // No heading: the list of output types is the whole panel.
-                    Column {
-                        id: pickerCol
-                        x: Theme.space3
-                        y: Theme.space3
-                        width: parent.width - Theme.space3 * 2
-                        spacing: 2
+                    // The shadow: two faint rings, so the card reads as raised without a graphics effect.
+                    Rectangle {
+                        anchors.fill: card
+                        anchors.margins: -3
+                        radius: card.radius + 3
+                        color: "transparent"
+                        border.width: 3
+                        border.color: Qt.rgba(0, 0, 0, Theme.dark ? 0.22 : 0.07)
+                    }
+                    Rectangle {
+                        anchors.fill: card
+                        anchors.margins: -1
+                        radius: card.radius + 1
+                        color: "transparent"
+                        border.width: 1
+                        border.color: Qt.rgba(0, 0, 0, Theme.dark ? 0.35 : 0.10)
+                    }
 
-                        Repeater {
-                            model: addPicker.entries
-                            delegate: Rectangle {
-                                required property var modelData
-                                width: pickerCol.width
-                                height: 42
-                                radius: Theme.radiusSm
-                                color: "transparent"
+                    Rectangle {
+                        id: card
+                        width: parent.width
+                        height: pickerScroll.y + pickerScroll.height + Theme.space3
+                        radius: Theme.radiusXl
+                        color: Theme.surface
+                        border.width: 1
+                        border.color: Theme.borderSubtle
+                        clip: true
 
-                                HoverGlow {
-                                    anchors.fill: parent
-                                    radius: parent.radius
-                                    hovered: entryArea.hovered
-                                }
+                        // ---- Heading ----
+                        Column {
+                            id: pickerHead
+                            x: Theme.space4
+                            y: Theme.space4
+                            width: parent.width - Theme.space4 * 2
+                            height: implicitHeight + Theme.space3
+                            spacing: 2
 
-                                Column {
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: Theme.space2
-                                    anchors.right: parent.right
-                                    anchors.rightMargin: Theme.space2
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 1
+                            Text {
+                                text: qsTr("Add an output")
+                                color: Theme.textPrimary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.textMd
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                width: parent.width
+                                text: qsTr("Choose where the show should go.")
+                                elide: Text.ElideRight
+                                color: Theme.textMuted
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.textXs
+                            }
+                        }
 
-                                    Text {
-                                        width: parent.width
-                                        text: modelData.label
-                                        elide: Text.ElideRight
-                                        color: Theme.textPrimary
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.textSm
-                                        font.weight: Font.Medium
+                        // ---- The kinds, grouped ----
+                        Flickable {
+                            id: pickerScroll
+                            x: Theme.space2
+                            y: pickerHead.y + pickerHead.height
+                            width: parent.width - Theme.space2 * 2
+                            height: Math.min(sectionsCol.height, 500)
+                            contentWidth: width
+                            contentHeight: sectionsCol.height
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+
+                            Column {
+                                id: sectionsCol
+                                width: pickerScroll.width
+                                spacing: Theme.space2
+
+                                Repeater {
+                                    model: addPicker.sections
+                                    delegate: Column {
+                                        id: sectionBlock
+                                        required property var modelData
+                                        required property int index
+                                        width: sectionsCol.width
+                                        spacing: 2
+
+                                        // A hairline above every group but the first.
+                                        Rectangle {
+                                            width: parent.width - Theme.space2 * 2
+                                            x: Theme.space2
+                                            height: 1
+                                            visible: sectionBlock.index > 0
+                                            color: Theme.border
+                                            opacity: 0.7
+                                        }
+                                        Text {
+                                            x: Theme.space2
+                                            topPadding: sectionBlock.index > 0 ? Theme.space1 : 0
+                                            text: sectionBlock.modelData.title.toUpperCase()
+                                            color: Theme.textMuted
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.textXs
+                                            font.weight: Font.DemiBold
+                                            font.letterSpacing: 0.9
+                                        }
+
+                                        Repeater {
+                                            model: sectionBlock.modelData.items
+                                            delegate: Rectangle {
+                                                id: entryRow
+                                                required property var modelData
+                                                width: sectionBlock.width
+                                                height: 52
+                                                radius: Theme.radiusLg
+                                                color: "transparent"
+
+                                                HoverGlow {
+                                                    anchors.fill: parent
+                                                    radius: parent.radius
+                                                    hovered: entryArea.hovered
+                                                }
+
+                                                // The glyph sits in its own soft tile.
+                                                Rectangle {
+                                                    id: glyphTile
+                                                    x: Theme.space2
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    width: 34
+                                                    height: 34
+                                                    radius: Theme.radiusLg
+                                                    color: entryArea.hovered ? Theme.accent : Theme.accentSoft
+                                                    Behavior on color { ColorAnimation { duration: 120 } }
+
+                                                    IconGlyph {
+                                                        anchors.centerIn: parent
+                                                        width: 14
+                                                        height: 14
+                                                        name: entryRow.modelData.icon
+                                                        color: entryArea.hovered ? Theme.controlInk : Theme.accentLight
+                                                    }
+                                                }
+
+                                                Column {
+                                                    anchors.left: glyphTile.right
+                                                    anchors.leftMargin: Theme.space3
+                                                    anchors.right: addMark.left
+                                                    anchors.rightMargin: Theme.space2
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    spacing: 1
+
+                                                    Text {
+                                                        width: parent.width
+                                                        text: entryRow.modelData.label
+                                                        elide: Text.ElideRight
+                                                        color: Theme.textPrimary
+                                                        font.family: Theme.fontFamily
+                                                        font.pixelSize: Theme.textSm
+                                                        font.weight: Font.Medium
+                                                    }
+                                                    Text {
+                                                        width: parent.width
+                                                        text: entryRow.modelData.note
+                                                        elide: Text.ElideRight
+                                                        color: Theme.textMuted
+                                                        font.family: Theme.fontFamily
+                                                        font.pixelSize: Theme.textXs
+                                                    }
+                                                }
+
+                                                // "+" appears on the row under the pointer.
+                                                IconGlyph {
+                                                    id: addMark
+                                                    anchors.right: parent.right
+                                                    anchors.rightMargin: Theme.space3
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    width: 10
+                                                    height: 10
+                                                    name: "plus"
+                                                    color: Theme.textSecondary
+                                                    opacity: entryArea.hovered ? 1 : 0
+                                                    Behavior on opacity { NumberAnimation { duration: 120 } }
+                                                }
+
+                                                PositionHoverArea {
+                                                    id: entryArea
+                                                    anchors.fill: parent
+                                                    onClicked: root.addOutput(entryRow.modelData)
+                                                }
+                                            }
+                                        }
                                     }
-                                    Text {
-                                        width: parent.width
-                                        text: modelData.note
-                                        elide: Text.ElideRight
-                                        color: Theme.textMuted
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.textXs
-                                    }
-                                }
-
-                                PositionHoverArea {
-                                    id: entryArea
-                                    anchors.fill: parent
-                                    onClicked: root.addOutput(modelData)
                                 }
                             }
                         }
-                    }
-
-                    Text {
-                        id: pickerFoot
-                        visible: root.addMenu === "output"
-                        x: Theme.space3
-                        y: pickerCol.y + pickerCol.height + Theme.space2
-                        width: parent.width - Theme.space3 * 2
-                        text: qsTr("There is one speaker output already: wire a bus to it and that bus plays.")
-                        wrapMode: Text.WordWrap
-                        color: Theme.textMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.textXs
                     }
                 }
 
@@ -3210,11 +3353,18 @@ Item {
         onDismissed: root.switchOnRow = -1
     }
 
-    // ---- Styles: the "Select Style" picker, reused from Outputs -------------
-    // The picker Outputs' Style row used before it was removed (StylePickerModal),
-    // so the canvas picks from the same roster the Styles page edits.
+    // ---- Styles: "Select style", what the Styles column's + opens -----------
+    // It picks from the same roster the Styles page edits.
     StylePickerModal {
         id: stylePicker
+        onNewRequested: {
+            stylePicker.open = false
+            root.addNewStyle()
+        }
+        onEditRequested: (styleId) => {
+            stylePicker.open = false
+            root.styleEditRequested(styleId)   // the Styles page, with that style's Edit window open
+        }
         onApplied: (styleId) => {
             stylePicker.open = false
             // Picking a style here is ADDING it to the board (see beginAdd): a
@@ -3248,8 +3398,10 @@ Item {
         objectName: "selfTestRoutingOutputDialog"
         shown: root.outputDialogShown
         title: root.editOutputRow < 0 ? qsTr("Add output") : qsTr("Configure output")
-        subtitle: root.outKind
-        cardWidth: 780
+        subtitle: root.outKind === "REC" ? qsTr("Recording")
+                  : root.outKind === "STREAM" ? qsTr("Streaming") : root.outKind
+        // A name and a preset need far less room than a screen's form.
+        cardWidth: root.outIsPreset ? 480 : 780
         saveText: root.outCapacity.level === "over"
                   ? qsTr("Save as draft")
                   : (root.editOutputRow < 0 ? qsTr("Add output") : qsTr("Save"))
@@ -3272,46 +3424,58 @@ Item {
             font.pixelSize: Theme.textSm
         }
 
-        SettingsField {
+        FormSection {
             width: parent.width
             visible: root.outIsPreset
-            label: qsTr("Name")
-            text: root.outName
-            onTextEdited: (t) => root.outName = t
-        }
-        SelectField {
-            id: outPresetField
-            width: parent.width
-            visible: root.outIsPreset
-            label: root.outKind.toUpperCase() === "STREAM" ? qsTr("Streaming preset") : qsTr("Recording preset")
-            placeholder: qsTr("Pick a preset")
-            readonly property var presets: {
-                root.modelsRev
-                // A Recording output takes a recording preset or an audio one.
-                return root.outKind.toUpperCase() === "STREAM"
-                       ? PresetListModel.presetsOfKind("streaming")
-                       : PresetListModel.presetsOfKind("recording").concat(PresetListModel.presetsOfKind("audio"))
+            title: qsTr("Output")
+
+            SettingsField {
+                width: parent.width
+                label: qsTr("Name")
+                text: root.outName
+                onTextEdited: (t) => root.outName = t
             }
-            // The box shows the preset's NAME; the value that is kept is its id.
-            value: PresetListModel.nameOf(root.outPresetId)
-            options: outPresetField.presets.map((p) => ({ label: p.name, value: p.presetId }))
-            onValuePicked: (v) => {
-                // The panel reports the picked label; map it back to the id.
-                for (let i = 0; i < outPresetField.presets.length; ++i)
-                    if (outPresetField.presets[i].name === v || outPresetField.presets[i].presetId === v)
-                        root.outPresetId = outPresetField.presets[i].presetId
+            SelectField {
+                id: outPresetField
+                objectName: "selfTestOutputPreset"
+                width: parent.width
+                label: root.outKind.toUpperCase() === "STREAM" ? qsTr("Streaming preset") : qsTr("Recording preset")
+                labelSize: Theme.textSub
+                placeholder: qsTr("Pick a preset")
+                readonly property var presets: {
+                    Deps.on(root.modelsRev)
+                    return root.presetsFor(root.outKind)
+                }
+                // The box shows the preset's NAME; the value that is kept is its id.
+                value: PresetListModel.nameOf(root.outPresetId)
+                options: {
+                    Deps.on(root.outputDialogShown)
+                    return outPresetField.presets.map((p) => {
+                        const holder = root.presetHolder(p.presetId, root.editOutputRow)
+                        return { label: holder === "" ? p.name : qsTr("%1 — used by “%2”").arg(p.name).arg(holder),
+                                 value: p.presetId, disabled: holder !== "" && p.presetId !== root.outPresetId }
+                    })
+                }
+                onValuePicked: (v) => {
+                    // The panel reports the picked label; map it back to the id.
+                    for (let i = 0; i < outPresetField.presets.length; ++i) {
+                        const preset = outPresetField.presets[i]
+                        if (preset.name !== v && preset.presetId !== v)
+                            continue
+                        // A new output's name follows the preset until the operator types one of their own.
+                        if (root.editOutputRow < 0
+                                && (root.outName === "" || root.outName === PresetListModel.nameOf(root.outPresetId)))
+                            root.outName = preset.name
+                        root.outPresetId = preset.presetId
+                    }
+                }
             }
-        }
-        Text {
-            width: parent.width
-            visible: root.outIsPreset
-            text: outPresetField.presets.length === 0
-                  ? qsTr("There are no presets of this type yet. Make one in Settings · Recording, then pick it here.")
-                  : qsTr("This output uses that preset's settings; edit them in Settings · Recording.")
-            wrapMode: Text.WordWrap
-            color: Theme.textMuted
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.textXs
+            FieldNote {
+                width: parent.width
+                text: outPresetField.presets.length === 0
+                      ? qsTr("There are no presets of this type yet. Make one in Settings · Recording, then pick it here.")
+                      : qsTr("This output uses that preset's settings; edit them in Settings · Recording.")
+            }
         }
 
         ScreenForm {
@@ -3326,6 +3490,7 @@ Item {
             placement: root.outDisplay
             locked: root.outLocked
             audioDevice: root.outAudioDevice
+            outputRow: root.editOutputRow
             onAudioDevicePicked: (id) => root.outAudioDevice = id
             onNameEdited: (t) => root.outName = t
             onResPicked: (v) => root.outRes = v
@@ -3351,25 +3516,27 @@ Item {
             font.pixelSize: Theme.textXs
         }
 
-        Item {
+        FormSection {
             width: parent.width
-            height: root.outIsHdmi ? 34 : 0
             visible: root.outIsHdmi
+            title: qsTr("Window")
 
-            Text {
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                text: qsTr("Stay on top")
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textSm
-            }
+            Item {
+                width: parent.width
+                height: 28
 
-            ToggleSwitch {
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                checked: root.outStayOnTop
-                onToggled: root.outStayOnTop = !root.outStayOnTop
+                FieldCaption {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Stay on top")
+                }
+
+                ToggleSwitch {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    checked: root.outStayOnTop
+                    onToggled: root.outStayOnTop = !root.outStayOnTop
+                }
             }
         }
     }

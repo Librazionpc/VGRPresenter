@@ -560,15 +560,15 @@ bool AudioMixer::AddMedia(float *out, uint32_t channels) const
     return mediaChunkFrames_ > 0;
 }
 
-void AudioMixer::ApplySpeakerStage(const NodeInfo &speakers, float *out, uint32_t frames,
-                                   uint32_t channels, uint32_t rateHz)
+void AudioMixer::ApplySpeakerStage(const NodeInfo &speakers, const std::string &stateKey, float *out,
+                                   uint32_t frames, uint32_t channels, uint32_t rateHz)
 {
     const float volume = speakers.volume.mute
         ? 0.0f : DbToLinear(static_cast<float>(speakers.volume.gainDb));
     const float left = volume * SourceChannelGain(speakers, 0);
     const float right = volume * SourceChannelGain(speakers, 1);
 
-    SourceDspState &state = dspState_[kSpeakersOutputId];
+    SourceDspState &state = dspState_[stateKey];
     for (uint32_t f = 0; f < frames; ++f) {
         float *frame = out + static_cast<size_t>(f) * channels;
         float l = frame[0];
@@ -639,7 +639,23 @@ bool AudioMixer::RenderOutput(std::string_view outputNodeId, float *out, uint32_
         return false;
     }
     BuildPlanes(*snap, frameCount, channelCount, sampleRateHz);
-    const bool any = MixSelected(*snap, outputNodeId, out, frameCount, channelCount);
+    bool any = MixSelected(*snap, outputNodeId, out, frameCount, channelCount);
+
+    // AN EXTRA SPEAKER OUTPUT is shaped like the Speakers card: its own volume, sides, effects and delay.
+    const auto target = snap->nodes.find(std::string(outputNodeId));
+    if (target != snap->nodes.end() && target->second.enabled) {
+        const auto flag = target->second.meta.find(kSpeakerOutputMeta);
+        if (flag != target->second.meta.end() && flag->second == "1") {
+            const std::string key(outputNodeId);
+            const bool tail = NodeDelayMs(target->second) > 0 || !target->second.processing.empty();
+            if (any || tail) {
+                ApplySpeakerStage(target->second, key, out, frameCount, channelCount, sampleRateHz);
+                any = true;
+            } else {
+                dspState_[key].holdLine.clear();   // silence stays silence; the delay line starts empty next time
+            }
+        }
+    }
     const float master = masterGain_.load(std::memory_order_relaxed);
     for (size_t i = 0; i < total; ++i) {
         float s = any ? out[i] * master : 0.0f;
@@ -802,7 +818,7 @@ bool AudioMixer::MixInto(const GraphSnapshot &snap, float *out, uint32_t frameCo
         return false;
     }
     if (speakers)
-        ApplySpeakerStage(*speakers, out, frameCount, channelCount, sampleRateHz);
+        ApplySpeakerStage(*speakers, kSpeakersOutputId, out, frameCount, channelCount, sampleRateHz);
 
     // Master scale + safety ceiling: never let a pathological stack clip.
     const float master = masterGain_.load(std::memory_order_relaxed);

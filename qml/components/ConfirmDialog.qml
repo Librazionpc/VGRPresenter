@@ -16,6 +16,8 @@ Item {
     property string cancelLabel: "Cancel"
     // "danger" renders the confirm button red; anything else uses primary styling.
     property string confirmVariant: "danger"
+    // The tile's glyph: a bin for what deletes, otherwise a plain "i". A caller may name its own.
+    property string glyph: root.confirmLabel.startsWith("Delete") || root.confirmLabel.startsWith("Remove") ? "trash" : "info"
     // An optional SECOND answer between Cancel and the confirm button ("Keep shows" beside "Delete
     // shows"): shown only when it has a label, answered through alternate().
     property string alternateLabel: ""
@@ -85,11 +87,13 @@ Item {
         // whose scrim has to stay window-sized.
         scale: AppScale.cardScale(card)
         transformOrigin: Item.Center
-        width: Math.max(380, buttonRow.implicitWidth + 2 * Theme.space6)
+        width: Math.max(420, buttonRow.implicitWidth + 2 * Theme.space6)
         height: dialogCol.implicitHeight + 2 * Theme.space6
         anchors.centerIn: parent
         radius: Theme.radiusLg
         color: Theme.surface
+        border.width: 1
+        border.color: Theme.border
 
         Column {
             id: dialogCol
@@ -98,23 +102,42 @@ Item {
             width: parent.width - 2 * Theme.space6
             spacing: Theme.space5
 
-            Text {
+            // The question beside a tile that says what sort it is: red for something that deletes or discards.
+            Item {
                 width: parent.width
-                text: root.title
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textLg
-                font.weight: Font.DemiBold
-                color: Theme.textPrimary
-                wrapMode: Text.WordWrap
-            }
+                height: Math.max(glyphTile.height, wording.height)
 
-            Text {
-                width: parent.width
-                text: root.message
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textSm
-                color: Theme.textSecondary
-                wrapMode: Text.WordWrap
+                GlyphTile {
+                    id: glyphTile
+                    glyph: root.glyph
+                    tint: root.confirmVariant === "danger" ? Theme.dangerLight : Theme.accentLight
+                }
+                Column {
+                    id: wording
+                    anchors.left: glyphTile.right
+                    anchors.leftMargin: 14
+                    anchors.right: parent.right
+                    spacing: 6
+
+                    Text {
+                        width: parent.width
+                        text: root.title
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.textLg
+                        font.weight: Font.DemiBold
+                        color: Theme.textPrimary
+                        wrapMode: Text.WordWrap
+                    }
+                    Text {
+                        width: parent.width
+                        visible: root.message !== ""
+                        text: root.message
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.textSm
+                        color: Theme.textSecondary
+                        wrapMode: Text.WordWrap
+                    }
+                }
             }
 
             Row {

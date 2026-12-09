@@ -172,151 +172,142 @@ Item {
             }
         }
 
-        Grid {
-            id: mediaGrid
-            readonly property int gap: 14
+        FormSection {
             width: parent.width
-            columns: 4
-            columnSpacing: mediaGrid.gap
-            rowSpacing: mediaGrid.gap
+            title: qsTr("Library")
 
-            Repeater {
-                model: root.filteredItems
-                delegate: Rectangle {
-                    id: mediaCard
-                    required property var modelData
-                    readonly property bool selected: root.selectedId === mediaCard.modelData.id
-                    readonly property bool hovered: cardHover.containsMouse
-                    readonly property bool isVideo: mediaCard.modelData.kind === "video"
-                    readonly property bool isAudio: mediaCard.modelData.kind === "audio"
-                    readonly property bool hasPicture: !mediaCard.isAudio
-                        && still.status === Image.Ready && still.sourceSize.width > 1
+            Grid {
+                id: mediaGrid
+                readonly property int gap: 14
+                width: parent.width
+                visible: root.filteredItems.length > 0
+                columns: 4
+                columnSpacing: mediaGrid.gap
+                rowSpacing: mediaGrid.gap
 
-                    width: Math.floor((mediaGrid.width - mediaGrid.gap * (mediaGrid.columns - 1)) / mediaGrid.columns)
-                    height: 118
-                    radius: 8
-                    clip: true
-                    color: mediaCard.selected ? Qt.alpha(Theme.accent, 0.15)
-                         : (mediaCard.hovered ? Theme.rowBg : Theme.inset)
-                    border.width: mediaCard.selected ? 1.5 : 1
-                    border.color: mediaCard.selected ? Theme.accent
-                                : (mediaCard.hovered ? Qt.alpha(Theme.accent, 0.45) : Theme.borderSubtle)
-                    Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-                    Behavior on border.color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
+                Repeater {
+                    model: root.filteredItems
+                    delegate: Rectangle {
+                        id: mediaCard
+                        required property var modelData
+                        readonly property bool selected: root.selectedId === mediaCard.modelData.id
+                        readonly property bool hovered: cardHover.containsMouse
+                        readonly property bool isVideo: mediaCard.modelData.kind === "video"
+                        readonly property bool isAudio: mediaCard.modelData.kind === "audio"
+                        readonly property bool hasPicture: !mediaCard.isAudio
+                            && still.status === Image.Ready && still.sourceSize.width > 1
 
-                    Image {
-                        id: still
-                        anchors.fill: parent
-                        visible: mediaCard.hasPicture
-                        asynchronous: true
-                        cache: true
-                        fillMode: Image.PreserveAspectCrop
-                        source: mediaCard.isAudio ? ""
-                            : "image://mediathumb/250/-1/" + encodeURIComponent(mediaCard.modelData.path || "")
-                    }
+                        width: Math.floor((mediaGrid.width - mediaGrid.gap * (mediaGrid.columns - 1)) / mediaGrid.columns)
+                        height: 118
+                        radius: Theme.radiusLg
+                        clip: true
+                        color: mediaCard.selected ? Qt.alpha(Theme.accent, 0.15)
+                             : (mediaCard.hovered ? Theme.rowBg : Theme.inset)
+                        border.width: mediaCard.selected ? 2 : 1
+                        border.color: mediaCard.selected ? Theme.accent
+                                    : (mediaCard.hovered ? Qt.alpha(Theme.accent, 0.45) : Theme.borderSubtle)
+                        Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
+                        Behavior on border.color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
-                    IconGlyph {
-                        anchors.centerIn: parent
-                        visible: !mediaCard.hasPicture
-                        name: mediaCard.isAudio ? "music" : (mediaCard.isVideo ? "camera" : "layoutTemplate")
-                        color: Theme.textMuted
-                        fit: true
-                        width: 16; height: 16
-                        scale: 2
-
-                        SequentialAnimation on opacity {
-                            running: !mediaCard.isAudio && still.status === Image.Loading
-                            loops: Animation.Infinite
-                            NumberAnimation { from: 1.0; to: 0.3; duration: 700; easing.type: Easing.InOutSine }
-                            NumberAnimation { from: 0.3; to: 1.0; duration: 700; easing.type: Easing.InOutSine }
+                        Image {
+                            id: still
+                            anchors.fill: parent
+                            visible: mediaCard.hasPicture
+                            asynchronous: true
+                            cache: true
+                            fillMode: Image.PreserveAspectCrop
+                            source: mediaCard.isAudio ? ""
+                                : "image://mediathumb/250/-1/" + encodeURIComponent(mediaCard.modelData.path || "")
                         }
-                    }
-
-                    // Play badge — marks a video even when its still IS showing
-                    // (a poster frame alone looks like a photo).
-                    Rectangle {
-                        visible: mediaCard.isVideo
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        anchors.margins: 6
-                        width: 24; height: 24
-                        radius: 12
-                        color: "#b0000000"
 
                         IconGlyph {
                             anchors.centerIn: parent
-                            name: "play"
-                            color: "#ffffff"
-                            width: 11; height: 11
+                            visible: !mediaCard.hasPicture
+                            name: mediaCard.isAudio ? "music" : (mediaCard.isVideo ? "camera" : "layoutTemplate")
+                            color: Theme.textMuted
+                            fit: true
+                            width: 16; height: 16
+                            scale: 2
+
+                            SequentialAnimation on opacity {
+                                running: !mediaCard.isAudio && still.status === Image.Loading
+                                loops: Animation.Infinite
+                                NumberAnimation { from: 1.0; to: 0.3; duration: 700; easing.type: Easing.InOutSine }
+                                NumberAnimation { from: 0.3; to: 1.0; duration: 700; easing.type: Easing.InOutSine }
+                            }
                         }
-                    }
 
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        height: 28
-                        color: mediaCard.hasPicture ? "#a0161823" : "transparent"
+                        // Play badge — marks a video even when its still IS showing
+                        // (a poster frame alone looks like a photo).
+                        Rectangle {
+                            visible: mediaCard.isVideo
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.margins: 6
+                            width: 24; height: 24
+                            radius: 12
+                            color: "#b0000000"
 
-                        Text {
-                            anchors.centerIn: parent
-                            width: parent.width - 12
-                            horizontalAlignment: Text.AlignHCenter
-                            text: mediaCard.modelData.name
-                            color: Theme.textPrimary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 12
-                            elide: Text.ElideMiddle
+                            IconGlyph {
+                                anchors.centerIn: parent
+                                name: "play"
+                                color: "#ffffff"
+                                width: 11; height: 11
+                            }
                         }
-                    }
 
-                    // Click selects; double-click is the whole gesture (pick AND
-                    // insert) for a file the operator is sure about.
-                    MouseArea {
-                        id: cardHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.selectedId = mediaCard.modelData.id
-                        onDoubleClicked: {
-                            root.selectedId = mediaCard.modelData.id
-                            root.applied(mediaCard.modelData)
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: 28
+                            color: mediaCard.hasPicture ? "#a0161823" : "transparent"
+
+                            Text {
+                                anchors.centerIn: parent
+                                width: parent.width - 12
+                                horizontalAlignment: Text.AlignHCenter
+                                text: mediaCard.modelData.name
+                                color: Theme.textPrimary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 12
+                                elide: Text.ElideMiddle
+                            }
+                        }
+
+                        // Click selects; double-click is the whole gesture (pick AND
+                        // insert) for a file the operator is sure about.
+                        MouseArea {
+                            id: cardHover
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.selectedId = mediaCard.modelData.id
+                            onDoubleClicked: {
+                                root.selectedId = mediaCard.modelData.id
+                                root.applied(mediaCard.modelData)
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Nothing to show yet (an empty library, a fresh install, or a search
-        // that matched nothing) — said in words rather than as a blank card.
-        Text {
-            visible: root.filteredItems.length === 0
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            text: root.items.length === 0
-                ? qsTr("No media yet — add a folder below, or copy files into one you have added.")
-                : qsTr("Nothing here matches that search.")
-            color: Theme.textMuted
-            font.family: Theme.fontFamily
-            font.pixelSize: 13
-            wrapMode: Text.WordWrap
-        }
-
-        Text {
-            text: qsTr("Browse this PC…")
-            color: browseArea.containsMouse ? Theme.accentLight : Theme.textSecondary
-            font.family: Theme.fontFamily
-            font.pixelSize: 14
-            Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-            MouseArea {
-                id: browseArea
-                anchors.fill: parent
-                anchors.margins: -6
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.browseRequested()
+            // Nothing to show yet (an empty library, a fresh install, or a search
+            // that matched nothing) — said in words rather than as a blank card.
+            FieldNote {
+                visible: root.filteredItems.length === 0
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: root.items.length === 0
+                    ? qsTr("No media yet — add a folder below, or copy files into one you have added.")
+                    : qsTr("Nothing here matches that search.")
             }
+        }
+
+        AppButton {
+            text: qsTr("Browse this PC…")
+            variant: "secondary"
+            onClicked: root.browseRequested()
         }
     }
 }

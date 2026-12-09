@@ -21,6 +21,8 @@ Item {
     // "smpte" | "gradient" | "checker" | "solidred"
     property string pattern: "smpte"
     property string audioDevice: ""
+    // The roster row being edited (-1 = a new output), so its own sound device is not counted as taken.
+    property int outputRow: -1
 
     // ---- Change signals (consumer writes state on each) ----
     signal nameEdited(string text)
@@ -38,8 +40,10 @@ Item {
     // ---- Output endpoints ----
     readonly property var audioDeviceOptions: {
         const out = [{ label: qsTr("Same as program"), key: "" }]
-        void root.deviceRev
+        Deps.on(root.deviceRev)
+        Deps.on(root.visible)   // who holds which device is read afresh each time the form shows
         const list = EngineBridge.audioDevices
+        const used = SpeakerService.devicesInUse(root.outputRow, false)
         for (let i = 0; i < list.length; ++i) {
             const d = list[i]
             if (d.isInput === true)
@@ -47,7 +51,11 @@ Item {
             const id = d.id === undefined ? "" : String(d.id)
             if (id === "")
                 continue
-            out.push({ label: d.label === undefined ? id : String(d.label), key: id })
+            // A device somebody else plays on is shown, named and not pickable.
+            const label = d.label === undefined ? id : String(d.label)
+            const holder = used[id]
+            out.push({ label: holder === undefined ? label : qsTr("%1 — used by %2").arg(label).arg(holder),
+                       key: id, taken: holder !== undefined && id !== root.audioDevice })
         }
         return out
     }
@@ -143,202 +151,79 @@ Item {
         width: parent.width
         spacing: Theme.space4
 
-        SettingsField {
+        FormSection {
             width: parent.width
-            label: "Screen name"
-            placeholder: "e.g. Stage Left Projector"
-            text: root.name
-            onTextEdited: (t) => root.nameEdited(t)
-        }
+            title: qsTr("Screen")
 
-        Column {
-            width: parent.width
-            spacing: Theme.space2
-            visible: root.showType
-            height: root.showType ? implicitHeight : 0
+            SettingsField {
+                width: parent.width
+                label: qsTr("Screen name")
+                placeholder: qsTr("e.g. Stage Left Projector")
+                text: root.name
+                onTextEdited: (t) => root.nameEdited(t)
+            }
 
-            Text {
-                text: "Output type"
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
+            Column {
+                width: parent.width
+                spacing: Theme.space2
+                visible: root.showType
+
+                FieldCaption { text: qsTr("Output type") }
+
+                Row {
+                    spacing: Theme.space2
+
+                    Repeater {
+                        model: ["HDMI", "NDI", "SDI", "REC", "STREAM"]
+
+                        delegate: SelectableChip {
+                            required property string modelData
+                            label: modelData
+                            selected: root.type === modelData
+                            onPicked: root.typePicked(modelData)
+                        }
+                    }
+                }
             }
 
             Row {
-                spacing: Theme.space2
-
-                Repeater {
-                    model: ["HDMI", "NDI", "SDI", "REC", "STREAM"]
-
-                    delegate: SelectableChip {
-                        required property string modelData
-                        label: modelData
-                        selected: root.type === modelData
-                        onPicked: root.typePicked(modelData)
-                    }
-                }
-            }
-        }
-
-        Row {
-            width: parent.width
-            spacing: Theme.space4
-
-            Column {
-                width: (parent.width - Theme.space4) / 2
-                spacing: Theme.space2
-
-                Text {
-                    text: "Resolution"
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.textXs
-                }
-
-                Rectangle {
-                    id: resBox
-                    width: parent.width
-                    height: 34
-                    radius: Theme.radiusMd
-                    color: Theme.inset
-                    border.width: 1
-                    border.color: Theme.border
-
-                    Text {
-                        x: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: root.res
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.textSm
-                    }
-
-                    IconGlyph {
-                        anchors.right: parent.right
-                        anchors.rightMargin: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        name: "chevronDown"
-                        color: Theme.textMuted
-                        width: 12; height: 12
-                        }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: resMenu.openAt(resBox, 0, resBox.height + 4, root.Window.contentItem)
-                    }
-                }
-            }
-
-            Column {
-                width: (parent.width - Theme.space4) / 2
-                spacing: Theme.space2
-
-                Text {
-                    text: "Refresh rate"
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.textXs
-                }
-
-                Rectangle {
-                    id: refreshBox
-                    width: parent.width
-                    height: 34
-                    radius: Theme.radiusMd
-                    color: Theme.inset
-                    border.width: 1
-                    border.color: Theme.border
-
-                    Text {
-                        x: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: root.refresh
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.textSm
-                    }
-
-                    IconGlyph {
-                        anchors.right: parent.right
-                        anchors.rightMargin: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        name: "chevronDown"
-                        color: Theme.textMuted
-                        width: 12; height: 12
-                        }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: refreshMenu.openAt(refreshBox, 0, refreshBox.height + 4, root.Window.contentItem)
-                    }
-                }
-            }
-        }
-
-        // ---- Where this output's sound comes out ----------------------------
-        Column {
-            width: parent.width
-            spacing: Theme.space2
-
-            Text {
-                text: qsTr("Plays audio on")
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-            }
-
-            Rectangle {
-                id: audioDeviceBox
                 width: parent.width
-                height: 34
-                radius: Theme.radiusMd
-                color: Theme.inset
-                border.width: 1
-                border.color: Theme.border
+                spacing: Theme.space4
 
-                Text {
-                    x: 12
-                    width: parent.width - 36
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: root.audioDeviceLabel
-                    color: root.audioDevice === "" ? Theme.textMuted : Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.textSm
-                    elide: Text.ElideRight
+                SelectField {
+                    objectName: "selfTestScreenRes"
+                    width: (parent.width - Theme.space4) / 2
+                    label: qsTr("Resolution")
+                    labelSize: Theme.textSub
+                    value: root.res
+                    options: root.resOptions.map((r) => ({ label: r }))
+                    onValuePicked: (v) => root.resPicked(v)
                 }
+                SelectField {
+                    width: (parent.width - Theme.space4) / 2
+                    label: qsTr("Refresh rate")
+                    labelSize: Theme.textSub
+                    value: root.refresh
+                    options: root.refreshOptions.map((r) => ({ label: r }))
+                    onValuePicked: (v) => root.refreshPicked(v)
+                }
+            }
 
-                IconGlyph {
-                    anchors.right: parent.right
-                    anchors.rightMargin: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    name: "chevronDown"
-                    color: Theme.textMuted
-                    width: 12; height: 12
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: audioDeviceMenu.openAt(audioDeviceBox, 0,
-                                                      audioDeviceBox.height + 4,
-                                                      root.Window.contentItem)
-                }
+            // ---- Where this output's sound comes out ----------------------------
+            SelectField {
+                width: parent.width
+                label: qsTr("Plays audio on")
+                labelSize: Theme.textSub
+                value: root.audioDeviceLabel
+                options: root.audioDeviceOptions.map((o) => ({ label: o.label, value: o.key, disabled: o.taken === true }))
+                onValuePicked: (v) => root.audioDevicePicked(v)
             }
         }
 
-        Column {
+        FormSection {
             width: parent.width
-            spacing: Theme.space2
             visible: root.type === "HDMI" || root.type === "SDI"
-
-            Text {
-                text: "Screen placement"
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-            }
+            title: qsTr("Screen placement")
 
             Item {
                 id: placementRow
@@ -681,16 +566,9 @@ Item {
             }
         }
 
-        Column {
+        FormSection {
             width: parent.width
-            spacing: Theme.space2
-
-            Text {
-                text: "Test patterns"
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-            }
+            title: qsTr("Test patterns")
 
             Row {
                 spacing: Theme.space2
@@ -714,42 +592,4 @@ Item {
             }
         }
     }
-
-    // Option menus for the two select boxes — shared DropdownPanel, opened
-    // under their fields and clamped to the window.
-    DropdownPanel {
-        id: resMenu
-        visible: false
-        model: root.resOptions.map((r) => { return { label: r } })
-        onItemActivated: (label) => {
-            root.resPicked(label)
-            resMenu.visible = false
-        }
-    }
-    MenuCatcher { menu: resMenu; closesOnWheel: false }
-
-    DropdownPanel {
-        id: refreshMenu
-        visible: false
-        model: root.refreshOptions.map((r) => { return { label: r } })
-        onItemActivated: (label) => {
-            root.refreshPicked(label)
-            refreshMenu.visible = false
-        }
-    }
-    MenuCatcher { menu: refreshMenu; closesOnWheel: false }
-
-    DropdownPanel {
-        id: audioDeviceMenu
-        visible: false
-        model: root.audioDeviceOptions.map((o) => {
-            return { label: o.label, key: o.key, accent: o.key === root.audioDevice }
-        })
-        onItemActivated: (label, item) => {
-            void label
-            root.audioDevicePicked(item && item.key !== undefined ? String(item.key) : "")
-            audioDeviceMenu.visible = false
-        }
-    }
-    MenuCatcher { menu: audioDeviceMenu; closesOnWheel: false }
 }

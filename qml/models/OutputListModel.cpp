@@ -14,6 +14,7 @@
 #include "modules/presentation/CompositorState.hpp"
 #include "modules/presentation/SlideRules.hpp"
 #include "modules/project/OutputStore.hpp"
+#include "platform/PlatformAccessor.hpp"
 
 #include <QGuiApplication>
 #include <QJSEngine>
@@ -22,6 +23,7 @@
 #include <QStringList>
 #include <QTimer>
 #include <QTimerEvent>
+#include <QWindow>
 #include <algorithm>
 #include <cstdio>
 #include <utility>
@@ -43,6 +45,84 @@ namespace {
 bool isScreenTransport(const OutputItem &o)
 {
     return !o.onAirOnly && o.kind == QLatin1String("HDMI");
+}
+
+// A SPEAKER output is sound on one audio device: no picture, no window, no tile on the wall, and it never takes
+// "active" (that is the picture the program follows) nor counts as "an output that keeps running".
+bool isSoundOnly(const OutputItem &o)
+{
+    return o.kind == QLatin1String("SPEAKER");
+}
+bool wantsNoScreen(const QString &kind)
+{
+    return kind == QLatin1String("NDI") || kind == QLatin1String("SPEAKER");
+}
+
+// SELF-TEST ONLY: every display reports one name and no serial — two identical projectors.
+bool twinScreens()
+{
+    static const bool twins = qEnvironmentVariableIsSet("VGR_SELFTEST")
+                              && qEnvironmentVariableIsSet("VGR_TWIN_SCREENS");
+    return twins;
+}
+QString screenModelName(const QScreen *screen)
+{
+    return twinScreens() ? QStringLiteral("Twin") : screen->name();
+}
+QString screenSerial(const QScreen *screen)
+{
+    return twinScreens() ? QString() : screen->serialNumber().trimmed();
+}
+QString screenPlace(const QScreen *screen)
+{
+    return QStringLiteral("%1,%2").arg(screen->geometry().x()).arg(screen->geometry().y());
+}
+
+// WHAT A DISPLAY IS CALLED IN THE ROSTER. Windows names an external display after its MODEL, so two identical
+// projectors are both "DELL P2422H": told apart by name alone they were ONE display — one output took it from the
+// other, or both windows opened on the first and the second got nothing. So the key carries the display's serial
+// number, and where displays of one name have no serial of their own, its place on the desktop. A display with a
+// name of its own and no serial keeps the plain name.
+QString screenKey(const QScreen *screen)
+{
+    const QString name = screenModelName(screen);
+    const QString serial = screenSerial(screen);
+    bool sameName = false;
+    bool sameSerial = false;
+    for (const QScreen *other : QGuiApplication::screens()) {
+        if (other == screen || screenModelName(other) != name)
+            continue;
+        sameName = true;
+        sameSerial = sameSerial || screenSerial(other) == serial;
+    }
+    if (!serial.isEmpty() && !sameSerial)
+        return name + QStringLiteral("|sn:") + serial;
+    if (sameName)
+        return name + QStringLiteral("|at:") + screenPlace(screen);
+    return name;
+}
+
+// The connected display a roster key means, or null when it is not connected.
+QScreen *findScreen(const QString &key)
+{
+    if (key.isEmpty() || !qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
+        return nullptr;
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    for (QScreen *s : screens)
+        if (screenKey(s) == key)
+            return s;
+    const int bar = key.lastIndexOf(QLatin1Char('|'));
+    const QString name = bar < 0 ? key : key.left(bar);
+    const QString id = bar < 0 ? QString() : key.mid(bar + 1);
+    for (QScreen *s : screens) {
+        if (screenModelName(s) != name)
+            continue;
+        if (id.isEmpty()                                     // a roster saved by name alone
+            || id == QStringLiteral("sn:") + screenSerial(s)
+            || id == QStringLiteral("at:") + screenPlace(s))
+            return s;
+    }
+    return nullptr;
 }
 }
 
@@ -157,7 +237,7 @@ void OutputListModel::reloadFromStore()
         // "" = the program stream (the default, and what every older row is).
         item.audioDevice = QString::fromStdString(so.audioDevice);
         item.presetId = QString::fromStdString(so.presetId);
-        item.onAirOnly = so.onAirOnly || item.kind == QLatin1String("NDI");
+        item.onAirOnly = so.onAirOnly || wantsNoScreen(item.kind);
         if (item.onAirOnly && !item.screenName.isEmpty()) {
             item.screenName.clear();
             item.res.clear();
@@ -166,16 +246,10 @@ void OutputListModel::reloadFromStore()
         item.content = content;   // the six defaults, then the persisted toggles on top
         for (int i = 0; i < item.content.size() && i < 6; ++i)
             item.content[i].enabled = so.contentToggles[i];
-        if (!item.screenName.isEmpty()) {
-            bool screenThere = false;
-            for (const QScreen *s : screens)
-                if (s->name() == item.screenName) { screenThere = true; break; }
-            if (!screenThere) {
-                item.screenName.clear();
-                item.res.clear();
-                item.refresh.clear();
-            }
-        }
+        // A DISPLAY THAT IS NOT CONNECTED KEEPS ITS OUTPUT'S CLAIM (the window stays closed until it is back).
+        // Forgetting it here meant one start with the projector off lost the assignment for good.
+        if (const QScreen *s = findScreen(item.screenName))
+            item.screenName = screenKey(s);
         // A ROSTER SAVED BEFORE "ONE SCREEN, ONE OUTPUT" can carry two rows on the same display — the
         // state that opened two windows at one x/y and drew one picture over the other. The first claim
         // keeps the screen; a later row is released here instead of fighting it every session.
@@ -230,7 +304,7 @@ void OutputListModel::reloadFromStore()
             main.res = QStringLiteral("%1×%2").arg(mode.width()).arg(mode.height());
             main.refresh = refresh > 0 ? QStringLiteral("%1 Hz").arg(qRound(refresh))
                                        : QStringLiteral("60 Hz");
-            main.screenName = primary->name();
+            main.screenName = screenKey(primary);
         } else {
             main.res = QStringLiteral("1920×1080");
             main.refresh = QStringLiteral("60 Hz");
@@ -519,7 +593,7 @@ void OutputListModel::addScreen(const QString &name, const QString &type,
     item.isEnabled = !asDraft;
     item.draft = asDraft;
     item.styleId = QStringLiteral();
-    item.onAirOnly = type == QLatin1String("NDI");
+    item.onAirOnly = wantsNoScreen(type);
     // An HDMI row is a window on a PHYSICAL SCREEN, and two windows on one screen draw over each other.
     // A new row takes the first screen no other row holds, so a second HDMI output is a second picture.
     if (!item.onAirOnly)
@@ -554,12 +628,15 @@ void OutputListModel::duplicateOutput(int index)
     // source's screenName, so both windows opened at the same x/y and size and their pictures drew over
     // each other ("Main Output" and "Main Output 2" showing one HDMI). A copy takes the first screen
     // nothing else claims, or none at all — the operator assigns one in Settings · Outputs.
-    copy.screenName = copy.kind == QLatin1String("NDI") ? QString()
-                                                        : freeScreenName(-1, QString());
+    copy.screenName = wantsNoScreen(copy.kind) ? QString()
+                                               : freeScreenName(-1, QString());
     if (copy.screenName.isEmpty()) {
         copy.res.clear();
         copy.refresh.clear();
     }
+    // Nor a second player on the same sound device, or a second sender with the same preset: it picks its own.
+    copy.audioDevice.clear();
+    copy.presetId.clear();
     beginInsertRows(QModelIndex(), index + 1, index + 1);
     m_outputs.insert(index + 1, copy);
     endInsertRows();
@@ -592,7 +669,7 @@ void OutputListModel::setActive(int index)
     if (index < 0 || index >= m_outputs.size())
         return;
     // A disabled screen can't be sent live — that's what disabled means.
-    if (!m_outputs[index].isEnabled)
+    if (!m_outputs[index].isEnabled || isSoundOnly(m_outputs[index]))
         return;
     // (an operator's own pick ends a hand-off; setEnabled re-records one after calling this)
     m_activeHandedOffFrom.clear();
@@ -650,10 +727,11 @@ bool OutputListModel::applyEnabled(int index, bool on, bool paused)
         return true;
     }
 
-    if (!on) {
+    if (!on && !isSoundOnly(m_outputs[index])) {
+        // A speaker output does not count: the last picture output has to keep running.
         int enabledCount = 0;
         for (const OutputItem &item : m_outputs)
-            if (item.isEnabled)
+            if (item.isEnabled && !isSoundOnly(item))
                 ++enabledCount;
         if (enabledCount <= 1)
             return false;
@@ -679,7 +757,7 @@ bool OutputListModel::applyEnabled(int index, bool on, bool paused)
         // "Active" now goes to the next switched-on output, and comes back with this one (below).
         int fallback = -1;
         for (int i = 0; i < m_outputs.size() && fallback < 0; ++i)
-            if (i != index && m_outputs.at(i).isEnabled)
+            if (i != index && m_outputs.at(i).isEnabled && !isSoundOnly(m_outputs.at(i)))
                 fallback = i;
         const QString handedFrom = m_outputs.at(index).id;
         m_outputs[index].active = false;
@@ -701,7 +779,7 @@ bool OutputListModel::applyEnabled(int index, bool on, bool paused)
         // chose another active output meanwhile. And if no output is active at all, this one becomes it.
         const bool takesBack = on && !m_activeHandedOffFrom.isEmpty() && m_activeHandedOffFrom == m_outputs.at(index).id
                                && activeIndex() >= 0 && m_outputs.at(activeIndex()).id == m_activeHandedOffTo;
-        if (on && (takesBack || activeIndex() < 0))
+        if (on && !isSoundOnly(m_outputs.at(index)) && (takesBack || activeIndex() < 0))
             setActive(index);
     }
     return true;
@@ -752,7 +830,7 @@ void OutputListModel::setKind(int index, const QString &kind)
         m_outputs[index].res.clear();
         m_outputs[index].refresh.clear();
     }
-    m_outputs[index].onAirOnly = kind == QLatin1String("NDI");
+    m_outputs[index].onAirOnly = wantsNoScreen(kind);
     const QModelIndex changed = this->index(index);
     emit dataChanged(changed, changed, { KindRole, ScreenNameRole, ResRole, RefreshRole, OnAirOnlyRole });
     saveRoster();
@@ -821,7 +899,7 @@ QVariantList OutputListModel::displays() const
         const QRect g = screen->geometry();
         list.append(QVariantMap{
             { "index", i },
-            { "name", screen->name() },
+            { "name", screenKey(screen) },
             { "label", screen->model().isEmpty() ? screen->name() : screen->model() },
             { "x", g.x() },
             { "y", g.y() },
@@ -838,27 +916,20 @@ QVariantMap OutputListModel::displayFor(int index) const
     if (index < 0 || index >= m_outputs.size())
         return {};
 
-    const QString target = m_outputs.at(index).screenName;
-    if (target.isEmpty())
+    QScreen *screen = findScreen(m_outputs.at(index).screenName);
+    if (!screen)
         return {};
-
-    const QList<QScreen *> screens = QGuiApplication::screens();
-    for (const QScreen *screen : screens) {
-        if (screen->name() == target) {
-            const QRect g = screen->geometry();
-            return QVariantMap{
-                { "index", static_cast<int>(screens.indexOf(screen)) },
-                { "name", screen->name() },
-                { "label", screen->model().isEmpty() ? screen->name() : screen->model() },
-                { "x", g.x() },
-                { "y", g.y() },
-                { "width", g.width() },
-                { "height", g.height() },
-                { "refresh", qRound(screen->refreshRate()) },
-            };
-        }
-    }
-    return {};
+    const QRect g = screen->geometry();
+    return QVariantMap{
+        { "index", static_cast<int>(QGuiApplication::screens().indexOf(screen)) },
+        { "name", screenKey(screen) },
+        { "label", screen->model().isEmpty() ? screen->name() : screen->model() },
+        { "x", g.x() },
+        { "y", g.y() },
+        { "width", g.width() },
+        { "height", g.height() },
+        { "refresh", qRound(screen->refreshRate()) },
+    };
 }
 
 int OutputListModel::screensRevision() const
@@ -898,25 +969,24 @@ void OutputListModel::trackScreen(QScreen *screen)
 void OutputListModel::screensChangedNow()
 {
     for (int i = 0; i < m_outputs.size(); ++i) {
-        const QString target = m_outputs.at(i).screenName;
-        if (target.isEmpty() || m_outputs.at(i).onAirOnly)
+        if (m_outputs.at(i).onAirOnly)
             continue;
-        for (const QScreen *screen : QGuiApplication::screens()) {
-            if (screen->name() != target)
-                continue;
-            const QRect g = screen->geometry();
-            const QString res = QStringLiteral("%1×%2").arg(g.width()).arg(g.height());
-            const QString refresh = QStringLiteral("%1 Hz").arg(qRound(screen->refreshRate()));
-            if (m_outputs.at(i).res == res && m_outputs.at(i).refresh == refresh)
-                break;
-            const QString previousRefresh = m_outputs.at(i).refresh;
-            m_outputs[i].res = res;
-            m_outputs[i].refresh = refresh;
-            emit dataChanged(index(i), index(i), { ResRole, RefreshRole });
-            saveRoster();
-            notifyFrameRateChanged(i, previousRefresh, refresh);
-            break;
-        }
+        const QScreen *screen = findScreen(m_outputs.at(i).screenName);
+        if (!screen)
+            continue;
+        const QRect g = screen->geometry();
+        const QString key = screenKey(screen);   // a twin plugged in or out changes how it is told apart
+        const QString res = QStringLiteral("%1×%2").arg(g.width()).arg(g.height());
+        const QString refresh = QStringLiteral("%1 Hz").arg(qRound(screen->refreshRate()));
+        if (m_outputs.at(i).screenName == key && m_outputs.at(i).res == res && m_outputs.at(i).refresh == refresh)
+            continue;
+        const QString previousRefresh = m_outputs.at(i).refresh;
+        m_outputs[i].screenName = key;
+        m_outputs[i].res = res;
+        m_outputs[i].refresh = refresh;
+        emit dataChanged(index(i), index(i), { ScreenNameRole, ResRole, RefreshRole });
+        saveRoster();
+        notifyFrameRateChanged(i, previousRefresh, refresh);
     }
     ++m_screensRevision;
     emit screensChanged();
@@ -924,12 +994,8 @@ void OutputListModel::screensChangedNow()
 
 QRect OutputListModel::screenRect(const QString &screenName) const
 {
-    if (screenName.isEmpty() || !qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
-        return {};
-    for (const QScreen *screen : QGuiApplication::screens())
-        if (screen && screen->name() == screenName)
-            return screen->geometry();
-    return {};
+    const QScreen *screen = findScreen(screenName);
+    return screen ? screen->geometry() : QRect();
 }
 
 // A display is HELD by a row that names it, or names a screen with the very same geometry (a mirrored monitor is two
@@ -971,6 +1037,30 @@ int OutputListModel::mirroredBy(int index) const
     return -1;
 }
 
+void OutputListModel::setScreenProblem(const QString &outputId, const QString &code, const QString &text)
+{
+    if (outputId.isEmpty())
+        return;
+    if (code.isEmpty()) {
+        if (m_screenProblems.remove(outputId) == 0)
+            return;
+    } else {
+        const QVariantMap problem{ { QStringLiteral("code"), code }, { QStringLiteral("text"), text } };
+        if (m_screenProblems.value(outputId).toMap() == problem)
+            return;
+        m_screenProblems.insert(outputId, problem);
+    }
+    emit screenProblemsChanged();
+}
+
+bool OutputListModel::windowCovered(QObject *window) const
+{
+    const auto *w = qobject_cast<QWindow *>(window);
+    if (!w || !w->isVisible() || !w->handle())
+        return false;
+    return bps::platform::PlatformAccessor::Get().IsWindowCovered(static_cast<std::uintptr_t>(w->winId()));
+}
+
 QString OutputListModel::freeScreenName(int exceptRow, const QString &preferred) const
 {
     if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
@@ -978,8 +1068,8 @@ QString OutputListModel::freeScreenName(int exceptRow, const QString &preferred)
     if (!preferred.isEmpty() && rowHoldingScreen(preferred, exceptRow) < 0)
         return preferred;
     for (const QScreen *screen : QGuiApplication::screens()) {
-        if (screen && rowHoldingScreen(screen->name(), exceptRow) < 0)
-            return screen->name();
+        if (screen && rowHoldingScreen(screenKey(screen), exceptRow) < 0)
+            return screenKey(screen);
     }
     return QString();   // every screen is already an output: no window at all beats two on one screen
 }
@@ -1012,21 +1102,16 @@ void OutputListModel::setScreenName(int index, const QString &screenName)
 
     m_outputs[index].screenName = screenName;
 
-    if (!screenName.isEmpty()) {
-        const QList<QScreen *> screens = QGuiApplication::screens();
-        for (const QScreen *screen : screens) {
-            if (screen->name() != screenName)
-                continue;
-            const QRect g = screen->geometry();
-            const QString previousRefresh = m_outputs[index].refresh;
-            m_outputs[index].res = QStringLiteral("%1×%2").arg(g.width()).arg(g.height());
-            m_outputs[index].refresh = QStringLiteral("%1 Hz").arg(qRound(screen->refreshRate()));
-            const QModelIndex changed = this->index(index);
-            emit dataChanged(changed, changed, { ScreenNameRole, ResRole, RefreshRole });
-            saveRoster();
-            notifyFrameRateChanged(index, previousRefresh, m_outputs[index].refresh);
-            return;
-        }
+    if (const QScreen *screen = findScreen(screenName)) {
+        const QRect g = screen->geometry();
+        const QString previousRefresh = m_outputs[index].refresh;
+        m_outputs[index].res = QStringLiteral("%1×%2").arg(g.width()).arg(g.height());
+        m_outputs[index].refresh = QStringLiteral("%1 Hz").arg(qRound(screen->refreshRate()));
+        const QModelIndex changed = this->index(index);
+        emit dataChanged(changed, changed, { ScreenNameRole, ResRole, RefreshRole });
+        saveRoster();
+        notifyFrameRateChanged(index, previousRefresh, m_outputs[index].refresh);
+        return;
     }
 
     const QModelIndex changed = this->index(index);

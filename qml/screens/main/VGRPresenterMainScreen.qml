@@ -890,18 +890,6 @@ Rectangle {
                         filter: media_tab_bar.searches.templates !== undefined ? media_tab_bar.searches.templates : ""
                         width: parent.width - shows_template_sidebar.width; height: parent.height
                     }
-                    LibraryComingSoonPane {
-                        objectName: "selfTestSoonPane"
-                        visible: media_tab_bar.currentPane === "soon"
-                        width: parent.width - shows_template_sidebar.width; height: parent.height
-                        title: media_tab_bar.tabs[media_tab_bar.currentTab].label
-                        message: qsTr("This library is next on the roadmap.")
-                        newLabel: qsTr("New ") + media_tab_bar.tabs[media_tab_bar.currentTab].label
-                        onNewRequested: EventBus.notify(
-                            qsTr("%1 creation isn't wired yet — the pane shell is ready.")
-                                .arg(media_tab_bar.tabs[media_tab_bar.currentTab].label),
-                            "info", media_tab_bar.tabs[media_tab_bar.currentTab].label, "library.soon.new")
-                    }
                     // Functions — the section rail (Actions · Timers · Variables · Scenes · Interactions); Variables
                     // is the page built so far: name / value / on-off rows and New variable.
                     FunctionsPane {
@@ -1839,7 +1827,6 @@ Rectangle {
                     visible: media_tab_bar.currentPane === "media"
                           || media_tab_bar.currentPane === "overlays"
                           || media_tab_bar.currentPane === "templates"
-                          || media_tab_bar.currentPane === "soon"
                           || media_tab_bar.currentPane === "functions"
                     x: parent.width - width
                     y: 39
@@ -1852,7 +1839,6 @@ Rectangle {
                     visible: media_tab_bar.currentPane === "media"
                           || media_tab_bar.currentPane === "overlays"
                           || media_tab_bar.currentPane === "templates"
-                          || media_tab_bar.currentPane === "soon"
                           || media_tab_bar.currentPane === "functions"
                     x: parent.width - width
                     y: 39
@@ -2204,9 +2190,14 @@ Rectangle {
                         z: 30000
                         contentType: "shows"
                         contentTypeLabel: qsTr("All")
+                        canEdit: true
                         onApplied: (tpl) => {
                             templatePicker.open = false
                             shows_template_sidebar.setOwnTemplate(tpl.key)
+                        }
+                        onEditRequested: (key) => {
+                            templatePicker.open = false
+                            vGRPresenter_Main_Screen.designEditRequested("template", key)
                         }
                         onCancelled: templatePicker.open = false
                     }
@@ -2217,7 +2208,6 @@ Rectangle {
                           || media_tab_bar.currentPane === "media"
                           || media_tab_bar.currentPane === "overlays"
                           || media_tab_bar.currentPane === "templates"
-                          || media_tab_bar.currentPane === "soon"
                           || media_tab_bar.currentPane === "functions"
                     value: parent.width - shows_template_sidebar.width
                     minValue: parent.width - Math.min(560, Math.max(220, parent.width - 360))

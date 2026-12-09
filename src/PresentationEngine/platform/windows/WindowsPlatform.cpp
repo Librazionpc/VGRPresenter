@@ -10,6 +10,7 @@
 #include <pdhmsg.h>
 #include <tlhelp32.h>
 #include <psapi.h>
+#include <dwmapi.h>
 
 #include <map>
 #include <mutex>
@@ -290,6 +291,63 @@ ProcessUsage WindowsPlatform::SampleProcess() {
         u.cpuSeconds = static_cast<double>(asU64(kernel) + asU64(user)) / 1e7;   // 100 ns ticks
     }
     return u;
+}
+
+namespace {
+bool cloakedWindow(HWND window) {
+    DWORD cloaked = 0;
+    return SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0;
+}
+// A window that hides nothing under it: click-through (screen overlays), or faded right out. NOT every "layered"
+// window — this app's own main window is one.
+bool seeThroughWindow(HWND window) {
+    const LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    if (style & WS_EX_TRANSPARENT)
+        return true;
+    BYTE alpha = 255;
+    DWORD flags = 0;
+    return (style & WS_EX_LAYERED) && GetLayeredWindowAttributes(window, nullptr, &alpha, &flags)
+           && (flags & LWA_ALPHA) && alpha == 0;
+}
+}  // namespace
+
+// Five points across the window, against every window stacked above it. The stacking order is read (not a hit
+// test): an output drawn with transparency must not read as covered by whatever shows through it. Three points
+// of five are needed, so a tooltip or a taskbar at one edge says nothing.
+bool WindowsPlatform::IsWindowCovered(std::uintptr_t handle) {
+    const HWND window = reinterpret_cast<HWND>(handle);
+    RECT rect{};
+    if (!window || !IsWindow(window) || !IsWindowVisible(window) || !GetWindowRect(window, &rect))
+        return false;
+    if (cloakedWindow(window))
+        return true;   // e.g. left behind on another virtual desktop
+    const LONG w = rect.right - rect.left;
+    const LONG h = rect.bottom - rect.top;
+    if (w <= 0 || h <= 0)
+        return false;
+    const POINT points[5] = {
+        {rect.left + w / 2, rect.top + h / 2},
+        {rect.left + w / 4, rect.top + h / 4},      {rect.left + 3 * w / 4, rect.top + h / 4},
+        {rect.left + w / 4, rect.top + 3 * h / 4},  {rect.left + 3 * w / 4, rect.top + 3 * h / 4},
+    };
+    bool hidden[5] = {};
+    int count = 0;
+    HWND above = GetWindow(window, GW_HWNDPREV);
+    // (Bounded: the order can change while it is walked.)
+    for (int walked = 0; above && walked < 2000 && count < 3; ++walked, above = GetWindow(above, GW_HWNDPREV)) {
+        if (!IsWindowVisible(above) || IsIconic(above) || cloakedWindow(above) || seeThroughWindow(above))
+            continue;
+        RECT over{};
+        if (!GetWindowRect(above, &over))
+            continue;
+        for (int i = 0; i < 5; ++i) {
+            if (!hidden[i] && PtInRect(&over, points[i])) {
+                hidden[i] = true;
+                ++count;
+            }
+        }
+    }
+    return count >= 3;
 }
 
 Snapshot WindowsPlatform::Sample() {

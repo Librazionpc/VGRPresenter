@@ -12,6 +12,7 @@
 #include "modules/streaming/Rtmp.hpp"
 #include "modules/streaming/StreamSession.hpp"
 
+#include <QCryptographicHash>
 #include <QJSEngine>
 #include <QTimer>
 
@@ -163,6 +164,20 @@ void StreamingService::start(const QString &nodeId)
         notice(plainly(bst::StreamFailure::BadAddress, name), QStringLiteral("error"));
         return;
     }
+    // ONE SENDER PER CHANNEL: a second connection with the same stream key gets the first one dropped (or itself
+    // refused) by the service. Compared by host, path and key, so the plain and secure addresses count as one.
+    const QByteArray destination = QCryptographicHash::hash(
+        QByteArray::fromStdString(address.host).toLower() + '/' + QByteArray::fromStdString(address.app) + '\n'
+            + QByteArray::fromStdString(config.streamKey),
+        QCryptographicHash::Sha256);
+    for (const auto &[otherNode, other] : entries_) {
+        if (otherNode != node && other.state != QLatin1String("failed") && other.destination == destination) {
+            notice(tr("“%1” is already streaming to that channel (same server and stream key). Stop it first, or "
+                      "give “%2” its own streaming preset.").arg(other.name, name),
+                   QStringLiteral("warning"));
+            return;
+        }
+    }
     // The host only: the path can carry a token, and the key is a secret.
     qInfo("StreamingService: '%s' starting a %s stream to %s%s", qUtf8Printable(name),
           config.video ? qUtf8Printable(QStringLiteral("%1x%2 @ %3, %4+%5 kbps").arg(config.width).arg(config.height)
@@ -175,6 +190,7 @@ void StreamingService::start(const QString &nodeId)
     entry.name = name;
     entry.state = QStringLiteral("connecting");
     entry.soundOnly = !config.video;
+    entry.destination = destination;
     const quint64 serial = entry.serial;
     entries_[node] = std::move(entry);
     publish();

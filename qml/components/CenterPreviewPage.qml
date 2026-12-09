@@ -20,6 +20,8 @@ import VGRPresenterUI
 //   step(dir)       function — optional; the pusher's own ‹ › (+1 next, -1 previous): what the mouse wheel presses
 //   scrollMode      bool    — optional; the pusher's Slide (false) / Scroll (true) mode, shown as the page's mode tag
 //   toggleMode()    function — optional; what a click on the mode tag does
+//   autoScrollSecs  int      — optional; seconds between Auto scroll's steps (without it there is no Auto scroll button)
+//   stepLines       int      — optional; lines Auto scroll moves each time while the page scrolls by itself
 Item {
     id: root
 
@@ -35,6 +37,75 @@ Item {
     property string previewName: "selfTestCenterPreview"
     // The hint inside an empty frame; the pusher's tab can word it ("Pick a verse", "Pick a paragraph", ...).
     property string emptyText: qsTr("Pick something")
+
+    // ---- THE POINTER -------------------------------------------------------------------------------------------------
+    // The Pointer button (Bible and The Table): the word under the mouse lights up; pressing and dragging lights the whole
+    // stretch, which stays until a click. While the passage is on air (pointsOut) that is on this page, the monitors and
+    // every output; before that it is on this page alone, so nothing on the screens moves.
+    readonly property bool canPoint: !root.empty && root.frame !== null && root.frame.onAir !== undefined
+                                     && designPreview.readingBlockIndex >= 0
+    readonly property bool pointsOut: root.canPoint && root.frame.onAir === true && !root.browsing
+    property bool pointing: false
+    onCanPointChanged: if (!root.canPoint) root.pointing = false
+    // Going on or off air turns it off: a Pointer tried out here must be turned on again to reach the screens.
+    onPointsOutChanged: root.pointing = false
+    // Where the mouse last was. Qt reports a "move" when the text scrolls under a still mouse too; the highlight stays on
+    // its WORDS then, and only a real move picks other ones.
+    property var pointedFrom: null
+    property var dragFrom: null       // the word the press landed on, while the button is held
+    property bool stretchHeld: false  // a dragged stretch is up: moving the mouse leaves it
+    onPointingChanged: {
+        root.pointedFrom = AppCursor.point
+        root.dragFrom = null
+        root.stretchHeld = false
+        if (root.pointing)
+            barWalk.stop()
+        else
+            root.clearPointer()
+    }
+    function clearPointer() {
+        root.stretchHeld = false
+        designPreview.ownPointer = null
+        LiveOutputService.setReadingPointer("", "", "")
+    }
+    function pointAt(start, end, text) {
+        const before = text.slice(Math.max(0, start - 40), start)
+        const words = text.slice(start, end)
+        const after = text.slice(end, end + 24)
+        if (root.pointsOut)
+            LiveOutputService.setReadingPointer(before, words, after, SettingsService.pointerColor)
+        else
+            designPreview.ownPointer = { before: before, words: words, after: after }
+    }
+    // A new colour reaches the outputs for a mark that is already up.
+    readonly property color markColor: SettingsService.pointerColor
+    onMarkColorChanged: if (LiveOutputService.readingPointerWords !== "")
+        LiveOutputService.setReadingPointer(LiveOutputService.readingPointerBefore, LiveOutputService.readingPointerWords,
+                                            LiveOutputService.readingPointerAfter, root.markColor)
+    function pointAtMouse() {
+        const at = AppCursor.point
+        if (!at || (root.pointedFrom && Math.abs(at.x - root.pointedFrom.x) < 1 && Math.abs(at.y - root.pointedFrom.y) < 1))
+            return
+        root.pointedFrom = Qt.point(at.x, at.y)
+        const p = AppCursor.pointerPos(designPreview)
+        if (!p || AppCursor.blocked(designPreview))
+            return
+        const word = designPreview.pointerWordAt(p.x, p.y)
+        if (word)
+            root.pointAt(word.start, word.end, word.text)
+    }
+    Connections {
+        target: AppCursor
+        enabled: root.pointing && root.visible && root.dragFrom === null && !root.stretchHeld
+        function onPointerMoved() { root.pointAtMouse() }
+    }
+    onVisibleChanged: {
+        if (!root.visible) {
+            root.pointing = false
+            root.autoScrolling = false
+        } else
+            Qt.callLater(root.autoBrowse)
+    }
 
     // The page's own Close. The host routes it to the pusher (a reference pane withdraws its frame and records
     // the tab's answer), so closing from here is the same press as the pane's own Close.
@@ -75,15 +146,51 @@ Item {
     // another tab's walk on the screens) drew its first SLIDE — the paragraph alone, as in Slide mode — until the first
     // turn of the wheel. In Scroll mode it opens the passage at the picked paragraph straight away (the page's own scroll),
     // so what it shows is what Scroll reads like. When this tab's own walk is the shared one, the page shows that walk.
-    readonly property bool walkIsOurs: root.canBrowse && LiveOutputService.readingBudgetFitActive === true
-                                       && root.frame.walkOwner !== undefined && String(root.frame.walkOwner) !== ""
-                                       && String(LiveOutputService.readingSetName ?? "") === String(root.frame.walkOwner)
+    // (and only while it is still on air or staged: after Clear all the walk is nobody's — moved from here its words
+    // scrolled on under the old verse label, so the page goes back to its own scroll)
+    readonly property bool walkIsOurs: {
+        Deps.on(LiveOutputService.stagedRev, LiveOutputService.stagedValid, LiveOutputService.live)
+        if (!root.canBrowse || LiveOutputService.readingBudgetFitActive !== true || root.frame.walkOwner === undefined)
+            return false
+        const owner = String(root.frame.walkOwner)
+        return owner !== "" && String(LiveOutputService.readingSetName ?? "") === owner
+               && (root.frame.onAir === true || LiveOutputService.stagedIsOurs(owner))
+    }
     // (A page nobody can see — a show open over it — drives nothing: its follow moves the pane's selection and list.)
-    onVisibleChanged: if (root.visible) Qt.callLater(root.autoBrowse)
     function autoBrowse() {
         if (root.visible && root.canBrowse && !root.walkIsOurs && !designPreview.browseActive)
             root.startBrowse()
     }
+    // ---- AUTO SCROLL ---------------------------------------------------------------------------------------------
+    // A timer making the page's forward step: for the passage on air the tab's own › press (the tiles and outputs move
+    // with it), before that the page's own scroll alone. It stops at the end of the text, on a step back (‹, wheel up,
+    // the position bar), and when anything changes what it is moving: going on or off air, another pick, leaving the page.
+    readonly property bool canAutoScroll: root.canBrowse && root.frame.autoScrollSecs !== undefined
+    property bool autoScrolling: false
+    readonly property bool onAirNow: root.frame !== null && root.frame.onAir === true
+    readonly property string autoOwner: root.frame && root.frame.walkOwner !== undefined ? String(root.frame.walkOwner) : ""
+    onCanAutoScrollChanged: root.autoScrolling = false
+    onOnAirNowChanged: root.autoScrolling = false
+    onAutoOwnerChanged: root.autoScrolling = false
+    function autoScrollStep() {
+        if (root.walkIsOurs) {
+            if (!LiveOutputService.lineStep(1))
+                root.autoScrolling = false
+        } else if (root.startBrowse()) {
+            const from = designPreview.browseTopChar()
+            designPreview.browseBy(Math.max(1, Number(root.frame.stepLines ?? 1)))
+            // (not before the page has laid its lines out: nothing can move yet)
+            if (designPreview.browseTotal > 0 && designPreview.browseTopChar() === from)
+                root.autoScrolling = false
+        }
+    }
+    Timer {
+        interval: Math.max(1, Number((root.frame && root.frame.autoScrollSecs) || 4)) * 1000
+        repeat: true
+        running: root.autoScrolling
+        onTriggered: root.autoScrollStep()
+    }
+
     // THE LIST AND THE LABEL FOLLOW THE PAGE. Once the page has settled on a place, the pane's list scrolls to the paragraph
     // (verse) at the top of the view and the reference label names it ("Genesis 1:21"), as they do when a walk reads on.
     // (The pick itself is NOT changed: that would start the page over.)
@@ -101,25 +208,43 @@ Item {
     }
     // Starts over: the pick, the template, the mode or the walk changed under the page.
     function restartBrowse(why) {
+        designPreview.ownPointer = null   // (other words may come up)
         root.endBrowse()
         Qt.callLater(root.autoBrowse)
     }
-    onFrameChanged: root.restartBrowse("frame")
+    onFrameChanged: {
+        root.pointing = false
+        root.autoScrolling = false
+        root.restartBrowse("frame")
+    }
     onCanBrowseChanged: root.restartBrowse("canBrowse")
     onWalkIsOursChanged: root.restartBrowse("walkIsOurs")
     Component.onCompleted: Qt.callLater(root.autoBrowse)
     Connections {
         target: root.frame
         ignoreUnknownSignals: true
-        function onBrowseKeyChanged() { if (!followGuard.running) root.restartBrowse("browseKey") }
+        function onBrowseKeyChanged() {
+            if (followGuard.running)
+                return
+            if (!root.walkIsOurs)
+                root.autoScrolling = false   // (another pick; a walk reading on moves the selection too, and goes on)
+            root.restartBrowse("browseKey")
+        }
         // A template or an option that decides how the text is laid out (not the paragraph the selection is on: the
         // preview's blocks change with every paragraph the page follows, and are not a reason to start over).
         function onLayoutKeyChanged() { root.restartBrowse("layout") }
     }
     Connections {
         target: LiveOutputService
-        function onLineStepChanged() { root.restartBrowse("lineStep") }
-        function onReadingStageChanged() { root.restartBrowse("stage") }
+        function onLineStepChanged() {
+            if (LiveOutputService.lineStepDirection < 0)
+                root.autoScrolling = false
+            root.restartBrowse("lineStep")
+        }
+        function onReadingStageChanged() {
+            root.clearPointer()                           // (other words are up now; the button stays as it is)
+            root.restartBrowse("stage")
+        }
     }
 
     Rectangle {
@@ -149,6 +274,33 @@ Item {
             // The pusher's own surface key: this page walks the very lines that tab's own preview walks.
             readingStyleId: root.frame ? String(root.frame.readingStyleId ?? "") : ""
             objectName: root.previewName
+            pointerPicking: root.pointing
+        }
+
+        // ---- DRAGGING THE POINTER ACROSS WORDS (under the page's controls; the wheel passes through) ------------------
+        MouseArea {
+            anchors.fill: designPreview
+            enabled: root.pointing
+            preventStealing: true
+            function wordUnder(mouse) { return designPreview.pointerWordAt(mouse.x, mouse.y) }
+            onPressed: (mouse) => {
+                const word = wordUnder(mouse)
+                root.stretchHeld = false
+                root.dragFrom = word
+                if (word)
+                    root.pointAt(word.start, word.end, word.text)
+            }
+            onPositionChanged: (mouse) => {
+                const word = root.dragFrom ? wordUnder(mouse) : null
+                if (!word || word.text !== root.dragFrom.text)
+                    return
+                const start = Math.min(word.start, root.dragFrom.start)
+                const end = Math.max(word.end, root.dragFrom.end)
+                root.stretchHeld = start !== root.dragFrom.start || end !== root.dragFrom.end
+                root.pointAt(start, end, word.text)
+            }
+            onReleased: root.dragFrom = null
+            onCanceled: root.dragFrom = null
         }
 
         // The host's own surfaces, on the very rectangle the stage is fitted into (under the page's controls).
@@ -173,11 +325,14 @@ Item {
             property real pending: 0
             onEnabledChanged: { lineWheel.pending = 0; wheelPace.queued = 0 }
             onWheel: (ev) => {
+                barWalk.stop()                      // (the wheel takes over from the position bar's walk)
                 const d = ev.angleDelta.y !== 0 ? ev.angleDelta.y : ev.angleDelta.x
                 lineWheel.pending += d
                 while (Math.abs(lineWheel.pending) >= 120) {
                     const direction = lineWheel.pending < 0 ? 1 : -1
                     lineWheel.pending += direction * 120
+                    if (direction < 0)
+                        root.autoScrolling = false
                     if (root.walkIsOurs)
                         wheelPace.add(direction)                // (this passage is on air: the wheel is its ‹ ›)
                     else if (root.canBrowse && root.startBrowse())
@@ -289,6 +444,8 @@ Item {
             }
             MouseArea {
                 id: barPress
+                // (not while pointing: a press meant for the last word of a line landed here and sent the passage off)
+                enabled: !root.pointing
                 // (a grab strip wider than the bar itself)
                 anchors.fill: parent
                 anchors.leftMargin: -8
@@ -322,11 +479,27 @@ Item {
                         barWalk.stop()
                         return
                     }
-                    if (!LiveOutputService.lineStep(gap > 0 ? 1 : -1))
+                    progressBar.walkDirection = gap > 0 ? 1 : -1
+                    if (!LiveOutputService.lineStep(progressBar.walkDirection))
+                        barWalk.stop()
+                }
+            }
+            // WHATEVER ELSE THE OPERATOR DOES ENDS THIS WALK: a press the other way (‹, the arrow keys), Stop or Go live,
+            // or another pick. It used to press on to its target through all of them.
+            property int walkDirection: 0
+            readonly property string walkingFor: root.frame && root.frame.walkOwner !== undefined
+                                                 ? String(root.frame.walkOwner) : ""
+            onWalkingForChanged: barWalk.stop()
+            Connections {
+                target: LiveOutputService
+                function onLiveChanged() { barWalk.stop() }
+                function onLineStepChanged() {
+                    if (LiveOutputService.lineStepDirection === -progressBar.walkDirection)
                         barWalk.stop()
                 }
             }
             function seek(y) {
+                root.autoScrolling = false
                 if (root.walkIsOurs) {
                     progressBar.walkTarget = progressBar.fractionAt(y)
                     if (!barWalk.running) {
@@ -386,6 +559,132 @@ Item {
                 detail: modeTag.scroll
                         ? qsTr("The arrows scroll the passage. Click to switch to slides.")
                         : qsTr("The arrows change slides. Click to scroll the passage instead.")
+            }
+        }
+
+        // ---- THE AUTO SCROLL BUTTON, beside the mode tag (Scroll mode) -------------------------------------------------
+        Rectangle {
+            id: autoTag
+            objectName: "selfTestCenterPreviewAutoScroll"
+            visible: root.canAutoScroll
+            anchors.left: modeTag.visible ? modeTag.right : parent.left; anchors.top: parent.top
+            anchors.leftMargin: 8; anchors.topMargin: 8
+            width: autoLabel.implicitWidth + 20; height: 26
+            radius: height / 2
+            color: root.autoScrolling ? Qt.alpha(Theme.accent, 0.85) : Qt.rgba(0, 0, 0, 0.62)
+            border.width: 1
+            border.color: root.autoScrolling ? Theme.accentLight : Theme.border
+            opacity: root.autoScrolling || autoHover.hovered || pageHover.hovered ? 1 : 0.8
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+            Text {
+                id: autoLabel
+                anchors.centerIn: parent
+                text: !root.autoScrolling ? qsTr("Auto scroll")
+                      : (root.onAirNow && root.walkIsOurs) ? qsTr("Auto scroll on") : qsTr("Auto scroll on · preview only")
+                color: Theme.controlInk
+                font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.DemiBold
+            }
+            PositionHoverArea {
+                id: autoHover
+                anchors.fill: parent
+                showCursor: true
+                onClicked: root.autoScrolling = !root.autoScrolling
+            }
+            HoverDetail {
+                anchors.fill: parent
+                title: qsTr("Auto scroll")
+                detail: root.autoScrolling
+                        ? qsTr("Scrolling by itself. Click to stop.")
+                        : qsTr("Scrolls the passage by itself. Set the speed in the options on the right.")
+            }
+        }
+
+        // ---- THE POINTER BUTTON, beside them --------------------------------------------------------------------------
+        Rectangle {
+            id: pointerTag
+            objectName: "selfTestCenterPreviewPointer"
+            visible: root.canPoint
+            anchors.left: autoTag.visible ? autoTag.right : modeTag.visible ? modeTag.right : parent.left
+            anchors.top: parent.top
+            anchors.leftMargin: 8; anchors.topMargin: 8
+            width: pointerLabel.implicitWidth + 20; height: 26
+            radius: height / 2
+            color: root.pointing ? Qt.alpha(root.markColor, 0.95) : Qt.rgba(0, 0, 0, 0.62)
+            border.width: 1
+            border.color: root.pointing ? Qt.lighter(root.markColor, 1.3) : Theme.border
+            opacity: root.pointing || pointerHover.hovered || pageHover.hovered ? 1 : 0.8
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+            Text {
+                id: pointerLabel
+                anchors.centerIn: parent
+                text: !root.pointing ? qsTr("Pointer")
+                      : root.pointsOut ? qsTr("Pointer on") : qsTr("Pointer on · preview only")
+                color: root.pointing ? "#1b1500" : Theme.controlInk
+                font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.DemiBold
+            }
+            PositionHoverArea {
+                id: pointerHover
+                anchors.fill: parent
+                showCursor: true
+                onClicked: root.pointing = !root.pointing
+            }
+            HoverDetail {
+                anchors.fill: parent
+                title: qsTr("Pointer")
+                detail: !root.pointsOut
+                        ? (root.pointing
+                           ? qsTr("Not on air: the words light on this preview only. Click here to stop.")
+                           : qsTr("Try it here: until this is on air, the words light on this preview only."))
+                        : root.pointing
+                        ? qsTr("Move over a word to light it on the screens, or drag across several. Click here to stop.")
+                        : qsTr("Shows the reader where to look: turn it on, then move over the words.")
+            }
+        }
+
+        // ---- ITS COLOUR, while the Pointer is on (the same choice as Settings · General) ------------------------------
+        Rectangle {
+            id: pointerSwatches
+            objectName: "selfTestCenterPreviewPointerColors"
+            visible: pointerTag.visible && root.pointing
+            anchors.left: pointerTag.right; anchors.verticalCenter: pointerTag.verticalCenter
+            anchors.leftMargin: 8
+            width: swatchRow.implicitWidth + 12; height: 26
+            radius: height / 2
+            color: Qt.rgba(0, 0, 0, 0.62)
+            border.width: 1
+            border.color: Theme.border
+            Row {
+                id: swatchRow
+                anchors.centerIn: parent
+                spacing: 4
+                Repeater {
+                    model: SettingsService.definitions["appearance.pointerColor"].choices
+                    delegate: Item {
+                        id: pointerSwatch
+                        required property var modelData
+                        readonly property bool selected: SettingsService.values["appearance.pointerColor"]
+                                                         === pointerSwatch.modelData.value
+                        width: 18; height: 18
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: width / 2
+                            color: "transparent"
+                            border.width: pointerSwatch.selected ? 2 : 0
+                            border.color: Theme.controlInk
+                        }
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 12; height: 12
+                            radius: width / 2
+                            color: pointerSwatch.modelData.color
+                        }
+                        PositionHoverArea {
+                            anchors.fill: parent
+                            showCursor: true
+                            onClicked: SettingsService.setValue("appearance.pointerColor", pointerSwatch.modelData.value)
+                        }
+                    }
+                }
             }
         }
 

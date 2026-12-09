@@ -1,17 +1,14 @@
 import QtQuick
-import QtQuick.Controls
 import VGRPresenterUI
 
 Item {
     id: root
-    // Shared top-level modal layer: keep the scrim and card above the page
-    // so clicks and hover never reach the controls behind the dialog.
-    z: 30000
+    // Holds no room of its own wherever it is declared: the card lives on the window's overlay.
+    visible: false
 
     property bool open: false
 
-    // ---- Esc = cancel, Enter = Add (qml/settings/Hotkeys.qml) -------------
-    property int hotkeyScope: 0
+    // The card does Esc = cancel, Enter = Add, and stacks above whatever dialog is already up.
     function accept() {
         root.applied({
             mode: root.mode,
@@ -20,23 +17,7 @@ Item {
             showOnStage: root.showOnStage
         })
     }
-    onOpenChanged: {
-        // Above whatever dialog is already up: a flat z would open this BEHIND an Edit/Add card (ModalCard bumps its own
-        // z on every open), which is how the colour card appeared below the Edit Style card.
-        if (root.open)
-            root.z = ModalStack.nextZ()
-        if (root.open && root.hotkeyScope === 0) {
-            root.hotkeyScope = Hotkeys.open({
-                name: qsTr("Timer"),
-                cancel: function () { root.cancelled() },
-                accept: function () { root.accept() }
-            })
-        } else if (!root.open && root.hotkeyScope !== 0) {
-            Hotkeys.close(root.hotkeyScope)
-            root.hotkeyScope = 0
-        }
-    }
-    Component.onDestruction: Hotkeys.close(root.hotkeyScope)
+    onOpenChanged: root.open ? card.open() : card.close()
 
     // "countdown" | "countup" | "timeofday"
     property string mode: "countdown"
@@ -58,220 +39,112 @@ Item {
         return n < 10 ? "0" + n : String(n)
     }
 
-    anchors.fill: parent
-    visible: root.open
-
-    parent: Overlay.overlay
-
-    ModalScrim {
-        anchors.fill: parent
-        onDismissed: root.cancelled()
-    }
-
-    Rectangle {
+    ModalCard {
         id: card
-        // The app's one scale, on the card (see AppScale.qml) — never on the root,
-        // whose scrim IS the dialog's black box and has to stay window-sized.
-        scale: AppScale.cardScale(card)
-        transformOrigin: Item.Center
-        anchors.centerIn: parent
-        width: 480
-        height: content.height + 40
-        radius: 14
-        color: Theme.surface
-        border.color: Theme.border
-        border.width: 1
-
-        MouseArea { anchors.fill: parent; onClicked: {} }
+        objectName: "selfTestTimerModal"
+        title: qsTr("Add timer")
+        subtitle: qsTr("A countdown or counting clock for this slide.")
+        cardWidth: 500
+        saveText: qsTr("Add Timer")
+        onAccepted: root.accept()
+        onCancelled: root.cancelled()
 
         Column {
-            id: content
-            x: 24
-            y: 20
-            width: parent.width - 48
-            spacing: 16
+            width: parent.width
+            spacing: 8
 
-            Column {
+            SectionLabel { text: qsTr("Mode") }
+
+            Row {
+                id: modeRow
                 width: parent.width
-                spacing: 4
+                spacing: 10
 
-                Item {
-                    width: parent.width
-                    height: closeBtn.height
-
-                    Text {
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Add Timer")
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 18
-                        font.weight: Font.DemiBold
+                Repeater {
+                    model: [
+                        { key: "countdown", label: qsTr("Countdown"), note: qsTr("Down to zero") },
+                        { key: "countup", label: qsTr("Count up"), note: qsTr("From zero") },
+                        { key: "timeofday", label: qsTr("Time of day"), note: qsTr("To a set time") }
+                    ]
+                    delegate: ChoiceCard {
+                        id: modeCard
+                        required property var modelData
+                        width: (modeRow.width - modeRow.spacing * 2) / 3
+                        height: 54
+                        title: modeCard.modelData.label
+                        note: modeCard.modelData.note
+                        selected: root.mode === modeCard.modelData.key
+                        onPicked: root.mode = modeCard.modelData.key
                     }
+                }
+            }
+        }
 
-                    Rectangle {
-                        id: closeBtn
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 28
-                        height: 28
-                        radius: 7
-                        color: closeArea.containsMouse ? Theme.hoverBg : "transparent"
+        FormSection {
+            width: parent.width
+            title: root.mode === "timeofday" ? qsTr("Time of day") : qsTr("Duration")
+
+            Row {
+                spacing: 8
+
+                Repeater {
+                    model: [
+                        { key: "hh", label: qsTr("HH"), value: root.hh, max: 23 },
+                        { key: "mm", label: qsTr("MM"), value: root.mm, max: 59 },
+                        { key: "ss", label: qsTr("SS"), value: root.ss, max: 59 }
+                    ]
+                    delegate: Rectangle {
+                        id: fieldBox
+                        required property var modelData
+                        readonly property bool focused: numInput.activeFocus
+
+                        width: 72
+                        height: 54
+                        radius: Theme.radiusMd
+                        color: fieldBox.focused ? Qt.alpha(Theme.accent, 0.12) : Theme.inset
+                        border.color: fieldBox.focused ? Theme.accent : Theme.borderSubtle
+                        border.width: fieldBox.focused ? 2 : 1
                         Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
-                        Text {
+                        Column {
                             anchors.centerIn: parent
-                            text: "✕"
-                            color: Theme.textSecondary
-                            font.pixelSize: 14
-                        }
+                            spacing: 2
 
-                        MouseArea {
-                            id: closeArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.cancelled()
-                        }
-                    }
-                }
-
-                Text {
-                    width: parent.width
-                    text: qsTr("Configure a countdown for this slide")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 14
-                }
-            }
-
-            Rectangle { width: parent.width; height: 1; color: Theme.border }
-
-            Column {
-                width: parent.width
-                spacing: 8
-
-                Text {
-                    text: qsTr("Mode")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 14
-                    font.weight: Font.Medium
-                }
-
-                Row {
-                    width: parent.width
-                    spacing: 8
-
-                    Repeater {
-                        model: [
-                            { key: "countdown", label: qsTr("Countdown") },
-                            { key: "countup", label: qsTr("Count Up") },
-                            { key: "timeofday", label: qsTr("Time of Day") }
-                        ]
-                        delegate: Rectangle {
-                            id: modeBtn
-                            required property var modelData
-                            readonly property bool active: root.mode === modeBtn.modelData.key
-
-                            width: (parent.width - 16) / 3
-                            height: 32
-                            radius: 8
-                            color: modeBtn.active ? Theme.accent : (modeArea.containsMouse ? Theme.hoverBg : Theme.inset)
-                            border.color: modeBtn.active ? Theme.accent : Theme.borderSubtle
-                            border.width: 1
-                            Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                            Text {
-                                anchors.centerIn: parent
-                                text: modeBtn.modelData.label
-                                color: modeBtn.active ? Theme.controlInk : Theme.textPrimary
+                            TextInput {
+                                id: numInput
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: root.pad(fieldBox.modelData.value)
+                                color: fieldBox.focused ? Theme.accentLight : Theme.textPrimary
                                 font.family: Theme.fontFamily
-                                font.pixelSize: 14
-                                font.weight: modeBtn.active ? Font.DemiBold : Font.Medium
+                                font.pixelSize: Theme.textXl
+                                font.weight: Font.DemiBold
+                                horizontalAlignment: Text.AlignHCenter
+                                validator: IntValidator { bottom: 0; top: fieldBox.modelData.max }
+                                selectByMouse: true
+                                onEditingFinished: {
+                                    const v = root.clamp(parseInt(text || "0", 10), 0, fieldBox.modelData.max)
+                                    if (fieldBox.modelData.key === "hh") root.hh = v
+                                    else if (fieldBox.modelData.key === "mm") root.mm = v
+                                    else root.ss = v
+                                    text = root.pad(v)
+                                }
                             }
-
-                            MouseArea {
-                                id: modeArea
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.mode = modeBtn.modelData.key
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: fieldBox.modelData.label
+                                color: fieldBox.focused ? Theme.accentLight : Theme.textMuted
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.textXs
                             }
                         }
                     }
                 }
             }
+        }
 
-            Column {
-                width: parent.width
-                spacing: 8
-
-                Text {
-                    text: root.mode === "timeofday" ? qsTr("Time of Day") : qsTr("Duration")
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 14
-                    font.weight: Font.Medium
-                }
-
-                Row {
-                    spacing: 8
-
-                    Repeater {
-                        model: [
-                            { key: "hh", label: qsTr("HH"), value: root.hh, max: 23 },
-                            { key: "mm", label: qsTr("MM"), value: root.mm, max: 59 },
-                            { key: "ss", label: qsTr("SS"), value: root.ss, max: 59 }
-                        ]
-                        delegate: Rectangle {
-                            id: fieldBox
-                            required property var modelData
-                            readonly property bool focused: numInput.activeFocus
-
-                            width: 64
-                            height: 48
-                            radius: 8
-                            color: fieldBox.focused ? Qt.alpha(Theme.accent, 0.12) : Theme.inset
-                            border.color: fieldBox.focused ? Theme.accent : Theme.borderSubtle
-                            border.width: fieldBox.focused ? 1.5 : 1
-                            Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                            Column {
-                                anchors.centerIn: parent
-                                spacing: 2
-
-                                TextInput {
-                                    id: numInput
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    text: fieldBox.modelData.value < 10 ? "0" + fieldBox.modelData.value : String(fieldBox.modelData.value)
-                                    color: fieldBox.focused ? Theme.accentLight : Theme.textPrimary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 23
-                                    font.weight: Font.DemiBold
-                                    horizontalAlignment: Text.AlignHCenter
-                                    validator: IntValidator { bottom: 0; top: fieldBox.modelData.max }
-                                    selectByMouse: true
-                                    onEditingFinished: {
-                                        const v = root.clamp(parseInt(text || "0", 10), 0, fieldBox.modelData.max)
-                                        if (fieldBox.modelData.key === "hh") root.hh = v
-                                        else if (fieldBox.modelData.key === "mm") root.mm = v
-                                        else root.ss = v
-                                        text = root.pad(v)
-                                    }
-                                }
-                                Text {
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    text: fieldBox.modelData.label
-                                    color: fieldBox.focused ? Theme.accentLight : Theme.textMuted
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 10
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        FormSection {
+            width: parent.width
+            title: qsTr("Options")
 
             // Toggles — "Start automatically..." / "Show on stage display".
             Repeater {
@@ -280,8 +153,9 @@ Item {
                     { key: "showOnStage", label: qsTr("Show on stage display") }
                 ]
                 delegate: Item {
+                    id: toggleRow
                     required property var modelData
-                    width: content.width
+                    width: parent.width
                     height: 24
 
                     Text {
@@ -289,10 +163,11 @@ Item {
                         anchors.right: toggleSwitch.left
                         anchors.rightMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
-                        text: modelData.label
+                        text: toggleRow.modelData.label
+                        elide: Text.ElideRight
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
-                        font.pixelSize: 14
+                        font.pixelSize: Theme.textSm
                     }
 
                     ToggleSwitch {
@@ -301,77 +176,13 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 44
                         height: 24
-                        checked: modelData.key === "autoStart" ? root.autoStart : root.showOnStage
+                        checked: toggleRow.modelData.key === "autoStart" ? root.autoStart : root.showOnStage
                         onToggled: {
-                            if (modelData.key === "autoStart")
+                            if (toggleRow.modelData.key === "autoStart")
                                 root.autoStart = !root.autoStart
                             else
                                 root.showOnStage = !root.showOnStage
                         }
-                    }
-                }
-            }
-
-            Rectangle { width: parent.width; height: 1; color: Theme.border }
-
-            Row {
-                anchors.right: parent.right
-                spacing: 10
-
-                Rectangle {
-                    width: 90
-                    height: 32
-                    radius: 9
-                    color: cancelArea.containsMouse ? Theme.hoverBg : Theme.inset
-                    border.color: Theme.borderSubtle
-                    border.width: 1
-                    Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("Cancel")
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 14
-                        font.weight: Font.Medium
-                    }
-
-                    MouseArea {
-                        id: cancelArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.cancelled()
-                    }
-                }
-
-                Rectangle {
-                    width: 100
-                    height: 32
-                    radius: 9
-                    color: addArea.containsMouse ? Qt.darker(Theme.accent, 1.1) : Theme.accent
-                    Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("Add Timer")
-                        color: Theme.controlInk
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                    }
-
-                    MouseArea {
-                        id: addArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.applied({
-                            mode: root.mode,
-                            durationSeconds: root.durationSeconds,
-                            autoStart: root.autoStart,
-                            showOnStage: root.showOnStage
-                        })
                     }
                 }
             }

@@ -22,6 +22,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QTemporaryFile>
 #include <QThreadPool>
 #include <QTimer>
@@ -317,6 +318,15 @@ bool RecordingService::startRecordingOn(const QString &nodeId, const QVariantMap
 
 bool RecordingService::beginRecording(const QVariantMap &settings, const QString &nodeId)
 {
+    // ONE TAKE AT A TIME, whoever asks (a tile, a Routing card, the menu, a flow). A second start would replace the
+    // profile under the running take and leave it with no Stop button.
+    if (starting_)
+        return false;
+    if (recording_) {
+        toast(QStringLiteral("A recording is already running — stop that one first."), QStringLiteral("warning"));
+        return false;
+    }
+    starting_ = true;
     rr::RecordingProfile profile = profileFromSettings(settings);
     const QString pid = QStringLiteral("ui-program");
     // THE PROFILE IS FILED UNDER THE ID IT IS STARTED BY. Without it the engine named it "profile_N" and the start
@@ -334,6 +344,11 @@ bool RecordingService::beginRecording(const QVariantMap &settings, const QString
     vgr::EngineWorker::instance().runOffThread(
         [this, settings, wanted = profile, chosen, pid, stamp, nodeId] {
         auto &rec = rr::RecordingEngine::Instance();
+        // However this ends (refused or started), the next press is listened to again. Posted last, so a started
+        // take has its id in place before the guard lets go.
+        const auto answered = qScopeGuard([this] {
+            vgr::EngineWorker::onInterfaceThread(this, [this] { starting_ = false; });
+        });
         rr::RecordingProfile profile = wanted;
         if (profile.directory.empty())
             profile.directory = takesFolder(chosen, profile.videoCodec == rr::VideoCodec::None);
@@ -412,6 +427,7 @@ bool RecordingService::beginRecording(const QVariantMap &settings, const QString
         vgr::EngineWorker::onInterfaceThread(this, [this, sessionId, busLabel, settings, nodeId] {
             recordingId_ = sessionId;
             recordingNode_ = nodeId;
+            recording_ = true;   // the engine said it started; refreshStatus confirms
             profileId_ = QStringLiteral("ui-program");
             if (pump_ && !pump_->isActive())
                 pump_->start();

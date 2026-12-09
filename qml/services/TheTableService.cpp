@@ -1691,6 +1691,62 @@ QVariantList TheTableService::highlights() const
     return out;
 }
 
+QVariantList TheTableService::highlightRows() const
+{
+    QVariantList out;
+    if (!library_ || !EngineBridge::instance().booted())
+        return out;
+    const bl::TheTableLibrary *lib = tableLibrary(library_);
+    auto r = lib->Highlights();
+    if (!r.ok() || r.value().empty())
+        return out;
+    // sermon key -> its marked paragraphs ("Y1953:3:5" is book, sermon, paragraph)
+    QHash<QString, QList<int>> marked;
+    for (const std::string &key : r.value()) {
+        const QStringList part = qstr(key).split(QLatin1Char(':'));
+        if (part.size() == 3 && part[2].toInt() > 0)
+            marked[sermonKey(part[0], part[1].toInt())].append(part[2].toInt());
+    }
+    // Walked like the library, so the list reads in its order; a mark on a sermon no longer there is not listed.
+    for (const QVariant &v : sermonRows()) {
+        const QVariantMap sermon = v.toMap();
+        const auto found = marked.constFind(sermon.value(QStringLiteral("key")).toString());
+        if (found == marked.constEnd())
+            continue;
+        const QString bookId = sermon.value(QStringLiteral("bookId")).toString();
+        const int number = sermon.value(QStringLiteral("chapter")).toInt();
+        QList<int> paragraphs = found.value();
+        std::sort(paragraphs.begin(), paragraphs.end());
+        const auto words = lib->GetChapter(bookId.toStdString(), number);
+        for (int i = 0; i < paragraphs.size(); ++i) {
+            const int first = paragraphs[i];
+            int last = first;
+            while (i + 1 < paragraphs.size() && paragraphs[i + 1] == last + 1)
+                last = paragraphs[++i];
+            QString text;
+            if (words.ok())
+                for (const auto &p : words.value().verses)
+                    if (p.number == first) {
+                        text = QString::fromUtf8(p.text.data(), qsizetype(p.text.size())).left(160).simplified();
+                        break;
+                    }
+            const QString which = last > first ? QStringLiteral("%1-%2").arg(first).arg(last) : QString::number(first);
+            out.append(QVariantMap{
+                { QStringLiteral("key"), sermon.value(QStringLiteral("key")).toString() + QLatin1Char(':')
+                                             + QString::number(first) },
+                { QStringLiteral("bookId"), bookId },
+                { QStringLiteral("chapter"), number },
+                { QStringLiteral("number"), first },
+                { QStringLiteral("verseEnd"), last },
+                { QStringLiteral("citation"), tr("%1 · ¶%2").arg(sermon.value(QStringLiteral("citation")).toString(), which) },
+                { QStringLiteral("text"), text },
+                { QStringLiteral("highlight"), true },
+            });
+        }
+    }
+    return out;
+}
+
 // ---- id-shaped reads -------------------------------------------------------
 // The pane knows the book's engine id ("Y1953") and the paragraph number —
 // no reference synthesis in QML (the year-book grammar lives HERE, once).

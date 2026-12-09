@@ -88,6 +88,8 @@ public:
     // The corpus moved (the library reloaded, another Bible opened): forget the rows.
     void invalidateRows() const;
     void invalidateLists() const;
+    // `key` was just used or (un)starred: re-cut the lists, and the rows too if they lack it.
+    void refreshFor(const QString &key) const;
 
     const QVariantList &recent() const;      // newest use first
     const QVariantList &favourite() const;   // the starred ones, in star order

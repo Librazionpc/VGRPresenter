@@ -1,35 +1,35 @@
 import QtQuick
-import QtQuick.Controls
-// For the app's Hotkeys singleton (Esc = cancel, Enter = apply) — this file
-// draws its own literal chrome, but the keys are the app's.
 import VGRPresenterUI
 
 Item {
     id: root
-    z: 31000
+    // Holds no room of its own wherever it is declared: the card lives on the window's overlay.
+    visible: false
 
     property bool open: false
 
-    // ---- Esc = cancel, Enter = the Apply button (qml/settings/Hotkeys.qml) --
-    property int hotkeyScope: 0
+    // The card does Esc = cancel, Enter = "Use template", and stacks above whatever dialog is already up.
     function accept() { root.applied(root.templateFor(root.selectedKey)) }
     onOpenChanged: {
-        // Above whatever dialog is already up: a flat z would open this BEHIND an Edit/Add card (ModalCard bumps its own
-        // z on every open), which is how the colour card appeared below the Edit Style card.
-        if (root.open)
-            root.z = ModalStack.nextZ()
-        if (root.open && root.hotkeyScope === 0) {
-            root.hotkeyScope = Hotkeys.open({
-                name: qsTr("Choose template"),
-                cancel: function () { root.cancelled() },
-                accept: function () { root.accept() }
-            })
-        } else if (!root.open && root.hotkeyScope !== 0) {
-            Hotkeys.close(root.hotkeyScope)
-            root.hotkeyScope = 0
+        if (!root.open) {
+            card.close()
+            return
+        }
+        // A fresh look every time: nothing typed, every category, the picked template in view.
+        searchBox.clear()
+        root.categoryFilter = ""
+        card.open()
+        Qt.callLater(root.showPicked)
+    }
+    function showPicked() {
+        searchBox.forceFocus()
+        for (let i = 0; i < root.filteredTemplates.length; ++i) {
+            if (root.filteredTemplates[i].key === root.selectedKey) {
+                tileGrid.positionViewAtIndex(i, GridView.Contain)
+                return
+            }
         }
     }
-    Component.onDestruction: Hotkeys.close(root.hotkeyScope)
 
     // "shows" | "media" | "scripture" — which category this picker is
     // filtering for, set by the consumer right before opening.
@@ -94,10 +94,6 @@ Item {
         return qsTr("All categories")
     }
 
-    // Visible only once there is something to narrow by - a search, or a chosen category - not a permanent list sitting open by
-    // default; the dropdowns (category, and typing here) are what reveal it, same idea as a combobox's own results list.
-    readonly property bool showResults: root.searchQuery.length > 0 || root.categoryFilter !== ""
-
     readonly property var filteredTemplates: root.templates.filter((t) => {
         if (root.categoryFilter !== "" && t.category !== root.categoryFilter)
             return false
@@ -106,413 +102,259 @@ Item {
         return true
     })
 
-    readonly property var previewTemplate: root.templateFor(root.selectedKey)
-
     // Fired when "Use template" is clicked, carrying the picked template
     // object ({ key, name, description, tag }).
     signal applied(var template)
+    // The pencil on a template: the caller takes the operator to that template's Edit screen. Only offered when the
+    // host sets `canEdit` (it must have somewhere to take the operator).
+    signal editRequested(string key)
+    property bool canEdit: false
     signal cancelled()
 
-    parent: Overlay.overlay
-    anchors.fill: parent
-    visible: root.open
+    // One template as a tile: its look on top, its name and category under it.
+    component TemplateTile: Rectangle {
+        id: tile
+        property string templateKey: ""
+        property string title: ""
+        property string note: ""
+        property color fallbackColor: Theme.accentLight
+        property bool selected: false
+        property bool favorite: false
+        property bool editable: false
+        signal picked()
+        signal chosen()
+        signal editPicked()
+        signal starPicked()
 
-    ModalScrim {
-        anchors.fill: parent
-        onDismissed: root.cancelled()
-    }
+        readonly property var design: TemplateLibraryService.design(tile.templateKey)
+        readonly property bool hasRealPreview: tile.design.blocks !== undefined && tile.design.blocks.length > 0
 
-    Rectangle {
-        anchors.centerIn: card
-        anchors.verticalCenterOffset: 10
-        width: card.width + 24; height: card.height + 24; radius: card.radius + 6
-        color: "#20000000"
-        scale: AppScale.cardScale(card)
-        transformOrigin: Item.Center
-    }
-    Rectangle {
-        anchors.centerIn: card
-        anchors.verticalCenterOffset: 5
-        width: card.width + 10; height: card.height + 10; radius: card.radius + 3
-        color: "#30000000"
-        scale: AppScale.cardScale(card)
-        transformOrigin: Item.Center
-    }
+        radius: Theme.radiusLg
+        color: tile.selected ? Qt.alpha(Theme.accent, 0.10)
+             : tileHover.hovered ? Theme.hoverBg : Theme.card
+        border.width: tile.selected ? 2 : 1
+        border.color: tile.selected ? Theme.accent : Theme.borderSubtle
+        Behavior on border.color { ColorAnimation { duration: 100 } }
 
-    Rectangle {
-        id: card
-        anchors.centerIn: parent
-        scale: AppScale.cardScale(card)
-        transformOrigin: Item.Center
-        width: 700
-        height: Math.min(Math.max(360, parent.height - 40), content.height + 40)
-        radius: 14
-        color: Theme.surface
-        border.color: Theme.border
-        border.width: 1
-        clip: true
-
-        MouseArea { anchors.fill: parent; onClicked: {} }
-
-        Flickable {
-            id: pickerFlick
-            anchors.fill: parent
-            anchors.rightMargin: 10
-            contentWidth: width
-            contentHeight: content.height + 40
+        Rectangle {
+            id: stage
+            x: 10
+            y: 10
+            width: parent.width - 20
+            height: Math.round(width * 9 / 16)
+            radius: Theme.radiusMd
+            color: Theme.windowBg
+            border.width: 1
+            border.color: Theme.borderSubtle
             clip: true
-            boundsBehavior: Flickable.StopAtBounds
+
+            DesignPreview {
+                anchors.fill: parent
+                visible: tile.hasRealPreview
+                blocks: tile.hasRealPreview ? tile.design.blocks : []
+                background: tile.design.background !== undefined ? tile.design.background : "transparent"
+            }
+            Text {
+                visible: !tile.hasRealPreview
+                anchors.centerIn: parent
+                text: tile.title
+                color: tile.fallbackColor
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.textMd
+                font.weight: Font.DemiBold
+            }
+        }
 
         Column {
-            id: content
-            x: 24
-            y: 20
-            width: parent.width - 48
-            spacing: 16
+            anchors.top: stage.bottom
+            anchors.topMargin: 8
+            x: 8
+            width: parent.width - 16
+            spacing: 2
 
-            Column {
+            Text {
                 width: parent.width
-                spacing: 4
+                horizontalAlignment: Text.AlignHCenter
+                text: tile.title
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.textSm
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+            }
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: tile.note
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.textXs
+                elide: Text.ElideRight
+            }
+        }
 
-                Item {
-                    width: parent.width
-                    height: closeBtn.height
+        HoverHandler { id: tileHover; cursorShape: Qt.PointingHandCursor }
+        TapHandler {
+            enabled: !editArea.containsMouse && !starArea.containsMouse
+            onTapped: tile.picked()
+            onDoubleTapped: tile.chosen()
+        }
 
-                    Text {
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Choose template")
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.textXl
-                        font.weight: Font.DemiBold
-                    }
+        // The star (top left of the picture) and the pencil (top right), over the picture like the Styles picker's pencil.
+        Rectangle {
+            anchors.left: stage.left
+            anchors.top: stage.top
+            anchors.margins: 6
+            width: 26
+            height: 26
+            radius: Theme.radiusMd
+            color: starArea.containsMouse ? Theme.hoverBg : Qt.alpha(Theme.windowBg, 0.75)
+            border.width: 1
+            border.color: Theme.borderSubtle
+            Text {
+                anchors.centerIn: parent
+                text: tile.favorite ? "★" : "☆"
+                color: tile.favorite ? Theme.warning : Theme.textSecondary
+                font.pixelSize: 14
+            }
+            MouseArea {
+                id: starArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: tile.starPicked()
+            }
+        }
+        Rectangle {
+            objectName: tile.objectName === "" ? "" : tile.objectName + "_edit"
+            visible: tile.editable
+            anchors.right: stage.right
+            anchors.top: stage.top
+            anchors.margins: 6
+            width: 26
+            height: 26
+            radius: Theme.radiusMd
+            color: editArea.containsMouse ? Theme.accent : Qt.alpha(Theme.windowBg, 0.75)
+            border.width: 1
+            border.color: Theme.borderSubtle
 
-                    IconGlyph {
-                        id: closeBtn
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        name: "close"
-                        color: Theme.textMuted
-                        implicitWidth: 16
-                        implicitHeight: 16
+            IconGlyph {
+                anchors.centerIn: parent
+                name: "pencil"
+                fit: true
+                color: Theme.controlInk
+                width: 13
+                height: 13
+            }
+            MouseArea {
+                id: editArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: tile.editPicked()
+            }
+        }
+    }
 
-                        MouseArea {
-                            anchors.fill: parent
-                            anchors.margins: -8
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.cancelled()
+    ModalCard {
+        id: card
+        objectName: "selfTestTemplatePicker"
+        title: qsTr("Choose template")
+        subtitle: qsTr("Templates for %1  ·  %2 available").arg(root.contentTypeLabel.toLowerCase()).arg(root.templates.length)
+        cardWidth: 760
+        saveText: qsTr("Use template")
+        onAccepted: root.accept()
+        onCancelled: root.cancelled()
+
+        // ---- Category + search, then the tiles ----
+        Row {
+            width: parent.width
+            spacing: 12
+
+            SelectField {
+                visible: root.hasCategoryFilter
+                width: 200
+                showLabel: false
+                value: root.categoryFilterName
+                options: root.categoryOptions.map((c) => ({ label: c.name, value: c.id }))
+                onValuePicked: (v) => root.categoryFilter = v
+            }
+
+            SearchField {
+                id: searchBox
+                objectName: "selfTestTemplatePickerSearch"
+                width: parent.width - (root.hasCategoryFilter ? 212 : 0)
+                height: 36
+                placeholder: qsTr("Search templates")
+                onEdited: (text) => root.searchQuery = text
+                onAccepted: if (root.selectedKey !== "") root.accept()
+                onDismissed: searchBox.clear()
+            }
+        }
+
+        Item {
+            width: parent.width
+            // Two rows and a half: the next row peeks in, so the grid reads as something to scroll.
+            height: Math.min(Math.max(1, Math.ceil(root.filteredTemplates.length / 3)) * tileGrid.cellHeight,
+                             Math.round(tileGrid.cellHeight * 2.5))
+
+            GridView {
+                id: tileGrid
+                anchors.fill: parent
+                // (the scroll bar floats in the blank strip right of the last column of tiles)
+                cellWidth: Math.floor(width / 3)
+                cellHeight: Math.round((cellWidth - 12 - 20) * 9 / 16) + 10 + 8 + 38 + 12
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                cacheBuffer: cellHeight
+                model: root.filteredTemplates
+
+                delegate: Item {
+                    id: cell
+                    required property var modelData
+                    required property int index
+                    width: tileGrid.cellWidth
+                    height: tileGrid.cellHeight
+
+                    TemplateTile {
+                        objectName: "selfTestTemplateTile" + cell.index
+                        x: 0
+                        y: 0
+                        width: cell.width - 12
+                        height: cell.height - 12
+                        templateKey: String(cell.modelData.key)
+                        title: String(cell.modelData.name)
+                        note: String(cell.modelData.categoryName ?? "")
+                        fallbackColor: cell.modelData.color || Theme.accentLight
+                        selected: root.selectedKey === cell.modelData.key
+                        favorite: root.favoriteKeys.indexOf(cell.modelData.key) >= 0
+                        editable: root.canEdit
+                        onPicked: root.selectedKey = cell.modelData.key
+                        onChosen: {
+                            root.selectedKey = cell.modelData.key
+                            root.accept()
                         }
-                    }
-                }
-
-                Row {
-                    spacing: 10
-
-                    Rectangle {
-                        anchors.verticalCenter: parent.verticalCenter
-                        height: 22
-                        width: catLabel.implicitWidth + 16
-                        radius: Theme.radiusSm
-                        color: Qt.alpha(Theme.accent, 0.16)
-
-                        Text {
-                            id: catLabel
-                            anchors.centerIn: parent
-                            text: root.contentTypeLabel.toUpperCase() + " · " + root.templates.length
-                            color: Theme.accentLight
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 10
-                            font.weight: Font.Bold
-                            font.letterSpacing: 0.5
-                        }
-                    }
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Templates for ") + root.contentTypeLabel.toLowerCase()
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 14
+                        onEditPicked: root.editRequested(String(cell.modelData.key))
+                        onStarPicked: root.toggleFavorite(cell.modelData.key)
                     }
                 }
             }
 
-            Rectangle { width: parent.width; height: 1; color: Theme.border }
-
-            Row {
-                width: parent.width
-                spacing: 20
-
-                // ---- Preview pane ----
-                Column {
-                    width: (parent.width - 20) * 0.42
-                    spacing: 8
-
-                    Text {
-                        text: qsTr("Preview")
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.textXs
-                    }
-
-                    Rectangle {
-                        id: previewStage
-                        width: parent.width
-                        height: width * 9 / 16
-                        radius: 8
-                        color: Theme.windowBg
-                        border.color: Theme.borderSubtle
-                        border.width: 1
-                        clip: true
-
-                        readonly property var liveDesign: TemplateLibraryService.design(root.selectedKey)
-                        readonly property bool hasRealPreview: previewStage.liveDesign.blocks !== undefined && previewStage.liveDesign.blocks.length > 0
-
-                        DesignPreview {
-                            anchors.fill: parent
-                            visible: previewStage.hasRealPreview
-                            blocks: previewStage.hasRealPreview ? previewStage.liveDesign.blocks : []
-                            background: previewStage.liveDesign.background !== undefined ? previewStage.liveDesign.background : "transparent"
-                        }
-
-                        Text {
-                            visible: !previewStage.hasRealPreview
-                            anchors.centerIn: parent
-                            text: root.previewTemplate.name
-                            color: root.previewTemplate.color || "#9b8ff5"
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.textXl
-                            font.weight: Font.DemiBold
-                        }
-                    }
-
-                    Text {
-                        text: root.previewTemplate.name
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
-                    }
-
-                    Rectangle {
-                        height: 20
-                        width: aspectLabel.implicitWidth + 14
-                        radius: 4
-                        color: Theme.inset
-                        border.color: Theme.toggleOffTrack
-                        border.width: 1
-                        Text { id: aspectLabel; anchors.centerIn: parent; text: "16:9"; color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: 10 }
-                    }
-                }
-
-                // ---- Template list ----
-                Column {
-                    width: parent.width - (parent.width - 20) * 0.42 - 20
-                    spacing: 8
-
-                    SelectField {
-                        visible: root.hasCategoryFilter
-                        width: parent.width
-                        label: qsTr("Category")
-                        value: root.categoryFilterName
-                        options: root.categoryOptions.map((c) => ({ label: c.name, value: c.id }))
-                        onValuePicked: (v) => root.categoryFilter = v
-                    }
-
-                    Text {
-                        text: qsTr("Templates")
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.textXs
-                    }
-
-                    Rectangle {
-                        width: parent.width
-                        height: 36
-                        radius: Theme.radiusMd
-                        color: Theme.inset
-                        border.color: searchInput.activeFocus ? Theme.accent : Theme.border
-                        border.width: 1
-                        Behavior on border.color { ColorAnimation { duration: 100 } }
-
-                        IconGlyph {
-                            x: 12
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: "search"
-                            color: Theme.textMuted
-                            width: 13; height: 13
-                        }
-
-                        TextInput {
-                            id: searchInput
-                            x: 34
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - 34 - 12
-                            color: Theme.textPrimary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.textSm
-                            selectByMouse: true
-                            clip: true
-                            onTextChanged: root.searchQuery = text
-
-                            Text {
-                                visible: parent.text.length === 0
-                                text: qsTr("Search templates")
-                                color: Theme.textMuted
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.textSm
-                            }
-                        }
-                    }
-
-                    // Nothing to show yet: a quiet empty state, the same inset surface as the fields.
-                    Rectangle {
-                        visible: !root.showResults
-                        width: parent.width
-                        height: 96
-                        radius: Theme.radiusMd
-                        color: Theme.inset
-                        border.width: 1
-                        border.color: Theme.borderSubtle
-
-                        Column {
-                            anchors.centerIn: parent
-                            width: parent.width - 40
-                            spacing: 8
-                            IconGlyph {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                name: "search"
-                                color: Theme.textMuted
-                                width: 16; height: 16
-                            }
-                            Text {
-                                width: parent.width
-                                horizontalAlignment: Text.AlignHCenter
-                                text: root.hasCategoryFilter
-                                      ? qsTr("Search, or pick a category, to see templates here.")
-                                      : qsTr("Type to search for a template.")
-                                color: Theme.textMuted
-                                wrapMode: Text.Wrap
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.textSm
-                            }
-                        }
-                    }
-
-                    // The list: rows run the full width of the field; the scrollbar floats in the right gutter and
-                    // only takes room when the list actually overflows.
-                    Item {
-                        visible: root.showResults
-                        width: parent.width
-                        height: Math.min(7, root.filteredTemplates.length) * 42 - 4
-
-                        Flickable {
-                            id: listFlick
-                            anchors.fill: parent
-                            contentWidth: width
-                            contentHeight: listCol.height
-                            clip: true
-                            boundsBehavior: Flickable.StopAtBounds
-
-                            Column {
-                                id: listCol
-                                width: parent.width - (listScrollBar.visible ? 14 : 0)
-                                spacing: 4
-
-                                Repeater {
-                                    model: root.filteredTemplates
-
-                                    delegate: Rectangle {
-                                        id: tplRow
-                                        required property var modelData
-                                        readonly property bool selected: root.selectedKey === tplRow.modelData.key
-
-                                        width: listCol.width
-                                        height: 38
-                                        radius: Theme.radiusMd
-                                        color: tplRow.selected ? Qt.alpha(Theme.accent, 0.12)
-                                                               : (rowArea.containsMouse ? Theme.card : Theme.inset)
-                                        border.width: 1
-                                        border.color: tplRow.selected ? Theme.accent : Theme.borderSubtle
-                                        Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-                                        Behavior on border.color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                                        // (No icon on a row: the real preview is the pane on the left.)
-                                        Text {
-                                            x: 14
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            width: parent.width - 14 - 38
-                                            text: tplRow.modelData.name
-                                            color: Theme.textPrimary
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.textSm
-                                            font.weight: tplRow.selected ? Font.DemiBold : Font.Medium
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Text {
-                                            anchors.right: parent.right
-                                            anchors.rightMargin: 12
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: root.isFavorite(tplRow.modelData.key) ? "★" : "☆"
-                                            color: root.isFavorite(tplRow.modelData.key) ? Theme.warning : Theme.textMuted
-                                            font.pixelSize: 14
-
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                anchors.margins: -8
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: root.toggleFavorite(tplRow.modelData.key)
-                                            }
-                                        }
-
-                                        MouseArea {
-                                            id: rowArea
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.selectedKey = tplRow.modelData.key
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        AppScrollBar {
-                            id: listScrollBar
-                            flickable: listFlick
-                            anchors.right: parent.right
-                            height: parent.height
-                        }
-                    }
-                }
+            Text {
+                visible: root.filteredTemplates.length === 0
+                anchors.centerIn: parent
+                text: qsTr("No templates match.")
+                color: Theme.textMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.textSm
             }
 
-            Rectangle { width: parent.width; height: 1; color: Theme.border }
-
-            Row {
+            AppScrollBar {
+                id: gridScrollBar
+                flickable: tileGrid
                 anchors.right: parent.right
-                spacing: Theme.space3
-
-                AppButton {
-                    text: qsTr("Cancel")
-                    variant: "secondary"
-                    onClicked: root.cancelled()
-                }
-                AppButton {
-                    text: qsTr("Use template")
-                    variant: "primary"
-                    onClicked: root.accept()
-                }
+                height: parent.height
             }
-        }
-        }
-
-        AppScrollBar {
-            flickable: pickerFlick
-            anchors.top: parent.top; anchors.bottom: parent.bottom
-            anchors.topMargin: 8; anchors.bottomMargin: 8
-            anchors.right: parent.right; anchors.rightMargin: 2
         }
     }
 }

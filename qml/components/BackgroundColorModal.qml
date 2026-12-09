@@ -264,7 +264,7 @@ Item {
         width: Math.min(460, root.width - 80)
         readonly property int chrome: 62 + footerRow.height + 34
         height: Math.max(248, Math.min(root.height - 80, chrome + content.height))
-        radius: 14
+        radius: Theme.radiusLg
         color: Theme.surface
         border.color: Theme.border
         border.width: 1
@@ -287,7 +287,7 @@ Item {
                 text: root.title
                 color: Theme.textPrimary
                 font.family: root.uiFamily
-                font.pixelSize: 21
+                font.pixelSize: Theme.textXl
                 font.weight: Font.DemiBold
             }
 
@@ -372,13 +372,14 @@ Item {
                 }
 
             // NORMAL — the palette itself.
-            Column {
+            FormSection {
                 width: parent.width
-                spacing: 8
+                title: qsTr("Colours")
                 visible: root.paletteTab === 0
 
                 Grid {
-                    columns: 5
+                    width: parent.width
+                    columns: Math.max(1, Math.floor((width + 10) / 50))
                     columnSpacing: 10
                     rowSpacing: 10
 
@@ -500,9 +501,9 @@ Item {
 
             // GRADIENT tab — the preset gradients, then the custom from/to
             // builder that used to sit at the very bottom of the dialog.
-            Column {
+            FormSection {
                 width: parent.width
-                spacing: 8
+                title: qsTr("Gradients")
                 visible: root.paletteTab === 1
 
                 // Flow (not Row) so it wraps onto further lines instead of
@@ -687,55 +688,15 @@ Item {
             anchors.margins: 20
             spacing: 10
 
-            Rectangle {
-                width: 78
-                height: 34
-                radius: 8
-                color: cancelArea.containsMouse ? Theme.hoverBg : Theme.inset
-                border.color: Theme.borderSubtle
-                border.width: 1
-
-                Text {
-                    anchors.centerIn: parent
-                    text: qsTr("Cancel")
-                    color: Theme.textPrimary
-                    font.family: root.uiFamily
-                    font.pixelSize: 14
-                    font.weight: Font.Medium
-                }
-
-                MouseArea {
-                    id: cancelArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.cancelled()
-                }
+            AppButton {
+                text: qsTr("Cancel")
+                variant: "secondary"
+                onClicked: root.cancelled()
             }
-
-            Rectangle {
-                width: 78
-                height: 34
-                radius: 8
-                color: applyArea.containsMouse ? Qt.darker(Theme.accent, 1.15) : Theme.accent
-                Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                Text {
-                    anchors.centerIn: parent
-                    text: qsTr("Apply")
-                    color: "#ffffff"
-                    font.family: root.uiFamily
-                    font.pixelSize: 14
-                    font.weight: Font.Medium
-                }
-
-                MouseArea {
-                    id: applyArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.accept()
-                }
+            AppButton {
+                text: qsTr("Apply")
+                variant: "primary"
+                onClicked: root.accept()
             }
         }
     }

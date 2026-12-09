@@ -68,7 +68,18 @@ struct FrameCostProfile {
     static constexpr size_t kProfileItems = 8;
 };
 
+// The operator's pointer into a reading: the words pointed at, with a little of the text on each side to tell repeats
+// apart. Each text block that holds them lights THOSE WORDS where its own layout put them, so screens with different
+// wrapping all point at the same thing.
+struct ReadingPointer {
+    std::string before;
+    std::string words;
+    std::string after;
+    Color color{1.0f, 0.76f, 0.03f};   // the mark's colour (the operator's choice); drawn half see-through
+};
+
 struct RenderOptions {
+    std::shared_ptr<const ReadingPointer> readingPointer;   // null = nothing pointed at
     bool clearBefore = true;
     Color clearColor{0, 0, 0, 1};
     bool applyAnimations = true;
@@ -231,6 +242,7 @@ private:
     std::string requestedBackendName_;
     std::string activeBackendName_;
 
+    const ReadingPointer* readingPointer_ = nullptr;   // this frame's, for the draw loop only
     float contentScrollChars_ = 0.0f;
     float contentScrollFrom_ = -1.0f;
     float contentScrollTo_ = -1.0f;

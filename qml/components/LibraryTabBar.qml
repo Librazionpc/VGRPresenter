@@ -13,16 +13,14 @@ Rectangle {
         { label: "Templates", icon: "template", pane: "templates" },
         { label: "Scripture", icon: "bible",    pane: "scripture" },
         { label: "The Table", icon: "book",     pane: "table" },
-        { label: "Calendar",  icon: "calendar", pane: "soon" },
         { label: "Functions", icon: "wrench",   pane: "functions" }
     ]
     readonly property string currentPane: tabs[currentTab].pane
 
     // ---- Search, tied to the active tab ------------------------------------------------
     property var searches: ({})
-    // The Functions pane has no search of its own yet; the coming-soon tabs
-    // have nothing at all to search.
-    readonly property bool canSearch: currentPane !== "soon" && currentPane !== "functions"
+    // The Functions pane has no search of its own yet.
+    readonly property bool canSearch: currentPane !== "functions"
     function setSearchFor(pane, text) {
         if (pane === "")
             return

@@ -22,14 +22,18 @@ Instantiator {
         required property bool stayOnTop
         required property bool onAirOnly
         required property bool active
-        required property string res
+        required property var outputId
+        required property string kind
+        required property string name
 
+        outputKey: String(win.outputId)
+        outputKind: win.kind
+        outputName: win.name
         outputIndex: win.index
         outputEnabled: win.isEnabled
         outputScreenName: win.screenName
         ownBuffer: win.frameBuffer
         outputStayOnTop: win.stayOnTop
-        outputRes: win.res
         onAirOnly: win.onAirOnly
         outputActive: win.active
     }

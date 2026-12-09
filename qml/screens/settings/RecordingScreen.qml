@@ -4,6 +4,7 @@ import "../../components"
 
 Item {
     id: root
+    objectName: "selfTestRecordingScreen"
 
     // Bumped on any change to either model so the usage counts and the empty
     // state recompute (plain Q_INVOKABLE reads in bindings are not tracked).
@@ -17,6 +18,11 @@ Item {
         { key: "streaming", label: qsTr("Streaming") }
     ]
     function kindLabel(key) { return key === "streaming" ? qsTr("Streaming") : key === "audio" ? qsTr("Audio") : qsTr("Recording") }
+    // One colour and glyph per kind, on the page and in the popup: a recording is red, a stream is the accent,
+    // audio is the audio wire's purple.
+    function kindTint(key) { return key === "streaming" ? Theme.accentLight : key === "audio" ? Theme.wireAudio : Theme.dangerLight }
+    function kindGlyph(key) { return key === "streaming" ? "activity" : key === "audio" ? "volume2" : "fileText" }
+    function kindNote(key) { return key === "streaming" ? qsTr("Send it live") : key === "audio" ? qsTr("Sound only") : qsTr("Picture and sound") }
 
     readonly property var platforms: [
         { key: "youtube", label: qsTr("YouTube"), url: "rtmp://a.rtmp.youtube.com/live2" },
@@ -55,7 +61,7 @@ Item {
 
     // How many outputs on Settings · Routing use the preset.
     function usage(presetId) {
-        void root.modelsRev
+        Deps.on(root.modelsRev)
         return PresetListModel.usageCount(presetId)
     }
 
@@ -271,56 +277,96 @@ Item {
         root.rememberFolder(sound ? "audio" : "recording", "")
     }
 
-    component FolderRow: Item {
-        id: folderRow
+    // One folder takes are saved in: what it is for, where it is, and the button that changes it.
+    component FolderCard: Rectangle {
+        id: folderCard
         property string label: ""
         property string path: ""
         property bool chosen: false
+        property color tint: Theme.accentLight
         signal choose()
         signal useOwn()
-        height: Math.max(folderText.height, folderButtons.height)
+        height: folderBody.height + 32
+        radius: Theme.radiusLg
+        color: Theme.card
+        border.width: 1
+        border.color: Theme.borderSubtle
 
         Column {
-            id: folderText
-            anchors.left: parent.left
-            anchors.right: folderButtons.left
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 3
+            id: folderBody
+            x: 16
+            y: 16
+            width: parent.width - 32
+            spacing: 12
 
-            Text {
-                text: folderRow.label
-                color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textSm
-                font.weight: Font.Medium
-            }
-            Text {
+            Item {
                 width: parent.width
-                text: folderRow.path
-                elide: Text.ElideMiddle
-                color: Theme.textMuted
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
+                height: folderGlyph.height
+                GlyphTile {
+                    id: folderGlyph
+                    glyph: "folder"
+                    tint: folderCard.tint
+                }
+                Column {
+                    anchors.left: folderGlyph.right
+                    anchors.leftMargin: 12
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 3
+                    Text {
+                        width: parent.width
+                        text: folderCard.label
+                        elide: Text.ElideRight
+                        color: Theme.textPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.textSm
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        width: parent.width
+                        text: folderCard.chosen ? qsTr("Your own folder") : qsTr("The app's folder")
+                        elide: Text.ElideRight
+                        color: Theme.textMuted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.textXs
+                    }
+                }
             }
-        }
 
-        Row {
-            id: folderButtons
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: Theme.space2
-
-            AppButton {
-                visible: folderRow.chosen
-                variant: "ghost"
-                text: qsTr("Use the app's folder")
-                onClicked: folderRow.useOwn()
+            // The path in a field of its own, so a long one reads as a place and not as a sentence.
+            Rectangle {
+                width: parent.width
+                height: 30
+                radius: Theme.radiusSm
+                color: Theme.surface
+                border.width: 1
+                border.color: Theme.borderSubtle
+                Text {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    verticalAlignment: Text.AlignVCenter
+                    text: folderCard.path
+                    elide: Text.ElideMiddle
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textXs
+                }
             }
-            AppButton {
-                variant: "secondary"
-                text: qsTr("Choose folder…")
-                onClicked: folderRow.choose()
+
+            Row {
+                spacing: Theme.space2
+                AppButton {
+                    variant: "secondary"
+                    text: qsTr("Choose folder…")
+                    onClicked: folderCard.choose()
+                }
+                AppButton {
+                    visible: folderCard.chosen
+                    variant: "ghost"
+                    text: qsTr("Use the app's folder")
+                    onClicked: folderCard.useOwn()
+                }
             }
         }
     }
@@ -339,216 +385,271 @@ Item {
             id: layout
             x: Theme.space6
             // Below the pinned title / Add-preset header (same as Styles).
-            y: Theme.space6 * 2 + addPresetBtn.height
+            y: root.headerHeight
             width: flick.width - Theme.space6
-            spacing: 16
+            spacing: 12
 
-            Rectangle {
+            SectionLabel { text: qsTr("Where recordings are saved") }
+
+            // Side by side when there is room, one under the other when there is not.
+            Grid {
+                id: folderGrid
                 objectName: "selfTestRecordingFolders"
                 width: parent.width
-                height: foldersCol.height + 28
-                radius: Theme.radiusLg
-                color: Theme.card
-                border.color: Theme.border
-                border.width: 1
+                columns: width >= 620 ? 2 : 1
+                spacing: 12
+                readonly property real cardWidth: (width - spacing * (columns - 1)) / columns
 
-                Column {
-                    id: foldersCol
-                    x: 20
-                    y: 14
-                    width: parent.width - 40
-                    spacing: 12
-
-                    Text {
-                        text: qsTr("Where recordings are saved")
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.textXs
-                    }
-                    FolderRow {
-                        width: parent.width
-                        label: qsTr("Video recordings")
-                        path: RecordingService.defaultFolder
-                        chosen: String(SettingsService.values["recording.videoFolder"] ?? "") !== ""
-                        onChoose: root.chooseRecordingFolder(false)
-                        onUseOwn: root.setRecordingFolder(false, "")
-                    }
-                    FolderRow {
-                        width: parent.width
-                        label: qsTr("Sound recordings")
-                        path: RecordingService.defaultAudioFolder
-                        chosen: String(SettingsService.values["recording.audioFolder"] ?? "") !== ""
-                        onChoose: root.chooseRecordingFolder(true)
-                        onUseOwn: root.setRecordingFolder(true, "")
-                    }
+                FolderCard {
+                    width: folderGrid.cardWidth
+                    label: qsTr("Video recordings")
+                    tint: Theme.dangerLight
+                    path: RecordingService.defaultFolder
+                    chosen: String(SettingsService.values["recording.videoFolder"] ?? "") !== ""
+                    onChoose: root.chooseRecordingFolder(false)
+                    onUseOwn: root.setRecordingFolder(false, "")
+                }
+                FolderCard {
+                    width: folderGrid.cardWidth
+                    label: qsTr("Sound recordings")
+                    tint: Theme.wireAudio
+                    path: RecordingService.defaultAudioFolder
+                    chosen: String(SettingsService.values["recording.audioFolder"] ?? "") !== ""
+                    onChoose: root.chooseRecordingFolder(true)
+                    onUseOwn: root.setRecordingFolder(true, "")
                 }
             }
 
-            Rectangle {
+            Item { width: 1; height: 8 }
+            SectionLabel {
+                text: presetRepeater.count > 0 ? qsTr("Presets  ·  %1").arg(presetRepeater.count) : qsTr("Presets")
+            }
+
+            Column {
+                id: presetsCol
                 width: parent.width
-                height: presetsCol.height + 28
-                radius: Theme.radiusLg
-                color: Theme.card
-                border.color: Theme.border
-                border.width: 1
+                spacing: 10
 
-                Column {
-                    id: presetsCol
-                    x: 20
-                    y: 14
-                    width: parent.width - 40
-                    spacing: 14
-
-                    // Empty state — the roster starts empty, nothing is hardcoded.
+                // Empty state — the roster starts empty, nothing is hardcoded.
+                Rectangle {
+                    // The Repeater's own count — a tracked property, unlike a
+                    // rowCount() call, so adding the first preset hides this at once.
+                    visible: presetRepeater.count === 0
+                    width: parent.width
+                    height: emptyText.height + 40
+                    radius: Theme.radiusLg
+                    color: Theme.card
+                    border.width: 1
+                    border.color: Theme.borderSubtle
                     Text {
-                        // The Repeater's own count — a tracked property, unlike a
-                        // rowCount() call, so adding the first preset hides this at once.
-                        visible: presetRepeater.count === 0
-                        width: parent.width
+                        id: emptyText
+                        x: 20
+                        y: 20
+                        width: parent.width - 40
                         text: qsTr("No presets yet. Add a Recording preset (where video recording is supported), an Audio preset (using a format available on this machine) or a Streaming preset (an RTMP target), then add it as an output in Settings · Routing.")
                         wrapMode: Text.WordWrap
+                        horizontalAlignment: Text.AlignHCenter
                         color: Theme.textMuted
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.textSm
-                        topPadding: 4
                     }
+                }
 
-                    Repeater {
-                        id: presetRepeater
-                        model: PresetListModel
+                Repeater {
+                    id: presetRepeater
+                    model: PresetListModel
 
-                        delegate: Rectangle {
-                            id: presetRow
-                            SelectableRow { selection: presetPicks; key: presetRow.presetId; orderedKeys: () => root.presetKeys() }
-                            required property int index
-                            required property string presetId
-                            required property string name
-                            required property string kind
-                            required property string summary
+                    delegate: Rectangle {
+                        id: presetRow
+                        required property int index
+                        required property string presetId
+                        required property string name
+                        required property string kind
+                        required property string summary
 
-                            readonly property bool streaming: presetRow.kind === "streaming"
-                            readonly property bool audio: presetRow.kind === "audio"
-                            // One look per kind: a recording is red, a stream is the accent, audio is the audio wire's purple.
-                            readonly property color tint: presetRow.streaming ? Theme.accentLight : presetRow.audio ? Theme.wireAudio : Theme.dangerLight
-                            readonly property color wash: presetRow.streaming ? Theme.accentSoft : presetRow.audio ? Theme.chip : Theme.armedLiveBg
-                            readonly property color edge: presetRow.streaming ? Theme.accent : presetRow.audio ? Theme.wireAudio : Theme.liveBg
+                        readonly property color tint: root.kindTint(presetRow.kind)
+                        readonly property int users: root.usage(presetRow.presetId)
 
-                            width: presetsCol.width
-                            height: 64
-                            radius: Theme.radiusMd
-                            color: Theme.inset
-                            // The same row as Settings · Styles: inset ground, hairline border, 40px tile.
-                            border.width: 1
-                            border.color: Theme.borderSubtle
+                        width: presetsCol.width
+                        height: 74
+                        radius: Theme.radiusLg
+                        color: rowHover.hovered ? Theme.hoverBg : Theme.card
+                        border.width: 1
+                        border.color: rowHover.hovered ? Qt.alpha(presetRow.tint, 0.45) : Theme.borderSubtle
 
-                            // The kind's own glyph — the same pair Routing's Outputs
-                            // column uses for a recording and a streaming card.
-                            Rectangle {
-                                id: tile
-                                x: 12
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 40
-                                height: 40
-                                radius: Theme.radiusMd
-                                color: presetRow.wash
-                                border.color: Theme.borderSubtle
-                                border.width: 1
+                        function openMenu(from, x, y) {
+                            root.contextRow = presetRow.index
+                            root.contextId = presetRow.presetId
+                            root.contextName = presetRow.name
+                            presetContextMenu.openAt(from, x, y, root)
+                        }
 
-                                IconGlyph {
-                                    anchors.centerIn: parent
-                                    name: presetRow.streaming ? "activity" : presetRow.audio ? "volume2" : "fileText"
-                                    color: presetRow.tint
-                                    fit: true
-                                    width: 18
+                        HoverHandler { id: rowHover }
+                        SelectableRow {
+                            selection: presetPicks
+                            key: presetRow.presetId
+                            orderedKeys: () => root.presetKeys()
+                            radius: Theme.radiusLg
+                        }
+
+                        // Double-click = Edit; right-click = the menu. Declared before the
+                        // "more" button so that button's own clicks stay its own.
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onDoubleClicked: (mouse) => {
+                                if (mouse.button === Qt.LeftButton)
+                                    root.openEdit(presetRow.index)
+                            }
+                            onClicked: (mouse) => {
+                                if (mouse.button === Qt.RightButton)
+                                    presetRow.openMenu(presetRow, mouse.x, mouse.y)
+                            }
+                        }
+
+                        // The kind's own glyph — the same pair Routing's Outputs
+                        // column uses for a recording and a streaming card.
+                        GlyphTile {
+                            id: tile
+                            x: 16
+                            anchors.verticalCenter: parent.verticalCenter
+                            glyph: root.kindGlyph(presetRow.kind)
+                            tint: presetRow.tint
+                        }
+
+                        Column {
+                            anchors.left: tile.right
+                            anchors.leftMargin: 14
+                            anchors.right: usagePill.left
+                            anchors.rightMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 8
+                            clip: true
+
+                            Row {
+                                spacing: 8
+
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.min(implicitWidth, Math.max(0, parent.parent.width - kindTag.width - 8))
+                                    text: presetRow.name
+                                    elide: Text.ElideRight
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.textMd
+                                    font.weight: Font.DemiBold
+                                }
+
+                                // The kind, as a soft tag in the kind's own colour.
+                                Rectangle {
+                                    id: kindTag
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: kindLabelText.implicitWidth + 14
                                     height: 18
+                                    radius: 9
+                                    color: Qt.alpha(presetRow.tint, 0.14)
+
+                                    Text {
+                                        id: kindLabelText
+                                        anchors.centerIn: parent
+                                        text: root.kindLabel(presetRow.kind)
+                                        color: presetRow.tint
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.textXs
+                                        font.weight: Font.Bold
+                                    }
                                 }
                             }
 
-                            Column {
-                                anchors.left: tile.right
-                                anchors.leftMargin: 12
-                                anchors.right: parent.right
-                                anchors.rightMargin: 12
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 3
-
-                                Row {
-                                    spacing: 8
-
-                                    Text {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: presetRow.name
-                                        color: Theme.textPrimary
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.textSm
-                                        font.weight: Font.Medium
-                                    }
-
-                                    // The kind, as the same outlined tag Styles uses for its layout badge,
-                                    // in the kind's own colour.
-                                    Rectangle {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: kindLabelText.implicitWidth + 12
-                                        height: 18
-                                        radius: 4
-                                        color: "transparent"
+                            // The summary's parts ("MP4 · 1080p · 12000 kbps"), each in a chip.
+                            Row {
+                                spacing: 6
+                                Repeater {
+                                    model: presetRow.summary.split("·").map(part => part.trim()).filter(part => part !== "")
+                                    delegate: Rectangle {
+                                        id: factChip
+                                        required property string modelData
+                                        width: factText.implicitWidth + 14
+                                        height: 20
+                                        radius: Theme.radiusSm
+                                        color: Theme.surface
                                         border.width: 1
-                                        border.color: Qt.alpha(presetRow.tint, 0.55)
-
+                                        border.color: Theme.borderSubtle
                                         Text {
-                                            id: kindLabelText
+                                            id: factText
                                             anchors.centerIn: parent
-                                            text: root.kindLabel(presetRow.kind)
-                                            color: presetRow.tint
+                                            text: factChip.modelData
+                                            color: Theme.textSecondary
                                             font.family: Theme.fontFamily
-                                            font.pixelSize: 10
-                                            font.weight: Font.Bold
+                                            font.pixelSize: Theme.textXs
+                                            font.weight: Font.Medium
                                         }
-                                    }
-                                }
-
-                                Row {
-                                    spacing: 8
-
-                                    Text {
-                                        text: presetRow.summary
-                                        color: Theme.textSecondary
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.textXs
-                                        font.weight: Font.Medium
-                                    }
-                                    Text {
-                                        text: {
-                                            const u = root.usage(presetRow.presetId)
-                                            return "·  " + (u === 0 ? qsTr("not on Routing yet")
-                                                          : u === 1 ? qsTr("used by 1 output")
-                                                          : qsTr("used by %1 outputs").arg(u))
-                                        }
-                                        color: Theme.textMuted
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.textXs
                                     }
                                 }
                             }
+                        }
 
-                            // Double-click = Edit; right-click = the menu. Nothing
-                            // sits on the row itself, so the summary keeps the width.
+                        // Whether Routing uses it: a lit dot when it does.
+                        Rectangle {
+                            id: usagePill
+                            anchors.right: moreButton.left
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: usageRow.width + 22
+                            height: 26
+                            radius: 13
+                            color: presetRow.users > 0 ? Qt.alpha(Theme.success, 0.12) : "transparent"
+                            border.width: 1
+                            border.color: presetRow.users > 0 ? Qt.alpha(Theme.success, 0.35) : Theme.borderSubtle
+
+                            Row {
+                                id: usageRow
+                                anchors.centerIn: parent
+                                spacing: 7
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 7
+                                    height: 7
+                                    radius: 3.5
+                                    color: presetRow.users > 0 ? Theme.success : Theme.textMuted
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: presetRow.users === 0 ? qsTr("Not on Routing yet")
+                                          : presetRow.users === 1 ? qsTr("Used by 1 output")
+                                          : qsTr("Used by %1 outputs").arg(presetRow.users)
+                                    color: presetRow.users > 0 ? Theme.textPrimary : Theme.textMuted
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.textXs
+                                    font.weight: Font.Medium
+                                }
+                            }
+                        }
+
+                        // The same menu as a right-click, for anyone who does not think to right-click.
+                        Rectangle {
+                            id: moreButton
+                            objectName: "selfTestPresetMore" + presetRow.index
+                            anchors.right: parent.right
+                            anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 30
+                            height: 30
+                            radius: Theme.radiusSm
+                            color: moreArea.containsMouse ? Theme.chip : "transparent"
+                            IconGlyph {
+                                anchors.centerIn: parent
+                                name: "moreVertical"
+                                color: moreArea.containsMouse ? Theme.textPrimary : Theme.textMuted
+                                width: 4
+                                height: 14
+                            }
                             MouseArea {
+                                id: moreArea
                                 anchors.fill: parent
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                cursorShape: Qt.ArrowCursor
-                                onDoubleClicked: (mouse) => {
-                                    if (mouse.button === Qt.LeftButton)
-                                        root.openEdit(presetRow.index)
-                                }
-                                onClicked: (mouse) => {
-                                    if (mouse.button !== Qt.RightButton)
-                                        return
-                                    root.contextRow = presetRow.index
-                                    root.contextId = presetRow.presetId
-                                    root.contextName = presetRow.name
-                                    presetContextMenu.openAt(presetRow, mouse.x, mouse.y, root)
-                                }
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: (mouse) => presetRow.openMenu(moreButton, mouse.x, mouse.y)
                             }
                         }
                     }
@@ -632,23 +733,41 @@ Item {
 
     // The header's own ground — without it a scrolled card would show straight
     // through the pinned title / button (same as Styles).
+    readonly property real headerHeight: headerText.height + Theme.space6 + 18
     Rectangle {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        height: Theme.space6 * 2 + addPresetBtn.height
+        height: root.headerHeight
         color: Theme.surface
     }
 
-    Text {
+    Column {
+        id: headerText
         anchors.left: parent.left
         anchors.leftMargin: Theme.space6
-        anchors.verticalCenter: addPresetBtn.verticalCenter
-        text: qsTr("Recording, Streaming & Audio")
-        color: Theme.textPrimary
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.textXl
-        font.weight: Font.DemiBold
+        anchors.right: addPresetBtn.left
+        anchors.rightMargin: Theme.space4
+        anchors.top: parent.top
+        anchors.topMargin: Theme.space6
+        spacing: 6
+        Text {
+            width: parent.width
+            text: qsTr("Recording, Streaming & Audio")
+            elide: Text.ElideRight
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.textXl
+            font.weight: Font.DemiBold
+        }
+        Text {
+            width: parent.width
+            text: qsTr("Set up how the service is recorded and streamed, then add a preset as an output in Routing.")
+            wrapMode: Text.WordWrap
+            color: Theme.textMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.textSm
+        }
     }
 
     PrimaryAddButton {
@@ -675,10 +794,36 @@ Item {
         objectName: "selfTestPresetDialog"
         shown: root.dlgShown
         title: root.dlgIsAdd ? qsTr("Add preset") : qsTr("Edit preset")
+        subtitle: root.dlgIsAdd ? qsTr("Choose what it does, then fill in the details.")
+                                : qsTr("Outputs on Routing that use this preset follow your changes.")
         cardWidth: 600
         saveText: root.dlgIsAdd ? qsTr("Add preset") : qsTr("Save Changes")
         onCancelled: root.dlgShown = false
         onAccepted: root.saveDialog()
+
+        // WHAT IT DOES, as three cards. Fixed once the preset exists (the others dim).
+        Row {
+            id: typeRow
+            width: parent.width
+            spacing: 10
+
+            Repeater {
+                model: root.kinds
+                delegate: ChoiceCard {
+                    id: typeCard
+                    required property var modelData
+                    objectName: "selfTestPresetType_" + typeCard.modelData.key
+                    width: (typeRow.width - typeRow.spacing * 2) / 3
+                    glyph: root.kindGlyph(typeCard.modelData.key)
+                    tint: root.kindTint(typeCard.modelData.key)
+                    title: typeCard.modelData.label
+                    note: root.kindNote(typeCard.modelData.key)
+                    selected: root.dlgKind === typeCard.modelData.key
+                    locked: !root.dlgIsAdd
+                    onPicked: root.pickKind(typeCard.modelData.key)
+                }
+            }
+        }
 
         SettingsField {
             width: parent.width
@@ -690,34 +835,6 @@ Item {
             onTextEdited: (t) => { root.dlgName = t; root.clearError("name") }
         }
 
-        Column {
-            width: parent.width
-            spacing: Theme.space2
-
-            Text {
-                text: qsTr("Type")
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-            }
-
-            Row {
-                spacing: Theme.space2
-
-                Repeater {
-                    model: root.kinds
-                    delegate: SelectableChip {
-                        required property var modelData
-                        label: modelData.label
-                        selected: root.dlgKind === modelData.key
-                        enabled: root.dlgIsAdd
-                        opacity: root.dlgIsAdd || selected ? 1 : 0.4
-                        onPicked: root.pickKind(modelData.key)
-                    }
-                }
-            }
-        }
-
         // ---- RECORDING (picture + sound) and AUDIO (sound only): how the take is written.
         // They share the output-folder block at the foot; each has its own fields above it.
         Column {
@@ -726,19 +843,14 @@ Item {
             visible: root.dlgKind !== "streaming"
 
             // ---- AUDIO: which file format, and how compressed ----
-            Column {
+            FormSection {
                 width: parent.width
-                spacing: Theme.space4
                 visible: root.dlgKind === "audio"
+                title: qsTr("File")
 
                 Column {
                     spacing: Theme.space2
-                    Text {
-                        text: qsTr("Format")
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.textXs
-                    }
+                    FieldCaption { text: qsTr("Format") }
                     Row {
                         spacing: Theme.space2
                         Repeater {
@@ -760,23 +872,16 @@ Item {
                     }
                 }
 
-                Text {
+                FieldNote {
                     width: parent.width
                     visible: root.cfgText("format") === "WAV"
                     text: qsTr("WAV is uncompressed (about 11 MB a minute at 48 kHz) — it has no bitrate.")
-                    wrapMode: Text.WordWrap
-                    color: Theme.textMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.textXs
                 }
-                Text {
+                FieldNote {
                     width: parent.width
                     visible: root.unavailableNote("audio") !== ""
                     text: root.unavailableNote("audio")
-                    wrapMode: Text.WordWrap
                     color: Theme.warningLight
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.textXs
                 }
                 SettingsField {
                     width: (parent.width - 16) / 2
@@ -789,169 +894,167 @@ Item {
                 }
             }
 
-            Column {
+            FormSection {
                 width: parent.width
                 visible: root.dlgKind === "recording"
-                spacing: Theme.space2
+                title: qsTr("File")
 
-                Text {
-                    text: qsTr("Container")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.textXs
-                }
-                Row {
+                Column {
                     spacing: Theme.space2
-                    Repeater {
-                        model: root.containers
-                        delegate: SelectableChip {
-                            required property string modelData
-                            objectName: "selfTestContainer_" + modelData
-                            label: modelData
-                            // Greyed out when this build has no writer for it.
-                            enabled: root.containerOk(modelData, "recording")
-                            opacity: enabled ? 1 : 0.35
-                            selected: root.cfgText("container") === modelData
-                            onPicked: root.setCfg("container", modelData)
+                    FieldCaption { text: qsTr("Container") }
+                    Row {
+                        spacing: Theme.space2
+                        Repeater {
+                            model: root.containers
+                            delegate: SelectableChip {
+                                required property string modelData
+                                objectName: "selfTestContainer_" + modelData
+                                label: modelData
+                                // Greyed out when this build has no writer for it.
+                                enabled: root.containerOk(modelData, "recording")
+                                opacity: enabled ? 1 : 0.35
+                                selected: root.cfgText("container") === modelData
+                                onPicked: root.setCfg("container", modelData)
+                            }
                         }
                     }
                 }
-                Text {
+                FieldNote {
                     objectName: "selfTestContainerNote"
                     width: parent.width
                     visible: text !== ""
                     text: root.containerNote()
-                    wrapMode: Text.WordWrap
-                    color: Theme.textMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.textXs
                 }
                 // (said rather than offered as buttons: the app's media library picks the encoder itself)
+                FieldNote {
+                    width: parent.width
+                    text: StreamingService.encoderNote
+                }
+                FieldNote {
+                    width: parent.width
+                    visible: root.unavailableNote("recording") !== ""
+                    text: root.unavailableNote("recording")
+                    color: Theme.warningLight
+                }
+            }
+
+            FormSection {
+                width: parent.width
+                visible: root.dlgKind === "recording"
+                title: qsTr("Quality")
+
+                Grid {
+                    width: parent.width
+                    columns: 2
+                    columnSpacing: 16
+                    rowSpacing: 10
+
+                    SettingsField {
+                        width: (parent.width - 16) / 2
+                        label: qsTr("Video bitrate")
+                        error: root.errorOf("videoBitrate")
+                        suffix: "kbps"
+                        text: root.cfgText("videoBitrate")
+                        onTextEdited: (t) => root.setCfg("videoBitrate", t)
+                    }
+                    SelectField {
+                        width: (parent.width - 16) / 2
+                        label: qsTr("Frame rate")
+                        labelSize: Theme.textSub
+                        value: root.cfgText("frameRate")
+                        options: root.frameRates.map((f) => ({ label: f, value: f }))
+                        onValuePicked: (v) => root.setCfg("frameRate", v)
+                    }
+                    SettingsField {
+                        width: (parent.width - 16) / 2
+                        label: qsTr("Audio bitrate")
+                        error: root.errorOf("audioBitrate")
+                        suffix: "kbps"
+                        text: root.cfgText("audioBitrate")
+                        onTextEdited: (t) => root.setCfg("audioBitrate", t)
+                    }
+                    SelectField {
+                        width: (parent.width - 16) / 2
+                        label: qsTr("Resolution")
+                        labelSize: Theme.textSub
+                        value: root.cfgText("resolution")
+                        options: root.resolutions.map((f) => ({ label: f, value: f }))
+                        onValuePicked: (v) => root.setCfg("resolution", v)
+                    }
+                }
+            }
+
+            FormSection {
+                width: parent.width
+                title: qsTr("Saved to")
+
+                // Where the file lands: empty = the folder at the top of this page.
+                Item {
+                    width: parent.width
+                    height: folderField.height
+
+                    SettingsField {
+                        id: folderField
+                        anchors.left: parent.left
+                        anchors.right: browseBtn.left
+                        anchors.rightMargin: 10
+                        label: qsTr("Output folder")
+                        placeholder: root.dlgKind === "audio" ? qsTr("Default — the folder for sound recordings") : qsTr("Default — the folder for video recordings")
+                        text: root.cfgText("outputFolder")
+                        onTextEdited: (t) => root.setCfg("outputFolder", t)
+                    }
+
+                    Rectangle {
+                        id: browseBtn
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        width: browseLabel.implicitWidth + 28
+                        height: 34
+                        radius: Theme.radiusMd
+                        color: browseArea.containsMouse ? Theme.chip : Theme.inset
+                        border.width: 1
+                        border.color: Theme.border
+                        Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
+
+                        Text {
+                            id: browseLabel
+                            anchors.centerIn: parent
+                            text: qsTr("Browse…")
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.textSm
+                        }
+                        MouseArea {
+                            id: browseArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.pickFolder()
+                        }
+                    }
+                }
+
+                // Where "default" is, spelled out.
                 Text {
                     width: parent.width
-                    wrapMode: Text.WordWrap
-                    text: StreamingService.encoderNote
+                    visible: root.cfgText("outputFolder") === "" && RecordingService.defaultFolder !== ""
+                    text: root.dlgKind === "audio" ? RecordingService.defaultAudioFolder : RecordingService.defaultFolder
+                    elide: Text.ElideMiddle
                     color: Theme.textMuted
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.textXs
                 }
-            }
 
-            Text {
-                width: parent.width
-                visible: root.dlgKind === "recording" && root.unavailableNote("recording") !== ""
-                text: root.unavailableNote("recording")
-                wrapMode: Text.WordWrap
-                color: Theme.warningLight
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-            }
-
-            Grid {
-                visible: root.dlgKind === "recording"
-                width: parent.width
-                columns: 2
-                columnSpacing: 16
-                rowSpacing: 10
-
-                SettingsField {
-                    width: (parent.width - 16) / 2
-                    label: qsTr("Video bitrate")
-                    error: root.errorOf("videoBitrate")
-                    suffix: "kbps"
-                    text: root.cfgText("videoBitrate")
-                    onTextEdited: (t) => root.setCfg("videoBitrate", t)
+                LabeledMeter {
+                    width: 260
+                    label: (RecordingService.storage.freeGb ?? 0).toFixed(0) + " GB free · "
+                           + (RecordingService.storage.capacityHours ?? 0).toFixed(1) + " h"
+                    pct: RecordingService.storage.freePercent ?? 100
+                    barColor: (RecordingService.storage.freePercent ?? 100) < 10
+                                ? Theme.danger
+                                : (RecordingService.storage.freePercent ?? 100) < 20
+                                  ? Theme.warningLight : Theme.success
                 }
-                SelectField {
-                    width: (parent.width - 16) / 2
-                    label: qsTr("Frame rate")
-                    value: root.cfgText("frameRate")
-                    options: root.frameRates.map((f) => ({ label: f, value: f }))
-                    onValuePicked: (v) => root.setCfg("frameRate", v)
-                }
-                SettingsField {
-                    width: (parent.width - 16) / 2
-                    label: qsTr("Audio bitrate")
-                    error: root.errorOf("audioBitrate")
-                    suffix: "kbps"
-                    text: root.cfgText("audioBitrate")
-                    onTextEdited: (t) => root.setCfg("audioBitrate", t)
-                }
-                SelectField {
-                    width: (parent.width - 16) / 2
-                    label: qsTr("Resolution")
-                    value: root.cfgText("resolution")
-                    options: root.resolutions.map((f) => ({ label: f, value: f }))
-                    onValuePicked: (v) => root.setCfg("resolution", v)
-                }
-            }
-
-            // Where the file lands: empty = the folder at the top of this page.
-            Item {
-                width: parent.width
-                height: folderField.height
-
-                SettingsField {
-                    id: folderField
-                    anchors.left: parent.left
-                    anchors.right: browseBtn.left
-                    anchors.rightMargin: 10
-                    label: qsTr("Output folder")
-                    placeholder: root.dlgKind === "audio" ? qsTr("Default — the folder for sound recordings") : qsTr("Default — the folder for video recordings")
-                    text: root.cfgText("outputFolder")
-                    onTextEdited: (t) => root.setCfg("outputFolder", t)
-                }
-
-                Rectangle {
-                    id: browseBtn
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    width: browseLabel.implicitWidth + 28
-                    height: 34
-                    radius: Theme.radiusMd
-                    color: browseArea.containsMouse ? Theme.chip : Theme.inset
-                    border.width: 1
-                    border.color: Theme.border
-                    Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                    Text {
-                        id: browseLabel
-                        anchors.centerIn: parent
-                        text: qsTr("Browse…")
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.textSm
-                    }
-                    MouseArea {
-                        id: browseArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.pickFolder()
-                    }
-                }
-            }
-
-            // Where "default" is, spelled out.
-            Text {
-                width: parent.width
-                visible: root.cfgText("outputFolder") === "" && RecordingService.defaultFolder !== ""
-                text: root.dlgKind === "audio" ? RecordingService.defaultAudioFolder : RecordingService.defaultFolder
-                elide: Text.ElideMiddle
-                color: Theme.textMuted
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-            }
-
-            LabeledMeter {
-                width: 260
-                label: (RecordingService.storage.freeGb ?? 0).toFixed(0) + " GB free · "
-                       + (RecordingService.storage.capacityHours ?? 0).toFixed(1) + " h"
-                pct: RecordingService.storage.freePercent ?? 100
-                barColor: (RecordingService.storage.freePercent ?? 100) < 10
-                            ? Theme.danger
-                            : (RecordingService.storage.freePercent ?? 100) < 20
-                              ? Theme.warningLight : Theme.success
             }
         }
 
@@ -961,129 +1064,127 @@ Item {
             spacing: Theme.space4
             visible: root.dlgKind === "streaming"
 
-            Column {
+            FormSection {
                 width: parent.width
-                spacing: Theme.space2
-                Text {
-                    text: qsTr("Platform")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.textXs
-                }
-                Row {
-                    spacing: Theme.space2
-                    Repeater {
-                        model: root.platforms
-                        delegate: SelectableChip {
-                            required property var modelData
-                            label: modelData.label
-                            selected: root.cfgText("platform") === modelData.key
-                            onPicked: root.pickPlatform(modelData)
-                        }
-                    }
-                }
-            }
+                title: qsTr("Destination")
 
-            SettingsField {
-                width: parent.width
-                label: qsTr("Server URL")
-                error: root.errorOf("serverUrl")
-                placeholder: "rtmp://"
-                text: root.cfgText("serverUrl")
-                onTextEdited: (t) => {
-                    root.setCfg("serverUrl", t)
-                    // Typing a server of your own makes it a custom target.
-                    if (root.cfgText("platform") !== "rtmp")
-                        root.setCfg("platform", "rtmp")
-                }
-            }
-            SettingsField {
-                width: parent.width
-                label: qsTr("Stream key")
-                error: root.errorOf("streamKey")
-                echoMode: TextInput.Password
-                placeholder: "•••• •••• ••••"
-                text: root.cfgText("streamKey")
-                onTextEdited: (t) => root.setCfg("streamKey", t)
-            }
-
-            // WHAT GOES OUT: the output's picture with its sound, or the sound alone.
-            Column {
-                width: parent.width
-                spacing: Theme.space2
-                Text {
-                    text: qsTr("Send")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.textXs
-                }
-                Row {
-                    spacing: Theme.space2
-                    Repeater {
-                        model: [
-                            { key: "av", label: qsTr("Picture and sound") },
-                            { key: "audio", label: qsTr("Sound only") }
-                        ]
-                        delegate: SelectableChip {
-                            required property var modelData
-                            objectName: "selfTestStreamFeed_" + modelData.key
-                            label: modelData.label
-                            selected: (root.cfgText("feed") === "audio" ? "audio" : "av") === modelData.key
-                            onPicked: root.setCfg("feed", modelData.key)
-                        }
-                    }
-                }
-                // (said rather than offered as buttons: the app's media library picks the encoder itself)
-                Text {
+                Column {
                     width: parent.width
-                    wrapMode: Text.WordWrap
-                    text: root.cfgText("feed") === "audio"
-                          ? qsTr("Some video platforms refuse a stream with no picture. Check that yours accepts sound only.")
-                          : StreamingService.encoderNote
-                    color: Theme.textMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.textXs
+                    spacing: Theme.space2
+                    FieldCaption { text: qsTr("Platform") }
+                    Row {
+                        spacing: Theme.space2
+                        Repeater {
+                            model: root.platforms
+                            delegate: SelectableChip {
+                                required property var modelData
+                                label: modelData.label
+                                selected: root.cfgText("platform") === modelData.key
+                                onPicked: root.pickPlatform(modelData)
+                            }
+                        }
+                    }
+                }
+
+                SettingsField {
+                    width: parent.width
+                    label: qsTr("Server URL")
+                    error: root.errorOf("serverUrl")
+                    placeholder: "rtmp://"
+                    text: root.cfgText("serverUrl")
+                    onTextEdited: (t) => {
+                        root.setCfg("serverUrl", t)
+                        // Typing a server of your own makes it a custom target.
+                        if (root.cfgText("platform") !== "rtmp")
+                            root.setCfg("platform", "rtmp")
+                    }
+                }
+                SettingsField {
+                    width: parent.width
+                    label: qsTr("Stream key")
+                    error: root.errorOf("streamKey")
+                    echoMode: TextInput.Password
+                    placeholder: "•••• •••• ••••"
+                    text: root.cfgText("streamKey")
+                    onTextEdited: (t) => root.setCfg("streamKey", t)
                 }
             }
 
-            Grid {
+            FormSection {
                 width: parent.width
-                columns: 2
-                columnSpacing: 16
-                rowSpacing: 10
+                title: qsTr("What goes out")
 
-                SettingsField {
-                    width: (parent.width - 16) / 2
-                    visible: root.cfgText("feed") !== "audio"
-                    label: qsTr("Video bitrate")
-                    error: root.errorOf("videoBitrate")
-                    suffix: "kbps"
-                    text: root.cfgText("videoBitrate")
-                    onTextEdited: (t) => root.setCfg("videoBitrate", t)
+                // The output's picture with its sound, or the sound alone.
+                Column {
+                    width: parent.width
+                    spacing: Theme.space2
+                    FieldCaption { text: qsTr("Send") }
+                    Row {
+                        spacing: Theme.space2
+                        Repeater {
+                            model: [
+                                { key: "av", label: qsTr("Picture and sound") },
+                                { key: "audio", label: qsTr("Sound only") }
+                            ]
+                            delegate: SelectableChip {
+                                required property var modelData
+                                objectName: "selfTestStreamFeed_" + modelData.key
+                                label: modelData.label
+                                selected: (root.cfgText("feed") === "audio" ? "audio" : "av") === modelData.key
+                                onPicked: root.setCfg("feed", modelData.key)
+                            }
+                        }
+                    }
+                    // (said rather than offered as buttons: the app's media library picks the encoder itself)
+                    FieldNote {
+                        width: parent.width
+                        text: root.cfgText("feed") === "audio"
+                              ? qsTr("Some video platforms refuse a stream with no picture. Check that yours accepts sound only.")
+                              : StreamingService.encoderNote
+                    }
                 }
-                SelectField {
-                    width: (parent.width - 16) / 2
-                    visible: root.cfgText("feed") !== "audio"
-                    label: qsTr("Frame rate")
-                    value: root.cfgText("frameRate")
-                    options: root.frameRates.map((f) => ({ label: f, value: f }))
-                    onValuePicked: (v) => root.setCfg("frameRate", v)
-                }
-                SettingsField {
-                    width: (parent.width - 16) / 2
-                    label: qsTr("Audio bitrate")
-                    error: root.errorOf("audioBitrate")
-                    suffix: "kbps"
-                    text: root.cfgText("audioBitrate")
-                    onTextEdited: (t) => root.setCfg("audioBitrate", t)
-                }
-                SelectField {
-                    width: (parent.width - 16) / 2
-                    visible: root.cfgText("feed") !== "audio"
-                    label: qsTr("Resolution")
-                    value: root.cfgText("resolution")
-                    options: root.resolutions.map((f) => ({ label: f, value: f }))
-                    onValuePicked: (v) => root.setCfg("resolution", v)
+
+                Grid {
+                    width: parent.width
+                    columns: 2
+                    columnSpacing: 16
+                    rowSpacing: 10
+
+                    SettingsField {
+                        width: (parent.width - 16) / 2
+                        visible: root.cfgText("feed") !== "audio"
+                        label: qsTr("Video bitrate")
+                        error: root.errorOf("videoBitrate")
+                        suffix: "kbps"
+                        text: root.cfgText("videoBitrate")
+                        onTextEdited: (t) => root.setCfg("videoBitrate", t)
+                    }
+                    SelectField {
+                        width: (parent.width - 16) / 2
+                        visible: root.cfgText("feed") !== "audio"
+                        label: qsTr("Frame rate")
+                        labelSize: Theme.textSub
+                        value: root.cfgText("frameRate")
+                        options: root.frameRates.map((f) => ({ label: f, value: f }))
+                        onValuePicked: (v) => root.setCfg("frameRate", v)
+                    }
+                    SettingsField {
+                        width: (parent.width - 16) / 2
+                        label: qsTr("Audio bitrate")
+                        error: root.errorOf("audioBitrate")
+                        suffix: "kbps"
+                        text: root.cfgText("audioBitrate")
+                        onTextEdited: (t) => root.setCfg("audioBitrate", t)
+                    }
+                    SelectField {
+                        width: (parent.width - 16) / 2
+                        visible: root.cfgText("feed") !== "audio"
+                        label: qsTr("Resolution")
+                        labelSize: Theme.textSub
+                        value: root.cfgText("resolution")
+                        options: root.resolutions.map((f) => ({ label: f, value: f }))
+                        onValuePicked: (v) => root.setCfg("resolution", v)
+                    }
                 }
             }
         }

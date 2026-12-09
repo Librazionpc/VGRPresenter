@@ -740,6 +740,32 @@ bool ClipQuad(const Rect& clip, Rect& dest, Rect& src) {
     dest = Rect(x0, y0, x1 - x0, y1 - y0);
     return true;
 }
+
+std::string FoldAscii(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+
+// The bytes of `hay` (folded) the pointer is on: [first, second), empty when this text does not hold them.
+std::pair<size_t, size_t> PointedRange(const std::string& hay, const ReadingPointer& pointer) {
+    const std::string before = FoldAscii(pointer.before), words = FoldAscii(pointer.words),
+                      after = FoldAscii(pointer.after);
+    if (words.empty() || hay.empty())
+        return {0, 0};
+    size_t at = hay.find(before + words + after);
+    if (at != std::string::npos) {
+        at += before.size();
+    } else if (words.size() + after.size() >= 12 && (at = hay.find(words + after)) != std::string::npos) {
+        // (a window of the passage that begins at these words has nothing before them)
+    } else if (before.size() + words.size() >= 12 && (at = hay.find(before + words)) != std::string::npos) {
+        at += before.size();   // (...or one that ends at them)
+    } else {
+        return {0, 0};
+    }
+    return {at, at + words.size()};
+}
 } // namespace
 
 void RenderEngine::DrawTextObject(TextObject* obj, std::vector<DrawCommand>& cmds) {
@@ -915,6 +941,72 @@ void RenderEngine::DrawTextObject(TextObject* obj, std::vector<DrawCommand>& cmd
             c.color.a *= obj->Opacity();
             // A band rides the same clip as its words: a scrolled band that
             // stayed whole would band air below the box.
+            Rect src;
+            if (!flowing || ClipQuad(clipRect, c.rect, src))
+                cmds.push_back(c);
+        }
+    }
+
+    // THE OPERATOR'S POINTER: a mark behind the pointed words, wherever this layout put them, as tall as the letters
+    // themselves (the monitors draw the same, see ReadingPointerLayer.qml).
+    if (readingPointer_ && !style.rtl) {
+        const std::string hay = FoldAscii(obj->Text());
+        const auto [from, to] = PointedRange(hay, *readingPointer_);
+        float markTop = 0.0f;
+        float markHeight = result.lineBox > 0.0f ? result.lineBox : style.size + style.lineSpacing;
+        FontManager::LineMetrics letters;
+        if (to > from && useSystemFont
+            && fonts_.SystemLineMetrics(substitutedFamily, style.size, style.bold, style.italic, letters,
+                                        style.fontWeight)
+            && letters.letterHeight > 0.0f) {
+            const float air = style.size * 0.04f;
+            markTop = letters.letterTop - air;
+            markHeight = letters.letterHeight + 2.0f * air;
+        }
+        size_t cursor = 0;
+        for (int lineIndex = 0; to > from && lineIndex < lastLine; ++lineIndex) {
+            const auto& line = result.lines[static_cast<size_t>(lineIndex)];
+            if (line.text.empty())
+                continue;
+            const size_t start = hay.find(FoldAscii(line.text), cursor);
+            if (start == std::string::npos)
+                continue;
+            cursor = start + line.text.size();
+            if (lineIndex < firstLine || cursor <= from || start >= to)
+                continue;
+            // Where the glyph pass below puts the line's n-th character.
+            float lx = bounds.x;
+            const float lineWidth = paintedLineWidth(line);
+            if (style.align == TextAlign::Center)
+                lx = bounds.x + (bounds.width - lineWidth) / 2.0f;
+            else if (style.align == TextAlign::Right)
+                lx = bounds.x + (bounds.width - lineWidth);
+            const auto xAt = [&](size_t n) {
+                float x = lx;
+                for (size_t k = 0; k < n && k < line.text.size(); ++k) {
+                    const char ch = line.text[k];
+                    const auto gIt = entry.glyphs.find(static_cast<uint8_t>(ch));
+                    if (gIt == entry.glyphs.end()) {
+                        if (ch != '\r')
+                            x += (ch == '\t') ? style.size * 1.2f : style.size * 0.25f;
+                        continue;
+                    }
+                    x += gIt->second.advance + style.letterSpacing;
+                    if (ch == ' ')
+                        x += style.wordSpacing + justifiedExtraPerSpace(line);
+                }
+                return x;
+            };
+            const float x0 = xAt(std::max(from, start) - start);
+            const float x1 = xAt(std::min(to, cursor) - start);
+            const float pad = style.size * 0.08f;
+            DrawCommand c;
+            c.type = DrawCommand::Type::FillRect;
+            c.blend = static_cast<int>(BlendMode::Alpha);
+            c.rect = Rect(x0 - pad, startY + static_cast<float>(lineIndex) * lineHeight + markTop,
+                          x1 - x0 + 2.0f * pad, markHeight);
+            c.color = readingPointer_->color;
+            c.color.a = 0.5f * obj->Opacity();
             Rect src;
             if (!flowing || ClipQuad(clipRect, c.rect, src))
                 cmds.push_back(c);
@@ -1113,6 +1205,7 @@ Result<RgbaImage> RenderEngine::Render(std::string_view sceneId, const RenderOpt
 
     const auto tCmds = std::chrono::steady_clock::now();
     auto objects = CollectObjects(sceneId);
+    readingPointer_ = opts.readingPointer.get();
     contentScrollChars_ = opts.contentScrollChars;
     contentScrollFrom_ = opts.contentScrollFrom;
     contentScrollTo_ = opts.contentScrollTo;
@@ -1154,6 +1247,7 @@ Result<RgbaImage> RenderEngine::Render(std::string_view sceneId, const RenderOpt
     contentScrollChars_ = 0.0f;
     contentScrollFrom_ = contentScrollTo_ = -1.0f;
     contentScrollFromScene_ = false;
+    readingPointer_ = nullptr;
 
     {
         static std::mutex logMutex;

@@ -40,15 +40,26 @@ public:
     static SpeakerService *create(QQmlEngine *engine, QJSEngine *jsEngine);
     ~SpeakerService() override;
 
-    bool loaded() const { return loaded_; }
-    QString device() const { return state_.device; }
-    qreal level() const { return state_.level; }
-    int delayMs() const { return state_.delayMs; }
+    bool loaded() const { return bound_.isEmpty() ? loaded_ : boundLoaded_; }
+    QString device() const { return cur().device; }
+    qreal level() const { return cur().level; }
+    int delayMs() const { return cur().delayMs; }
     QVariantList effects() const;
     int revision() const { return revision_; }
     // True when something here changes the sound beyond its device and volume (an effect,
     // the delay, a side turned down): a played file then has to go through the mixer.
+    // Always the Speakers card's own, whichever speaker output the dialog is editing.
     bool shapesSound() const;
+
+    // Points every setting here at one EXTRA speaker output's node ("out:<id>"), so the same dialog edits it;
+    // "" = back to the Speakers card. What was waiting to be saved goes first. Its device is not kept here:
+    // an extra output's device is the roster row's (Settings · Routing), so `device` stays empty for it.
+    Q_INVOKABLE void useOutput(const QString &nodeId);
+
+    // WHO ALREADY PLAYS ON WHICH SOUND DEVICE, so a list can refuse to give one away twice. Keyed by both the
+    // device's id and its name; the value says who has it. `exceptRow` is the output being edited (-1 = none);
+    // the Speakers card's own device is left out when the card itself is being edited.
+    Q_INVOKABLE QVariantMap devicesInUse(int exceptRow, bool forSpeakersCard) const;
 
     Q_INVOKABLE void setDevice(const QString &name);
     Q_INVOKABLE void setLevel(qreal level);
@@ -95,7 +106,14 @@ private:
     void edited();
     void write();
 
-    State state_;
+    State &cur() { return bound_.isEmpty() ? state_ : extra_; }
+    const State &cur() const { return bound_.isEmpty() ? state_ : extra_; }
+
+    State state_;           // the Speakers card's
+    State extra_;           // the extra speaker output being edited (see useOutput)
+    QString bound_;         // its node id; "" = editing the Speakers card
+    bool boundLoaded_ = false;
+    int reloadRetries_ = 0;   // reads of an extra output's node that found it not made yet
     QTimer writeTimer_;     // one write for a whole slider drag
     QTimer feedbackTimer_;
     void checkFeedback();

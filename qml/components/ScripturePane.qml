@@ -20,7 +20,8 @@ ReferencePane {
             { key: "collections", label: qsTr("Collections"),     icon: "bible", count: ScriptureService.bibles.length },
             { key: "history",     label: qsTr("History"),         icon: "clock", count: ScriptureService.recentChapterCount(pane.sourceId) },
             { key: "favourite",   label: qsTr("Favourite"),       icon: "star",  count: ScriptureService.favouriteChapterCount(pane.sourceId) },
-            { key: "frequent",    label: qsTr("Frequently used"), icon: "zap",   count: ScriptureService.frequentChapterCount(pane.sourceId) }
+            { key: "highlights",  label: qsTr("Highlights"),      icon: "highlighter", count: ScriptureService.highlightRows(pane.sourceId).length },
+            { key: "frequent",   label: qsTr("Frequently used"), icon: "zap",   count: ScriptureService.frequentChapterCount(pane.sourceId) }
         ]
         readonly property var sectionRows: (key) => {
             if (key === "history")
@@ -29,6 +30,8 @@ ReferencePane {
                 return ScriptureService.favouriteChapters(pane.sourceId)
             if (key === "frequent")
                 return ScriptureService.frequentChapters(pane.sourceId)
+            if (key === "highlights")
+                return ScriptureService.highlightRows(pane.sourceId)
             return []
         }
         function sectionEmptyText(key) {
@@ -38,6 +41,8 @@ ReferencePane {
                 return qsTr("No favourite chapters yet — star a chapter with the ☆ beside its name.")
             if (key === "frequent")
                 return qsTr("Nothing used yet — the chapters you use most gather here.")
+            if (key === "highlights")
+                return qsTr("No highlights yet — pick a verse, then press Highlight above the verses.")
             return ""
         }
         readonly property var isFavourite: (bookId, chapter) => ScriptureService.isChapterFavourite(String(bookId), Number(chapter))

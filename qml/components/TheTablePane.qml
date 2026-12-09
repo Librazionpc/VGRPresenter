@@ -20,6 +20,7 @@ ReferencePane {
             { key: "sermons",   label: qsTr("Sermons"),         icon: "book",  count: TheTableService.sermonCount() },
             { key: "history",   label: qsTr("History"),         icon: "clock", count: TheTableService.recentSermonCount() },
             { key: "favourite", label: qsTr("Favourite"),       icon: "star",  count: TheTableService.favouriteSermonCount() + TheTableService.favouritePartCount() },
+            { key: "highlights", label: qsTr("Highlights"),     icon: "highlighter", count: TheTableService.highlightRows().length },
             { key: "frequent",  label: qsTr("Frequently used"), icon: "zap",   count: TheTableService.frequentSermonCount() }
         ]
         // NO ADD ACTIONS (user call: "remove the add buttons since we are the ones supplying
@@ -53,6 +54,8 @@ ReferencePane {
                 return TheTableService.favouriteParts().concat(TheTableService.favouriteSermons())
             if (key === "frequent")
                 return TheTableService.frequentSermons()
+            if (key === "highlights")
+                return TheTableService.highlightRows()
             return []
         }
         readonly property var isPartFavourite: (bookId, chapter, number, partIndex) => TheTableService.isPartFavourite(bookId, chapter, number, partIndex)

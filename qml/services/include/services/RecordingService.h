@@ -101,6 +101,8 @@ private:
     void pumpTick();
 
     bool recording_ = false;
+    // A start is on the worker and has not answered yet: a second press must not start a second take.
+    bool starting_ = false;
     bool paused_ = false;
     // Which node the live take listens to (see the property); cleared with the
     // session it belongs to.

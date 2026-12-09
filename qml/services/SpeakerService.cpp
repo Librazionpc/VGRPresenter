@@ -1,9 +1,11 @@
 #include "services/SpeakerService.h"
 
 #include "models/ChannelTrim.h"
+#include "models/OutputListModel.h"
 #include "services/EngineBridge.h"
 #include "services/EngineWorker.h"
 #include "services/EventBus.h"
+#include "services/RoutingService.h"
 
 #include "modules/audio/AudioEngine.hpp"
 #include "modules/production/ProductionEngine.hpp"
@@ -92,64 +94,118 @@ bool SpeakerService::shapesSound() const
 QVariantList SpeakerService::effects() const
 {
     QVariantList list;
-    for (const AudioEffect &effect : state_.effects)
+    for (const AudioEffect &effect : cur().effects)
         list.append(AudioInputListModel::effectToVariant(effect));
     return list;
 }
 
+void SpeakerService::useOutput(const QString &nodeId)
+{
+    if (bound_ == nodeId)
+        return;
+    if (writeTimer_.isActive()) {   // what was being edited is saved to ITS node first
+        writeTimer_.stop();
+        write();
+    }
+    bound_ = nodeId;
+    boundLoaded_ = false;
+    reloadRetries_ = 0;
+    extra_ = State();
+    extra_.effects = startingEffects();
+    ++edits_;       // a read that was asking for the other node is stale
+    ++revision_;
+    emit changed();
+    if (!bound_.isEmpty())
+        reload();
+}
+
+QVariantMap SpeakerService::devicesInUse(int exceptRow, bool forSpeakersCard) const
+{
+    QVariantMap out;
+    const QVariantList devices = EngineBridge::instance().audioDevices();
+    // `wanted` is a device id, a device name, or empty for the system's default.
+    const auto take = [&devices, &out](const QString &wanted, const QString &holder) {
+        for (const QVariant &entry : devices) {
+            const QVariantMap device = entry.toMap();
+            if (device.value(QStringLiteral("isInput")).toBool())
+                continue;
+            const QString id = device.value(QStringLiteral("id")).toString();
+            const QString name = device.value(QStringLiteral("label")).toString();
+            if (wanted.isEmpty() ? !device.value(QStringLiteral("isDefault")).toBool()
+                                 : wanted != id && wanted != name)
+                continue;
+            out.insert(id, holder);
+            out.insert(name, holder);
+        }
+    };
+    const auto *routing = RoutingService::instance();
+    if (!forSpeakersCard && routing && routing->speakersEnabled())
+        take(state_.device, tr("the Speakers"));
+    const auto *outputs = OutputListModel::instance();
+    for (int row = 0; outputs && row < outputs->rowCount(); ++row) {
+        if (row == exceptRow)
+            continue;
+        const QModelIndex index = outputs->index(row);
+        const QString device = outputs->data(index, OutputListModel::AudioDeviceRole).toString();
+        if (!device.isEmpty())
+            take(device, tr("“%1”").arg(outputs->data(index, OutputListModel::NameRole).toString()));
+    }
+    return out;
+}
+
 void SpeakerService::setDevice(const QString &name)
 {
-    if (state_.device == name)
+    if (cur().device == name)
         return;
-    state_.device = name;
+    cur().device = name;
     edited();
 }
 
 void SpeakerService::setLevel(qreal level)
 {
     const qreal clamped = std::clamp(level, 0.0, 100.0);
-    if (qFuzzyCompare(state_.level + 1.0, clamped + 1.0))
+    if (qFuzzyCompare(cur().level + 1.0, clamped + 1.0))
         return;
-    state_.level = clamped;
+    cur().level = clamped;
     edited();
 }
 
 void SpeakerService::setDelayMs(int delayMs)
 {
     const int clamped = std::clamp(delayMs, 0, 1000);
-    if (state_.delayMs == clamped)
+    if (cur().delayMs == clamped)
         return;
-    state_.delayMs = clamped;
+    cur().delayMs = clamped;
     edited();
 }
 
 qreal SpeakerService::channelGain(int channel) const
 {
-    return channel >= 0 && channel < state_.gains.size() ? state_.gains.at(channel) : 1.0;
+    return channel >= 0 && channel < cur().gains.size() ? cur().gains.at(channel) : 1.0;
 }
 
 void SpeakerService::setChannelGain(int channel, qreal gain)
 {
-    if (channel < 0 || channel >= state_.gains.size())
+    if (channel < 0 || channel >= cur().gains.size())
         return;
     const qreal clamped = std::clamp(gain, 0.0, 1.0);
-    if (!channeltrim::setChannelValue(state_.gains, channel, clamped, channeltrim::unity()))
+    if (!channeltrim::setChannelValue(cur().gains, channel, clamped, channeltrim::unity()))
         return;
     if (channeltrim::remembersTrim(clamped))
-        channeltrim::setChannelValue(state_.trims, channel, clamped, channeltrim::closed());
+        channeltrim::setChannelValue(cur().trims, channel, clamped, channeltrim::closed());
     edited();
 }
 
 qreal SpeakerService::channelTrim(int channel) const
 {
-    const qreal remembered = channel >= 0 && channel < state_.trims.size()
-        ? state_.trims.at(channel) : channeltrim::closed();
+    const qreal remembered = channel >= 0 && channel < cur().trims.size()
+        ? cur().trims.at(channel) : channeltrim::closed();
     return channeltrim::reopenGain(remembered, channelGain(channel));
 }
 
 void SpeakerService::setEffectEnabled(const QString &key, bool enabled)
 {
-    for (AudioEffect &e : state_.effects) {
+    for (AudioEffect &e : cur().effects) {
         if (e.key != key || e.enabled == enabled)
             continue;
         e.enabled = enabled;
@@ -160,25 +216,25 @@ void SpeakerService::setEffectEnabled(const QString &key, bool enabled)
 
 void SpeakerService::setEffectValue(const QString &key, qreal value)
 {
-    if (AudioInputListModel::changeEffectValue(state_.effects, key, value))
+    if (AudioInputListModel::changeEffectValue(cur().effects, key, value))
         edited();
 }
 
 void SpeakerService::setEqBand(int slot, qreal gainDb)
 {
-    if (AudioInputListModel::changeEqGain(state_.effects, slot, gainDb))
+    if (AudioInputListModel::changeEqGain(cur().effects, slot, gainDb))
         edited();
 }
 
 QVariantMap SpeakerService::snapshot() const
 {
     return {
-        {QStringLiteral("device"), state_.device},
-        {QStringLiteral("level"), state_.level},
-        {QStringLiteral("delayMs"), state_.delayMs},
+        {QStringLiteral("device"), cur().device},
+        {QStringLiteral("level"), cur().level},
+        {QStringLiteral("delayMs"), cur().delayMs},
         {QStringLiteral("left"), channelGain(0)},
         {QStringLiteral("right"), channelGain(1)},
-        {QStringLiteral("effects"), QString::fromStdString(EffectsToText(state_.effects))},
+        {QStringLiteral("effects"), QString::fromStdString(EffectsToText(cur().effects))},
     };
 }
 
@@ -186,13 +242,14 @@ void SpeakerService::restore(const QVariantMap &saved)
 {
     if (saved.isEmpty() || saved == snapshot())
         return;
-    state_.device = saved.value(QStringLiteral("device")).toString();
-    state_.level = saved.value(QStringLiteral("level"), 100).toDouble();
-    state_.delayMs = saved.value(QStringLiteral("delayMs")).toInt();
-    state_.gains = {saved.value(QStringLiteral("left"), 1.0).toDouble(),
-                    saved.value(QStringLiteral("right"), 1.0).toDouble()};
-    state_.effects = startingEffects();
-    ApplyEffectsText(saved.value(QStringLiteral("effects")).toString().toUtf8(), state_.effects);
+    State &s = cur();
+    s.device = saved.value(QStringLiteral("device")).toString();
+    s.level = saved.value(QStringLiteral("level"), 100).toDouble();
+    s.delayMs = saved.value(QStringLiteral("delayMs")).toInt();
+    s.gains = {saved.value(QStringLiteral("left"), 1.0).toDouble(),
+               saved.value(QStringLiteral("right"), 1.0).toDouble()};
+    s.effects = startingEffects();
+    ApplyEffectsText(saved.value(QStringLiteral("effects")).toString().toUtf8(), s.effects);
     edited();
 }
 
@@ -242,7 +299,7 @@ void SpeakerService::checkFeedback()
 
 void SpeakerService::edited()
 {
-    if (!loaded_)
+    if (!loaded())
         return;   // the dialog waits for loaded; a write now would save defaults over the user's
     ++edits_;
     ++revision_;
@@ -254,11 +311,13 @@ void SpeakerService::write()
 {
     if (!EngineBridge::instance().booted())
         return;
-    const State state = state_;
-    vgr::EngineWorker::instance().runOffThread([state] {
+    const State state = cur();
+    const bool extra = !bound_.isEmpty();
+    const std::string boundNode = bound_.toStdString();
+    vgr::EngineWorker::instance().runOffThread([state, extra, boundNode] {
         namespace prod = bps::production;
         auto &graph = prod::ProductionEngine::Instance().Graph();
-        const std::string node = prod::kSpeakersOutputId;
+        const std::string node = extra ? boundNode : std::string(prod::kSpeakersOutputId);
         if (!graph.HasNode(node))
             return;
         const bool ownsEdit = graph.BeginEdit().ok();
@@ -270,7 +329,9 @@ void SpeakerService::write()
         volume.gainDb = volume.mute ? 0.0 : 20.0 * std::log10(state.level / 100.0);
         (void)graph.SetVolume(node, volume);
 
-        (void)graph.SetMeta(node, prod::kSpeakerDeviceMeta, state.device.toStdString());
+        // An extra output's device is the roster row's, not this node meta (see useOutput).
+        if (!extra)
+            (void)graph.SetMeta(node, prod::kSpeakerDeviceMeta, state.device.toStdString());
         (void)graph.SetMeta(node, prod::kDelayMeta, std::to_string(state.delayMs));
         for (int side = 0; side < 2; ++side) {
             (void)graph.SetMeta(node, SideKey("uiChannelGain", side),
@@ -295,11 +356,21 @@ void SpeakerService::reload()
         write();
     }
     const int asked = edits_;
-    vgr::EngineWorker::instance().runOffThread([this, asked] {
+    const QString boundAtAsk = bound_;
+    vgr::EngineWorker::instance().runOffThread([this, asked, boundAtAsk] {
         namespace prod = bps::production;
-        const auto node = prod::ProductionEngine::Instance().Graph().GetNode(prod::kSpeakersOutputId);
-        if (!node.ok())
+        const std::string wanted = boundAtAsk.isEmpty() ? std::string(prod::kSpeakersOutputId)
+                                                        : boundAtAsk.toStdString();
+        const auto node = prod::ProductionEngine::Instance().Graph().GetNode(wanted);
+        if (!node.ok()) {
+            // A speaker output just added: its graph node is made by the routing refresh, a moment behind.
+            vgr::EngineWorker::onInterfaceThread(this, [this, boundAtAsk] {
+                if (boundAtAsk.isEmpty() || boundAtAsk != bound_ || boundLoaded_ || ++reloadRetries_ > 30)
+                    return;
+                QTimer::singleShot(100, this, &SpeakerService::reload);
+            });
             return;
+        }
         const prod::NodeInfo &info = node.value();
         const auto meta = [&info](const std::string &key) {
             const auto it = info.meta.find(key);
@@ -321,11 +392,16 @@ void SpeakerService::reload()
         state.effects = startingEffects();
         ApplyEffectsText(meta(kEffectsMeta).toUtf8(), state.effects);
 
-        vgr::EngineWorker::onInterfaceThread(this, [this, asked, state] {
-            if (asked != edits_)
+        vgr::EngineWorker::onInterfaceThread(this, [this, asked, state, boundAtAsk] {
+            if (asked != edits_ || boundAtAsk != bound_)
                 return;
-            state_ = state;
-            loaded_ = true;
+            if (boundAtAsk.isEmpty()) {
+                state_ = state;
+                loaded_ = true;
+            } else {
+                extra_ = state;
+                boundLoaded_ = true;
+            }
             ++revision_;
             emit changed();
         });

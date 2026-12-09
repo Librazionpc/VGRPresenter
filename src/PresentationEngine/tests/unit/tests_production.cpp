@@ -308,6 +308,45 @@ void TestProductionAudioEffects() {
         CHECK(Near(out[480], 0.8f * Db(-12), 1e-4f));
     }
 
+    // An EXTRA SPEAKER OUTPUT plays on its own device and is shaped like the Speakers card: its own volume and
+    // delay. An ordinary output with the same wiring is left as mixed.
+    {
+        const auto playOutput = [](bool speaker) {
+            pr::ProductionGraph graph;
+            WireFx(graph);
+            pr::OutputConfig extra;
+            extra.caps.supportsVideo = false;
+            CHECK(graph.AddOutput("out:spk2", "Speaker 2", pr::SignalType::Audio, extra).ok());
+            CHECK(graph.Connect("fxbus", "out:spk2", pr::SignalType::Audio).ok());
+            if (speaker) {
+                pr::VolumeControl half;
+                half.gainDb = -6.0;
+                (void)graph.SetVolume("out:spk2", half);
+                (void)graph.SetMeta("out:spk2", pr::kDelayMeta, "10");
+                (void)graph.SetMeta("out:spk2", pr::kSpeakerOutputMeta, "1");
+            }
+            SignalTapAudio taps(Impulse(0.8f));
+            pr::AudioMixer mixer;
+            mixer.Attach(&graph);
+            mixer.AttachTaps(&taps);
+            mixer.BindSourceDevice("fx", 7);
+            std::vector<float> left;
+            std::vector<float> chunk(480 * 2);
+            while (left.size() < 2000) {
+                (void)mixer.RenderOutput("out:spk2", chunk.data(), 480, 2, kRate);
+                for (size_t f = 0; f < 480; ++f)
+                    left.push_back(chunk[f * 2]);
+            }
+            left.resize(2000);
+            return left;
+        };
+        const auto shaped = playOutput(true);
+        CHECK(Peak(shaped, 0, 480) == 0.0f);
+        CHECK(Near(shaped[480], 0.8f * Db(-6), 1e-4f));
+        const auto plain = playOutput(false);
+        CHECK(Near(plain[0], 0.8f, 1e-4f));
+    }
+
     // A played file's sound goes through the speakers' settings when they take it from the
     // mix, and untouched into the taps of outputs that carry media. A little is gathered
     // first, and a different rate comes out at the same pitch.

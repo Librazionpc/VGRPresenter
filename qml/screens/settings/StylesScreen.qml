@@ -9,6 +9,8 @@ Item {
     // appears (or at once when the page is already up), then the host is told it was taken.
     property string openStyleId: ""
     signal openStyleHandled()
+    // A template's pencil in the template picker: the host closes Settings and opens it on the Edit screen.
+    signal templateEditRequested(string id)
     function openRequestedStyle() {
         if (root.openStyleId === "")
             return
@@ -769,9 +771,11 @@ Item {
     // ---- Edit Style dialog ----
     ModalCard {
         id: editStyleDialog
+        objectName: "selfTestEditStyleDialog"
         shown: root.editStyleIndex >= 0
-        title: qsTr("Edit Style")
-        cardWidth: 560
+        title: qsTr("Edit style")
+        subtitle: qsTr("What this style shows, how it lays it out, and what sits behind it.")
+        cardWidth: 600
         saveText: qsTr("Save Changes")
         onCancelled: root.editStyleIndex = -1
         onAccepted: root.saveEditStyle()
@@ -783,46 +787,49 @@ Item {
             onTextEdited: (t) => root.editStyleName = t
         }
 
+        // WHAT IT SHOWS: any of the three, each a card that turns on and off.
         Column {
             width: parent.width
-            spacing: Theme.space2
+            spacing: 8
 
-            Text {
-                text: qsTr("Content type")
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-            }
+            SectionLabel { text: qsTr("Content type") }
 
             Row {
-                spacing: Theme.space2
+                id: contentTypeRow
+                width: parent.width
+                spacing: 10
 
                 Repeater {
                     model: [
-                        { key: "shows", label: qsTr("Shows") },
-                        { key: "scripture", label: qsTr("Scripture") },
-                        { key: "table", label: qsTr("The Table") }
+                        { key: "shows", label: qsTr("Shows"), glyph: "shows", note: qsTr("Songs and shows") },
+                        { key: "scripture", label: qsTr("Scripture"), glyph: "bible", note: qsTr("Bible verses") },
+                        { key: "table", label: qsTr("The Table"), glyph: "bookOpen", note: qsTr("Sermon text") }
                     ]
-                    delegate: SelectableChip {
+                    delegate: ChoiceCard {
+                        id: contentCard
                         required property var modelData
                         readonly property bool on: {
                             if (modelData.key === "shows") return root.editShowShows
                             if (modelData.key === "scripture") return root.editShowScripture
                             return root.editShowTable
                         }
-                        label: modelData.label
-                        selected: on
+                        width: (contentTypeRow.width - contentTypeRow.spacing * 2) / 3
+                        glyph: contentCard.modelData.glyph
+                        title: contentCard.modelData.label
+                        note: contentCard.modelData.note
+                        selected: contentCard.on
                         onPicked: {
-                            const next = !on
-                            if (modelData.key === "shows") root.editShowShows = next
-                            else if (modelData.key === "scripture") root.editShowScripture = next
+                            const key = contentCard.modelData.key
+                            const next = !contentCard.on
+                            if (key === "shows") root.editShowShows = next
+                            else if (key === "scripture") root.editShowScripture = next
                             else root.editShowTable = next
                             if (next) {
-                                root.editStyleContentType = modelData.key
-                                root.editTemplateFamily = modelData.key
-                            } else if (root.editTemplateFamily === modelData.key) {
+                                root.editStyleContentType = key
+                                root.editTemplateFamily = key
+                            } else if (root.editTemplateFamily === key) {
                                 const others = ["shows", "scripture", "table"]
-                                    .filter((k) => k !== modelData.key
+                                    .filter((k) => k !== key
                                             && (k === "shows" ? root.editShowShows
                                                 : k === "scripture" ? root.editShowScripture
                                                 : root.editShowTable))
@@ -840,16 +847,11 @@ Item {
         // templates sit under Shows, indented, and list only the categories that actually have one — the old
         // dialog listed every library category above the Shows template, and a category's pick read as the
         // general one.
-        Column {
+        FormSection {
             width: parent.width
-            spacing: Theme.space3
-
-            Text {
-                text: qsTr("Templates")
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-            }
+            title: qsTr("Templates")
+            // Nothing to choose while no content type is on.
+            visible: root.editShowShows || root.editShowScripture || root.editShowTable
 
             Repeater {
                 model: [
@@ -974,16 +976,11 @@ Item {
             }
         }
 
-        Column {
+        FormSection {
             width: parent.width
-            spacing: Theme.space2
+            title: qsTr("Background")
 
-            Text {
-                text: qsTr("Background")
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.textXs
-            }
+            FieldCaption { text: qsTr("Colour") }
 
             ValueRow {
                 width: parent.width
@@ -1006,12 +1003,7 @@ Item {
                 width: parent.width
                 spacing: Theme.space2
 
-                Text {
-                    text: qsTr("Background image")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.textXs
-                }
+                FieldCaption { text: qsTr("Image") }
 
                 ValueRow {
                     width: parent.width
@@ -1063,6 +1055,12 @@ Item {
 
     TemplatePickerModal {
         id: templatePicker
+        canEdit: true
+        onEditRequested: (key) => {
+            templatePicker.open = false
+            root.editCategoryTemplateTarget = ""
+            root.templateEditRequested(key)
+        }
         onApplied: (tpl) => {
             if (root.editCategoryTemplateTarget !== "") {
                 // Picking a category's template IS using it (no separate switch any more).
