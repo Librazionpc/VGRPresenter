@@ -2,19 +2,23 @@
 
 #include <QDir>
 #include <QDirIterator>
+#include <QDirListing>
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryFile>
+#include <QTimeZone>
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <thread>
 #include <vector>
+
 
 #if defined(_WIN32)
 // Two kernel32 calls, declared here instead of including <windows.h>: that header #defines CreateDirectory,
@@ -78,12 +82,49 @@ Error FsError(std::string_view op, std::string_view path, const std::error_code 
     return e;
 }
 
-int64_t StampMs(const QString &path)
+// THE CHANGE FINGERPRINT of a watched path, in one directory read.
+//
+// A FILE: its last write time. That is all a file watch needs.
+//
+// A DIRECTORY: the directory's own time is NOT enough — writing to a file inside it does not move the
+// directory's timestamp, so an in-place edit (an editor saving, a download finishing) would never be seen.
+// So a directory's fingerprint is folded from its LISTING: every entry's name, size, write time and kind. A file
+// added, removed or rewritten changes the number; nothing else does.
+//
+// The listing is WALKED, never collected: QDirListing (Qt 6.8+, the successor of QDirIterator) hands out one
+// entry at a time straight from the OS's own listing (FindFirstFile / readdir), with no QFileInfo built per
+// entry and no list of thousands of them allocated and freed per tick; the names are hashed as they stand
+// (UTF-16, no UTF-8 copy). A folder of thousands of files costs one pass over its listing and nothing more.
+// `isDir` says which kind the path was, so the poller can slow a quiet directory down (see PollLoop).
+int64_t FingerprintMs(const QString &path, bool *isDir = nullptr)
 {
     const QFileInfo info(path);
+    if (isDir)
+        *isDir = info.isDir();
     if (!info.exists())
         return 0;
-    return info.lastModified().toMSecsSinceEpoch();
+    if (!info.isDir())
+        return info.lastModified().toMSecsSinceEpoch();
+
+    // FNV-1a over the listing: only equality matters (it changed or it did not), so cheap is right.
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ull;
+    };
+    uint64_t count = 0;
+    using F = QDirListing::IteratorFlag;
+    for (const QDirListing::DirEntry &entry : QDirListing(path, F::IncludeHidden)) {
+        ++count;
+        const QString name = entry.fileName();
+        for (const QChar c : name)
+            mix(c.unicode());
+        mix(static_cast<uint64_t>(entry.size()));
+        mix(static_cast<uint64_t>(entry.lastModified(QTimeZone::UTC).toMSecsSinceEpoch()));
+        mix(entry.isDir() ? 1ull : 0ull);
+    }
+    mix(count);
+    return static_cast<int64_t>(h == 0 ? 1 : h);   // 0 means "gone", so a real listing never hashes to it
 }
 
 // HOW A LISTED PATH IS SPELLED — the caller's own directory string, then the entry's relative path
@@ -653,14 +694,16 @@ Result<IFilesystem::WatchToken> QtFilesystem::Watch(
     if (!Exists(path))
         return Error::Make(Err::NotFound, "Filesystem",
                            "watch target does not exist: " + std::string(path));
-    const QString p = Q(path);
-    WatchToken token = nextToken_++;
+    // The first fingerprint is taken before the lock: a big directory's listing must not hold up the poller
+    // or another thread's Watch / CancelWatch.
+    WatchEntry e;
+    e.path = std::string(path);
+    e.onChange = std::move(onChange);
+    e.stamp = FingerprintMs(Q(path));
+    WatchToken token = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        WatchEntry e;
-        e.path = std::string(path);
-        e.onChange = std::move(onChange);
-        e.stampMs = StampMs(p);
+        token = nextToken_++;
         watches_[token] = std::move(e);
         if (!pollThreadStarted_) {
             pollThreadStarted_ = true;
@@ -681,23 +724,59 @@ Result<void> QtFilesystem::CancelWatch(WatchToken token)
 void QtFilesystem::PollLoop()
 {
     using namespace std::chrono;
-    // The same 500 ms cadence the previous backend used: a poll thread, not a
-    // Qt event loop, because Watch() is callable from any engine thread and a
+    // A poll thread, not a Qt event loop, because Watch() is callable from any engine thread and a
     // QFileSystemWatcher only delivers where an event loop is running.
-    const auto interval = milliseconds(500);
+    //
+    // The loop wakes every 250 ms, but a watch is only LOOKED AT when it is due:
+    //   * a watched FILE is one stat, so it is looked at every tick (a save is seen within 250 ms);
+    //   * a watched DIRECTORY is a full listing, so each look that finds nothing new doubles its wait
+    //     (250 -> 500 -> 1000 -> 2000 ms, then 2 s for as long as it stays quiet), and any change brings it
+    //     straight back to 250 ms, where a burst of activity (a copy of many files) is followed closely.
+    // A quiet folder of thousands of files therefore costs one listing every 2 s, not four a second forever;
+    // the price is that the FIRST change after a long quiet spell is seen within 2 s instead of 250 ms.
+    //
+    // The listings run OUTSIDE the lock: only the bookkeeping before and after is locked, so a slow disk or
+    // a huge folder never holds up Watch / CancelWatch on another thread.
+    constexpr int kFastMs = 250;
+    constexpr int kSlowMs = 2000;
+    struct Look {
+        WatchToken token;
+        std::string path;
+        int64_t stamp = 0;
+        bool isDir = false;
+    };
+    std::vector<Look> looks;
     while (!stop_.load()) {
-        std::this_thread::sleep_for(interval);
+        std::this_thread::sleep_for(milliseconds(kFastMs));
         if (stop_.load())
             break;
+        const int64_t now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+        looks.clear();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto &[token, entry] : watches_)
+                if (entry.dueMs <= now)
+                    looks.push_back(Look{token, entry.path});
+        }
+        for (Look &look : looks)
+            look.stamp = FingerprintMs(Q(look.path), &look.isDir);
+
         std::vector<std::pair<std::string, std::function<void(std::string_view)>>> changed;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            for (auto &[token, entry] : watches_) {
-                const int64_t stamp = StampMs(Q(entry.path));
-                if (stamp != entry.stampMs) {
-                    entry.stampMs = stamp;
+            for (const Look &look : looks) {
+                const auto it = watches_.find(look.token);
+                if (it == watches_.end())
+                    continue;   // cancelled while it was being listed
+                WatchEntry &entry = it->second;
+                if (look.stamp != entry.stamp) {
+                    entry.stamp = look.stamp;
+                    entry.intervalMs = kFastMs;
                     changed.emplace_back(entry.path, entry.onChange);
+                } else {
+                    entry.intervalMs = look.isDir ? std::min(entry.intervalMs * 2, kSlowMs) : kFastMs;
                 }
+                entry.dueMs = now + entry.intervalMs;
             }
         }
         for (auto &[changedPath, cb] : changed)

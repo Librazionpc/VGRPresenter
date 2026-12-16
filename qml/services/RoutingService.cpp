@@ -3,6 +3,7 @@
 #include "models/BusListModel.h"
 #include "models/OutputListModel.h"
 #include "models/PresetListModel.h"
+#include "services/EngineBridge.h"
 #include "services/EngineWorker.h"
 
 #include "modules/audio/AudioEngine.hpp"
@@ -18,6 +19,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <cmath>
 #include <cstdint>
 
 //   1. The WORKER never reads a model. QAbstractListModel belongs to the
@@ -187,6 +189,25 @@ uint32_t AudioDeviceNumber(const QString &id)
 // Reads (interface thread, published snapshot)
 // ---------------------------------------------------------------------------
 
+QVariantMap RoutingService::displayAudioDevice(const QString &screenName) const
+{
+    // A display's sound device carries the display's own name ("DELL P2422H (NVIDIA High Definition Audio)").
+    // A panel Windows only calls \\.\DISPLAY1 has no name to go by.
+    const QString monitor = screenName.section(QLatin1Char('|'), 0, 0).trimmed();
+    if (monitor.size() < 4 || monitor.startsWith(QLatin1String("\\\\")))
+        return {};
+    const QVariantList devices = EngineBridge::instance().audioDevices();
+    for (const QVariant &entry : devices) {
+        const QVariantMap device = entry.toMap();
+        const QString id = device.value(QStringLiteral("id")).toString();
+        const QString label = device.value(QStringLiteral("label")).toString();
+        if (!device.value(QStringLiteral("isInput")).toBool() && !id.isEmpty()
+            && label.contains(monitor, Qt::CaseInsensitive))
+            return {{QStringLiteral("id"), id}, {QStringLiteral("label"), label}};
+    }
+    return {};
+}
+
 QVector<RoutingService::RowSpec> RoutingService::rowSpecs() const
 {
     QVector<RowSpec> specs;
@@ -210,6 +231,11 @@ QVector<RoutingService::RowSpec> RoutingService::rowSpecs() const
         spec.audioDevice = outputs->data(index, OutputListModel::AudioDeviceRole).toString();
         spec.nodeId = nodeIdFor(outputs->data(index, OutputListModel::IdRole).toString(),
                                 spec.kind);
+        if (spec.screen && spec.audioDevice.isEmpty()) {
+            spec.audioDevice = displayAudioDevice(outputs->data(index, OutputListModel::ScreenNameRole).toString())
+                                   .value(QStringLiteral("id")).toString();
+            spec.displayAudio = !spec.audioDevice.isEmpty();
+        }
         // A STREAM row's destination comes from its PRESET, read here from the kernel store
         // because the worker must not read a model. The graph is told the SERVER only: it is
         // saved to disk and logged, and the stream key stays in the preset (StreamingService
@@ -321,9 +347,13 @@ void RoutingService::rebuildRows()
                          outputs->data(index, OutputListModel::OverlayGateRole).toBool());
             entry.insert(QStringLiteral("showMedia"),
                          outputs->data(index, OutputListModel::MediaGateRole).toBool());
+            entry.insert(QStringLiteral("showDynamic"),
+                         outputs->data(index, OutputListModel::DynamicGateRole).toBool());
             entry.insert(QStringLiteral("audioBuses"), audioList);
             // The wire from this output to the Speakers card: its sound is heard on them.
             entry.insert(QStringLiteral("onSpeakers"), speakerLinks_.value(node, false));
+            // The Media card's sound is wired here: a played file is heard in this output's mix.
+            entry.insert(QStringLiteral("mediaSound"), mediaSoundTo_.contains(node));
             QVariantList feeds;
             for (const QString &screenNode : screenFeeds_.value(node)) {
                 const int screenRow = rowOfNode.value(screenNode, -1);
@@ -362,6 +392,7 @@ void RoutingService::rebuildRows()
     system.insert(QStringLiteral("videoBus"), -1);
     system.insert(QStringLiteral("audioBus"), systemAudioBus);
     system.insert(QStringLiteral("audioBuses"), systemAudioBuses);
+    system.insert(QStringLiteral("mediaSound"), mediaSoundTo_.contains(QString::fromLatin1(kSpeakersNodeId)));
     system.insert(QStringLiteral("screenFeeds"), QVariantList());
     system.insert(QStringLiteral("wired"), systemAudioBus >= 0);
     // The speaker endpoint has no frame of its own: nothing to report, and
@@ -496,6 +527,17 @@ bool RoutingService::outputShowsOverlaysForName(const QString &name) const
     return true;                      // an unknown output: the switch is not known, hide nothing
 }
 
+bool RoutingService::outputShowsDynamicForName(const QString &name) const
+{
+    for (const QVariant &value : rows_) {
+        const QVariantMap row = value.toMap();
+        if (row.value(QStringLiteral("name")).toString() != name)
+            continue;
+        return row.value(QStringLiteral("showDynamic")).toBool();
+    }
+    return true;                      // an unknown output: the switch is not known, hide nothing
+}
+
 bool RoutingService::hasEnabledVideoOutput() const
 {
     for (const QVariant &value : rows_) {
@@ -543,7 +585,10 @@ QStringList RoutingService::mediaAudioOutputsWithoutSpeakerRoute() const
 
 bool RoutingService::mediaAudioRoutedToSpeakers() const
 {
-    // A played file is heard on the speakers only while an output that carries it is wired to them.
+    // THE MEDIA CARD'S OWN SOUND WIRE decides, once the graph has been read (see setMediaSoundTo).
+    if (mediaSoundKnown_)
+        return mediaSoundOnSpeakers();
+    // Before that: a played file is heard on the speakers only while an output that carries it is wired to them.
     for (const QVariant &value : rows_) {
         const QVariantMap row = value.toMap();
         if (!row.value(QStringLiteral("system")).toBool()
@@ -553,6 +598,96 @@ bool RoutingService::mediaAudioRoutedToSpeakers() const
             return true;
     }
     return false;
+}
+
+// ---- The Media card's sound ----------------------------------------------------------------------------------------
+
+bool RoutingService::mediaSoundOnSpeakers() const
+{
+    return mediaSoundTo_.contains(QString::fromLatin1(kSpeakersNodeId)) && speakersEnabled_;
+}
+
+double RoutingService::mediaSoundGain() const
+{
+    // The bus fader curve (Db.faderGain): 0..100 over -60..0 dB, 0 = silent.
+    if (mediaSoundMuted_ || mediaSoundLevel_ <= 0.0)
+        return 0.0;
+    return std::pow(10.0, (qBound(0.0, mediaSoundLevel_, 100.0) / 100.0 - 1.0) * 60.0 / 20.0);
+}
+
+bool RoutingService::setMediaSoundTo(int outputRow, bool wired)
+{
+    QString node;
+    if (outputRow < 0) {
+        node = QString::fromLatin1(kSpeakersNodeId);
+    } else {
+        auto *outputs = OutputListModel::instance();
+        if (!outputs || outputRow >= outputs->rowCount() || !acceptsSignal(outputRow, QStringLiteral("audio"))) {
+            reportRefused(QStringLiteral("that output does not carry sound"));
+            return false;
+        }
+        const QModelIndex index = outputs->index(outputRow);
+        node = nodeIdFor(outputs->data(index, OutputListModel::IdRole).toString(),
+                         outputs->data(index, OutputListModel::KindRole).toString());
+    }
+    if (node.isEmpty())
+        return false;
+    if (mediaSoundTo_.contains(node) == wired)
+        return true;
+    // The card follows the click; the graph confirms on the next sync.
+    if (wired) mediaSoundTo_.insert(node); else mediaSoundTo_.remove(node);
+    rebuildRows();
+    ++revision_;
+    emit routingChanged();
+
+    vgr::EngineWorker::instance().runOffThread([this, node, wired] {
+        using namespace bps::production;
+        auto &graph = ProductionEngine::Instance().Graph();
+        const std::string to = node.toStdString();
+        const auto result = wired ? graph.Connect(kMediaSoundNodeId, to, SignalType::Audio)
+                                  : graph.Disconnect(kMediaSoundNodeId, to);
+        if (!result.ok())
+            reportRefused(QStringLiteral("could not change the media sound wire: %1")
+                              .arg(QString::fromStdString(result.error().message)));
+        vgr::EngineWorker::onInterfaceThread(this, [this] { refresh(); });
+    });
+    return true;
+}
+
+void RoutingService::setMediaSoundLevel(qreal level)
+{
+    const qreal v = qBound<qreal>(0.0, level, 100.0);
+    if (qAbs(v - mediaSoundLevel_) < 0.01)
+        return;
+    mediaSoundLevel_ = v;
+    emit mediaSoundChanged();
+    const double gainDb = v <= 0.0 ? -100.0 : (v / 100.0 - 1.0) * 60.0;
+    vgr::EngineWorker::instance().runOffThread([gainDb] {
+        auto &graph = bps::production::ProductionEngine::Instance().Graph();
+        auto volume = graph.Volume(bps::production::kMediaSoundNodeId);
+        if (!volume.ok())
+            return;
+        bps::production::VolumeControl next = volume.value();
+        next.gainDb = gainDb;
+        (void)graph.SetVolume(bps::production::kMediaSoundNodeId, next);
+    });
+}
+
+void RoutingService::setMediaSoundMuted(bool muted)
+{
+    if (muted == mediaSoundMuted_)
+        return;
+    mediaSoundMuted_ = muted;
+    emit mediaSoundChanged();
+    vgr::EngineWorker::instance().runOffThread([muted] {
+        auto &graph = bps::production::ProductionEngine::Instance().Graph();
+        auto volume = graph.Volume(bps::production::kMediaSoundNodeId);
+        if (!volume.ok())
+            return;
+        bps::production::VolumeControl next = volume.value();
+        next.mute = muted;
+        (void)graph.SetVolume(bps::production::kMediaSoundNodeId, next);
+    });
 }
 
 void RoutingService::setOutputOnSpeakers(int outputRow, bool linked)
@@ -765,6 +900,7 @@ void RoutingService::refresh()
         // 4. WHAT IS WIRED, by side, for every output node — read from the EDGES,
         QHash<QString, QVector<int>> wiredVideo;
         QHash<QString, QVector<int>> wiredAudio;
+        QSet<QString> wiredMedia;   // outputs a played file's sound is wired to
         QStringList wiredNodes = found.keys();
         if (graph.HasNode(kSpeakersNodeId))
             wiredNodes.append(QString::fromLatin1(kSpeakersNodeId));
@@ -772,6 +908,8 @@ void RoutingService::refresh()
             QVector<int> videoRows;
             QVector<int> audioRows;
             for (const std::string &upstream : graph.Upstream(node.toStdString())) {
+                if (upstream == bps::production::kMediaSoundNodeId)
+                    wiredMedia.insert(node);
                 const auto info = graph.GetNode(upstream);
                 if (!info.ok() || info.value().kind != NodeKind::Bus)
                     continue;
@@ -832,7 +970,7 @@ void RoutingService::refresh()
             }
         }
 
-        bindOutputAudio(specs, wiredAudio);
+        bindOutputAudio(specs, wiredAudio, wiredMedia);
 
         // 5. The screens whose picture feeds each sink. A screen is an Output node
         QSet<QString> screenNodes;
@@ -857,7 +995,46 @@ void RoutingService::refresh()
         if (const auto speaker = graph.GetNode(kSpeakersNodeId); speaker.ok())
             speakerEnabled = speaker.value().enabled;
 
-        vgr::EngineWorker::onInterfaceThread(this, [this, found, specs, wiredVideo, wiredAudio, feeds, speakerEnabled, onSpeakers] {
+        // 6. THE MEDIA CARD'S SOUND (kMediaSoundNodeId): an audio node whose wires say where a played file is
+        //    heard, like a bus's. Made once; on that first day it is wired where the file was heard before — the
+        //    Speakers, and every output that shows media (its recording / stream / NDI feed) — so nothing goes
+        //    quiet on the update.
+        QSet<QString> mediaTo;
+        double mediaGainDb = 0.0;
+        bool mediaMute = false;
+        {
+            const std::string media = bps::production::kMediaSoundNodeId;
+            if (!graph.HasNode(media)
+                && graph.AddBus(media, "Media", BusRole::Custom, SignalType::Audio).ok()) {
+                (void)graph.SetMeta(media, "uiBusType", "audio");
+                (void)graph.SetMeta(media, "uiRole", "media");
+                if (graph.HasNode(kSpeakersNodeId))
+                    (void)graph.Connect(media, kSpeakersNodeId, SignalType::Audio);
+                for (const RowSpec &spec : specs)
+                    if (!spec.nodeId.isEmpty() && spec.showMedia && !spec.screen)
+                        (void)graph.Connect(media, spec.nodeId.toStdString(), SignalType::Audio);
+                qInfo("RoutingService: the Media card has its own sound wires now (to the Speakers and the "
+                      "outputs that show media)");
+            }
+            for (const std::string &to : graph.Downstream(media))
+                mediaTo.insert(QString::fromStdString(to));
+            if (const auto volume = graph.Volume(media); volume.ok()) {
+                mediaGainDb = volume.value().gainDb;
+                mediaMute = volume.value().mute;
+            }
+        }
+
+        vgr::EngineWorker::onInterfaceThread(this, [this, found, specs, wiredVideo, wiredAudio, feeds, speakerEnabled,
+                                                    onSpeakers, mediaTo, mediaGainDb, mediaMute] {
+            mediaSoundTo_ = mediaTo;
+            const qreal level = mediaGainDb <= -60.0 ? 0.0 : qBound(0.0, (mediaGainDb / 60.0 + 1.0) * 100.0, 100.0);
+            const bool soundMoved = !mediaSoundKnown_ || qAbs(level - mediaSoundLevel_) > 0.05
+                                    || mediaMute != mediaSoundMuted_;
+            mediaSoundLevel_ = level;
+            mediaSoundMuted_ = mediaMute;
+            mediaSoundKnown_ = true;
+            if (soundMoved)
+                emit mediaSoundChanged();
             speakerLinks_ = onSpeakers;
             assignments_ = found;
             videoBuses_ = wiredVideo;
@@ -913,7 +1090,8 @@ void RoutingService::setSpeakersEnabled(bool enabled)
 }
 
 void RoutingService::bindOutputAudio(const QVector<RowSpec> &specs,
-                                     const QHash<QString, QVector<int>> &wiredAudio)
+                                     const QHash<QString, QVector<int>> &wiredAudio,
+                                     const QSet<QString> &wiredMedia)
 {
     auto &engine = bps::audio::AudioEngine::Instance();
     // ONE PLAYER PER SOUND DEVICE. Two streams on one device play the show twice, out of step (an echo, or a
@@ -925,7 +1103,7 @@ void RoutingService::bindOutputAudio(const QVector<RowSpec> &specs,
             continue;
         const uint32_t device = AudioDeviceNumber(spec.audioDevice);
         const bool wanted = spec.enabled && device != kNoAudioDevice
-                            && !wiredAudio.value(spec.nodeId).isEmpty();
+                            && (!wiredAudio.value(spec.nodeId).isEmpty() || wiredMedia.contains(spec.nodeId));
         const std::string node = spec.nodeId.toStdString();
         if (!wanted) {
             engine.StopOutputAudio(node);
@@ -940,6 +1118,8 @@ void RoutingService::bindOutputAudio(const QVector<RowSpec> &specs,
         }
         if (const auto holder = taken.constFind(device); holder != taken.cend()) {
             engine.StopOutputAudio(node);
+            if (spec.displayAudio)
+                continue;   // nobody chose it: the sound is already heard on that device, so say nothing
             const QString reason = tr("“%1” is silent: its sound device is already used by %2. Choose another device "
                                       "for it.").arg(spec.name, holder.value());
             if (audioTrouble_.value(spec.nodeId) != reason) {

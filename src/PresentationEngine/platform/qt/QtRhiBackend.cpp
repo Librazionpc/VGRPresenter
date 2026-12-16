@@ -7,7 +7,8 @@
 // compiled to every API's format by Qt Shader Tools at build time), the same pipelines, the same
 // readback. A fix made here reaches all three platforms.
 //
-// WHAT IT IS. A line-for-line port of the D3D11 backend (D3D11Backend.cpp), command for command:
+// WHAT IT IS. A line-for-line port of the old hand-written D3D11 backend (deleted once this one replaced
+// it; it lives in git history as modules/rendering/D3D11Backend.cpp), command for command:
 //   * the frame is an offscreen RGBA8 texture holding PREMULTIPLIED pixels (so the blend unit can do
 //     source-over, additive and multiply), un-premultiplied on the way back to the CPU;
 //   * Clear / FillRect / BlitImage / DrawGlyph / DrawShape are one quad each, with the D3D11 backend's
@@ -16,7 +17,7 @@
 //   * the CSS blend modes the fixed blend unit cannot do (screen, overlay, hue ...) are a second pass
 //     against a copy of the frame; region effects (blur, brightness, contrast, saturation, opacity) are
 //     a copy plus a scissored pass. Same formulas as the CPU rasterizer and the D3D11 shader.
-// Verified the way the D3D11 backend is: tests_rendering.cpp renders one scene on the CPU rasterizer
+// Verified the way the D3D11 backend was: tests_rendering.cpp renders one scene on the CPU rasterizer
 // and on this backend and demands the pixels agree.
 //
 // THREADS. A QRhi (and above all an OpenGL context) belongs to one thread at a time, while the engine

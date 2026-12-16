@@ -22,7 +22,6 @@ AssetDatabase  AssetManager                ImportManager   ExportManager
                │  ThumbnailManager      *.cpp           *.cpp
                ▼
           AssetIndexer ──── search
-          AssetWatcher ──── FS changes → events
           AssetValidator ── corruption/dup checks
           AssetSerializer ─ JSON round-trip
           AssetCompressor ─ stored/RLE
@@ -46,8 +45,8 @@ AssetDatabase  AssetManager                ImportManager   ExportManager
 4. **Pipeline** — `ImportManager` (IImporter registry), `ExportManager`
    (IExporter registry), `AssetValidator`, `AssetSerializer`,
    `AssetCompressor`.
-5. **Discovery** — `AssetWatcher` (TaskScheduler heartbeat poll),
-   `AssetIndexer` (inverted index + filters).
+5. **Discovery** — the PAL's `IFilesystem::Watch` (a 250 ms stamp poll), subscribed by
+   `ContentManager::WatchRoot`, plus `AssetIndexer` (inverted index + filters).
 6. **Transport** — Virtual File System: `DiskVfs` (PAL filesystem),
    `MemoryVfs` (in-memory), `ZipVfs` (stored-entry ZIP read/write).
 
@@ -73,7 +72,7 @@ AssetDatabase  AssetManager                ImportManager   ExportManager
 | ConfigurationManager | `cams.cache.bytes`, `cams.watch.enabled`, `cams.roots` |
 | EventBus | Publishes `content.*`; subscribes to shutdown/hot-reload/pressure |
 | ThreadPool | Async loads (`LoadAsync`) |
-| TaskScheduler | Watcher heartbeat (1 s poll) |
+| IFilesystem::Watch | Library folder changes (250 ms PAL stamp poll) |
 | ResourceManager | On `pressure_high`: `Evict()` unpinned, `ShrinkCache()` |
 | DatabaseManager | `content` collection persists metadata JSON |
 | PAL | All file ops via `IPlatform::Filesystem()` |

@@ -51,6 +51,7 @@ EDGES = ("left", "top", "right")
 DEFAULT_TOL = 3      # px a card may differ from the median
 DEFAULT_FLOOR = 18   # px every measured inset must clear
 DEFAULT_MARGIN = 2   # px of the outer edge to ignore (the border + its AA)
+FRAME_BAND = 12      # px from the edge where a fill/border blend is the rounded corner, not content
 
 
 def _common_opaque(image):
@@ -72,6 +73,22 @@ def _common_opaque(image):
 
 def _dist(a, b):
     return abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2])
+
+
+def _is_frame_blend(c, bg, border, tol):
+    """True for an antialiased mix of the fill and the border colour (the rounded corners' arc).
+
+    Qt 6.12 draws a rounded Rectangle's corner arc with smoother coverage, so its pixels sit anywhere
+    between the two colours, far from both ends — they read as "content" 2 px in from every edge. Any
+    colour within `tol` of the bg→border segment is the frame, not content."""
+    seg = [border[i] - bg[i] for i in range(3)]
+    length2 = sum(s * s for s in seg)
+    if length2 == 0:
+        return False
+    t = sum((c[i] - bg[i]) * seg[i] for i in range(3)) / length2
+    t = max(0.0, min(1.0, t))
+    nearest = [bg[i] + t * seg[i] for i in range(3)]
+    return sum(abs(c[i] - nearest[i]) for i in range(3)) <= tol
 
 
 def measure_insets(path, margin=DEFAULT_MARGIN, tol=24):
@@ -103,6 +120,11 @@ def measure_insets(path, margin=DEFAULT_MARGIN, tol=24):
                 continue
             c = (r, g, b)
             if _dist(c, bg) <= tol or _dist(c, border) <= tol:
+                continue
+            # Only in the outer band, where the rounded corners' arc lives: inside the card a colour between
+            # the fill and the border is real content (a switched-off toggle's track sits right on that line).
+            near_edge = min(x, y, w - 1 - x, h - 1 - y) < FRAME_BAND
+            if near_edge and _is_frame_blend(c, bg, border, tol // 2):
                 continue
             found = True
             if x < minx:

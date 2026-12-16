@@ -22,6 +22,7 @@
 #include "modules/songs/SongEngine.hpp"
 #include "modules/songs/SongsModule.hpp"
 
+#include <QCoreApplication>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -56,6 +57,11 @@ void println(FILE* stream, string_view fmt, Args&&... args) {
 using namespace bps;
 
 int main(int argc, char** argv) {
+    // The engine uses Qt, so Qt's helpers (Multimedia keeps a worker pool) need an application object to be torn
+    // down with. Without one they are destroyed while Windows unloads the DLLs, after their threads are gone, and the
+    // process never exits: the installer's catalog step hung there.
+    QCoreApplication qtApp(argc, argv);
+
     BootOptions opts;
     opts.logLevel = LogLevel::Info;
     int holdSeconds = 0;

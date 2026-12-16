@@ -47,7 +47,7 @@
 # (see the GDB step); a gdb that cannot start fails the packaging instead.
 #
 # Machine paths can be overridden by env (same variables as dev_cycle.sh):
-#   CMAKE_BIN, MINGW_BIN (/c/msys64/ucrt64/bin), QT_BIN (/c/Qt/6.11.1/mingw_64/bin)
+#   CMAKE_BIN, MINGW_BIN (/c/msys64/ucrt64/bin), QT_BIN (/c/Qt/6.12.1/mingw_64/bin)
 #
 # Verdict line (grep-able, same convention as dev_cycle.sh):
 #   PORTABLE: PASS          exit 0
@@ -65,8 +65,8 @@ set -u
 APP="appVGRPresenterUI.exe"
 CMAKE_BIN="${CMAKE_BIN:-C:/Qt/Tools/CMake_64/bin/cmake.exe}"
 MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
-QT_PREFIX="${QT_PREFIX:-C:/Qt/6.11.1/mingw_64}"
+QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
+QT_PREFIX="${QT_PREFIX:-C:/Qt/6.12.1/mingw_64}"
 # The MinGW runtime must match the toolchain that BUILT THE EXE: the app
 # compiles with msys2's GCC (C++26 — its libstdc++ has the newer symbols the
 # exe imports), and dev_cycle.sh launches it with MINGW_BIN FIRST on PATH —
@@ -107,8 +107,11 @@ RELEASE_BUILD_DIR="$ROOT/build-release"
 if [ "$DO_BUILD" = 1 ]; then
     if [ "$DO_RELEASE" = 1 ]; then
         echo "== building (Release → build-release/) =="
-        if [ ! -f "$RELEASE_BUILD_DIR/CMakeCache.txt" ]; then
-            echo "== configuring build-release/ (one-time) =="
+        # A folder configured for another Qt (an upgrade removes the old kit) cannot just be rebuilt: the cache
+        # keeps the old paths, so it is configured again from scratch.
+        CACHED_QT="$(sed -n 's/^CMAKE_PREFIX_PATH:[^=]*=//p' "$RELEASE_BUILD_DIR/CMakeCache.txt" 2>/dev/null | tr -d '\r')"
+        if [ ! -f "$RELEASE_BUILD_DIR/CMakeCache.txt" ] || [ "$CACHED_QT" != "$QT_PREFIX" ]; then
+            echo "== configuring build-release/ for $QT_PREFIX =="
             # Ninja is NOT on the default PATH (msys2 doesn't ship it) — Qt
             # installs it under Tools/Ninja. Pin it explicitly.
             NINJA_BIN="${NINJA_BIN:-C:/Qt/Tools/Ninja/ninja.exe}"
@@ -117,7 +120,7 @@ if [ "$DO_BUILD" = 1 ]; then
                 echo "PORTABLE: FAIL configure"
                 exit 1
             fi
-            if ! PATH="$MINGW_BIN:$PATH" "$CMAKE_BIN" -S "$ROOT" -B "$RELEASE_BUILD_DIR" -G Ninja \
+            if ! PATH="$MINGW_BIN:$PATH" "$CMAKE_BIN" --fresh -S "$ROOT" -B "$RELEASE_BUILD_DIR" -G Ninja \
                     -DCMAKE_MAKE_PROGRAM="$NINJA_BIN" \
                     -DCMAKE_BUILD_TYPE=Release \
                     -DCMAKE_PREFIX_PATH="$QT_PREFIX" \
@@ -170,6 +173,9 @@ cp "$EXE_SRC" "$DIST/"
 # the app for the renderer's ExecutableDir()/assets fallback.
 mkdir -p "$DIST/assets"
 cp "$ROOT/assets/VGRPresenter background.png" "$DIST/assets/"
+# The "Quiet Time" template's picture (a shipped template names it by file name; the engine's image loader finds it
+# in <install>\assets when the path it was made with does not exist on this PC — same fallback as the background).
+cp "$ROOT/assets/cross7.jpg" "$DIST/assets/"
 
 WINDEPLOYQT="$QT_BIN/windeployqt.exe"
 if [ ! -f "$WINDEPLOYQT" ]; then
@@ -181,7 +187,8 @@ if ! PATH="$MINGW_BIN:$QT_BIN:$PATH" "$WINDEPLOYQT" \
         --release --no-translations --qmldir "$ROOT/qml" \
         "$DIST/$APP" > /tmp/windeployqt.log 2>&1; then
     echo "windeployqt FAILED:"
-    tail -20 /tmp/windeployqt.log        echo "PORTABLE: FAIL deploy"
+    tail -20 /tmp/windeployqt.log
+    echo "PORTABLE: FAIL deploy"
         exit 1
 fi
 

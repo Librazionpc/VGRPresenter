@@ -6,6 +6,8 @@ Rectangle {
 
     property var sections: [
         { key: "general",   label: "General",        icon: "sliders" },
+        // What the app may read (docs/privacy_and_sensors.md): second, because it is about the app itself.
+        { key: "privacy",   label: "Privacy & Sensors", icon: "lock" },
         { key: "smart",     label: "Smart Config",    icon: "spark" },
         { key: "styles",    label: "Styles",          icon: "layoutTemplate" },
         { key: "lookfeel",  label: "Appearance & Actions", icon: "sliders" },

@@ -71,7 +71,7 @@ add(["TestResult","TestVersion","TestJson","TestLogger","TestConfig","TestServic
      "TestDatabase","TestDisplay","TestRenderer","TestIpc","TestLifecycle",
      "TestModules","TestAutoplay","TestSongs","TestMedia","TestKernel"], "core")
 add(["TestCamsUuid","TestCamsVfs","TestCamsZip","TestCamsDatabase","TestCamsRegistryCache",
-     "TestCamsLoader","TestCamsImportExport","TestCamsIndexerSearch","TestCamsWatcherValidator",
+     "TestCamsLoader","TestCamsImportExport","TestCamsIndexerSearch","TestCamsValidator",
      "TestCamsSerializerCompressor","TestCamsThumbnail","TestCamsContentManager"], "cams")
 add(["TestPluginManager","TestIpcLogStream"], "modules")
 add(["TestNotifyQueue","TestNotifyRules","TestNotifyPipeline"], "notify")

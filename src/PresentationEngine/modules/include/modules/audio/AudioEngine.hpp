@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/common/Common.hpp"
+#include "core/threading/QtThread.hpp"
 #include "interfaces/IService.hpp"
 #include "modules/production/AudioMixer.hpp"
 
@@ -119,7 +120,10 @@ private:
     // The program's render stream alone (the default endpoint / software clock).
     std::atomic<bool> programPlaying_{false};
 
-    std::thread control_;
+    // QtThread, never std::thread (AGENTS.md): both threads reach Qt (the PAL's Qt Multimedia devices, the taps), and a
+    // std::thread that did faulted in Qt6Core's per-thread cleanup as it ended — Windows then held the loader lock
+    // reporting it, Qt's WASAPI thread queued behind it, and Stop()'s join never returned: the app never quit.
+    QtThread control_;
     // Set when control_ starts, so MaybeFinishStop can never join itself
     // (guarded by lifecycleMutex_).
     std::thread::id controlId_{};
@@ -132,6 +136,13 @@ private:
     std::map<std::string, uint32_t> boundDevice_;       // source id → waveIn id
     std::map<uint32_t, std::set<std::string>> tapUsers_; // waveIn id → sources on it
     std::chrono::steady_clock::time_point nextRetry_{};
+    // SOURCES WHOSE SOUND IS A FILE OR A FEED (a media or NDI video source): opened through SourceSound when
+    // their bus plays — the same rule as a microphone — and bound into the mix by their stream tap id.
+    struct StreamBinding { std::string key; uint32_t tapId = 0; };
+    std::map<std::string, StreamBinding> boundStream_;                       // source id → its sound
+    std::map<std::string, std::chrono::steady_clock::time_point> streamRetry_;   // source id → next try
+    void ReconcileStreams(const std::map<std::string, std::pair<std::string, std::string>> &wanted);
+    void UnbindStream(const std::string &sourceId);
 
     // Set by SetSourceDevice and read by the control thread; it takes precedence over
     // the graph source's "device" meta.
@@ -139,7 +150,7 @@ private:
     std::map<std::string, std::string> deviceNames_;
 
     // The software clock: drives the mix in real time when no output device is open.
-    std::thread softClock_;
+    QtThread softClock_;
     std::atomic<bool> softClockOn_{false};
     std::atomic<bool> softClockStop_{false};   // ends the software clock while the program keeps playing
     std::mutex deviceMutex_;                   // guards softClock_ and the program render stream's open/close

@@ -1,10 +1,14 @@
 #include "modules/broadcast/BroadcastEngine.hpp"
 
 #include "core/logging/Logger.hpp"
+#include "core/threading/QtThread.hpp"
 #include "platform/PlatformAccessor.hpp"
 #include "platform/ILibrary.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
+#include <vector>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -94,6 +98,8 @@ static_assert(sizeof(void*) != 8 || sizeof(NdiFindCreateT) == 24, "NDI find-crea
 static_assert(sizeof(void*) != 8 || sizeof(NdiSendCreateT) == 24, "NDI send-create ABI");
 
 constexpr int kNdiFrameTypeVideo = 1;                  // NDIlib_frame_type_video
+constexpr int kNdiFrameTypeAudio = 2;                  // NDIlib_frame_type_audio
+constexpr int kNdiRecvBandwidthAudioOnly = 10;         // NDIlib_recv_bandwidth_audio_only
 constexpr int kNdiRecvColorUyvyBgra = 1;               // NDIlib_recv_color_format_UYVY_BGRA
 constexpr int kNdiRecvBandwidthHighest = 100;          // NDIlib_recv_bandwidth_highest
 constexpr int kNdiFrameProgressive = 1;                // NDIlib_frame_format_type_progressive
@@ -156,6 +162,7 @@ struct NdiApi {
     int (*recv_capture_v2)(NdiRecvInstance, NdiVideoFrameV2*, NdiAudioFrameV2*,
                            NdiMetadataFrame*, uint32_t timeout_ms);
     void (*recv_free_video_v2)(NdiRecvInstance, const NdiVideoFrameV2*);
+    void (*recv_free_audio_v2)(NdiRecvInstance, const NdiAudioFrameV2*);
     void (*recv_destroy)(NdiRecvInstance);
 };
 
@@ -411,6 +418,13 @@ public:
     }
 
     Result<void> ShutdownProvider() override {
+        // The sound receivers first, with the lock free: each join waits for its thread's last capture call.
+        std::map<std::string, std::unique_ptr<AudioRecv>, std::less<>> sound;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            sound.swap(audioRecvs_);
+        }
+        for (auto& [id, r] : sound) StopAudio(*r);
         platform::ILibrary::Handle handle = nullptr;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -503,6 +517,7 @@ private:
         sym((void**)&api.recv_create_v3, "NDIlib_recv_create_v3");
         sym((void**)&api.recv_capture_v2, "NDIlib_recv_capture_v2");
         sym((void**)&api.recv_free_video_v2, "NDIlib_recv_free_video_v2");
+        sym((void**)&api.recv_free_audio_v2, "NDIlib_recv_free_audio_v2");
         sym((void**)&api.recv_destroy, "NDIlib_recv_destroy");
         if (!api.initialize) {
             (void)loader.Unload(libHandle_);
@@ -533,6 +548,118 @@ private:
     std::map<std::string, NdiSendInstance, std::less<>> sends_;
     std::map<std::string, std::string, std::less<>> sendNames_;
     std::map<std::string, NdiRecvInstance, std::less<>> recvs_;
+
+    // A source's SOUND (StartAudioReceiver): an audio-only receiver and the thread that drains it. The thread carries
+    // its own copies of the SDK calls it needs, so it never reads api_ (which ShutdownProvider clears under mutex_).
+    struct AudioRecv {
+        NdiRecvInstance inst = nullptr;
+        int (*capture)(NdiRecvInstance, NdiVideoFrameV2*, NdiAudioFrameV2*, NdiMetadataFrame*, uint32_t) = nullptr;
+        void (*freeAudio)(NdiRecvInstance, const NdiAudioFrameV2*) = nullptr;
+        void (*destroy)(NdiRecvInstance) = nullptr;
+        AudioSink sink;
+        std::atomic<bool> running{true};
+        QtThread thread;
+        // A receiver that is destroyed without StopAudio (one started after ShutdownProvider, or the provider
+        // torn down by the BroadcastEngine singleton's static destructor at exit) must still end its thread:
+        // QtThread's destructor JOINS, and DrainAudio loops until `running` drops — the app hung at exit,
+        // forever, in exactly that join. StopAudio leaves nothing for this to do (joined, inst cleared).
+        ~AudioRecv() {
+            running.store(false);
+            if (thread.joinable()) thread.join();
+            if (destroy && inst) destroy(inst);
+            inst = nullptr;
+        }
+    };
+    std::map<std::string, std::unique_ptr<AudioRecv>, std::less<>> audioRecvs_;
+
+    static void DrainAudio(AudioRecv* r) {
+        std::vector<float> interleaved;
+        while (r->running.load(std::memory_order_relaxed)) {
+            NdiAudioFrameV2 a{};
+            // Waits up to 50 ms for a block: a stop is noticed within that.
+            const int type = r->capture(r->inst, nullptr, &a, nullptr, 50);
+            if (type != kNdiFrameTypeAudio)
+                continue;
+            if (a.p_data && a.no_samples > 0 && a.no_channels > 0 && a.sample_rate > 0) {
+                const int channels = std::min(a.no_channels, 16);
+                const int frames = a.no_samples;
+                const size_t stride = a.channel_stride_in_bytes > 0
+                                          ? static_cast<size_t>(a.channel_stride_in_bytes) / sizeof(float)
+                                          : static_cast<size_t>(frames);
+                interleaved.resize(static_cast<size_t>(frames) * channels);
+                // NDI hands planar float (one run per channel); the taps take interleaved.
+                for (int c = 0; c < channels; ++c) {
+                    const float* src = a.p_data + static_cast<size_t>(c) * stride;
+                    for (int f = 0; f < frames; ++f)
+                        interleaved[static_cast<size_t>(f) * channels + c] = src[f];
+                }
+                if (r->sink)
+                    r->sink(interleaved.data(), static_cast<uint32_t>(channels), static_cast<uint32_t>(frames),
+                            static_cast<uint32_t>(a.sample_rate));
+            }
+            // Every captured block MUST be handed back or the receiver's queue fills and it stops.
+            if (r->freeAudio)
+                r->freeAudio(r->inst, &a);
+        }
+    }
+
+public:
+    Result<BroadcastReceiverId> StartAudioReceiver(std::string_view sourceName, AudioSink sink) override {
+        auto r = std::make_unique<AudioRecv>();
+        std::string id;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto probe = EnsureApi();
+            if (!probe.ok()) return probe.error();
+            if (!api_.recv_create_v3 || !api_.recv_capture_v2 || !api_.recv_free_audio_v2)
+                return Error::Make(Err::Broadcast_Unsupported, kNdiModule,
+                                   "this NDI runtime cannot receive sound");
+            NdiRecvCreateV3 rc{};
+            const std::string src(sourceName);
+            rc.source_to_connect_to.p_ndi_name = src.c_str();
+            rc.color_format = kNdiRecvColorUyvyBgra;
+            rc.bandwidth = kNdiRecvBandwidthAudioOnly;   // the picture comes over the preview's own receiver
+            rc.allow_video_fields = false;
+            rc.p_ndi_recv_name = "VGR Presenter (sound)";
+            r->inst = api_.recv_create_v3(&rc);
+            if (!r->inst)
+                return Error::Make(Err::Broadcast_ReceiveFailed, kNdiModule,
+                                   "NDIlib_recv_create_v3 (sound) failed for '" + src + "'");
+            r->capture = api_.recv_capture_v2;
+            r->freeAudio = api_.recv_free_audio_v2;
+            r->destroy = api_.recv_destroy;
+            r->sink = std::move(sink);
+            id = std::format("ndi-sound-{}", ++seq_);
+        }
+        AudioRecv* raw = r.get();
+        r->thread = QtThread([raw] { DrainAudio(raw); });
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            audioRecvs_[id] = std::move(r);
+        }
+        return id;
+    }
+
+    Result<void> StopAudioReceiver(std::string_view receiverId) override {
+        std::unique_ptr<AudioRecv> r;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = audioRecvs_.find(receiverId);
+            if (it == audioRecvs_.end()) return Ok();
+            r = std::move(it->second);
+            audioRecvs_.erase(it);
+        }
+        StopAudio(*r);   // the join and the SDK close, with the lock free
+        return Ok();
+    }
+
+private:
+    static void StopAudio(AudioRecv& r) {
+        r.running.store(false);
+        if (r.thread.joinable()) r.thread.join();
+        if (r.destroy && r.inst) r.destroy(r.inst);
+        r.inst = nullptr;
+    }
 };
 
 // ===========================================================================

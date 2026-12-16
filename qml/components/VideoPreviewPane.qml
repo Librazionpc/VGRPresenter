@@ -48,7 +48,21 @@ Column {
     }
     // Leaving the dialog stops the sound at once (a hidden preview must never keep playing).
     onActiveChanged: if (!active) mediaPlayer.stop()
-    Component.onDestruction: mediaPlayer.stop()
+    Component.onDestruction: {
+        mediaPlayer.stop()
+        // Torn down with a camera / screen / NDI tap still held (the page was swapped, the app is closing):
+        // let the device go.
+        if (activeTapLabel === "")
+            return
+        if (activeTapKind === "screen")
+            EngineBridge.stopScreenPreview(activeTapLabel, "dialog")
+        else if (activeTapKind === "ndi")
+            EngineBridge.stopNdiPreview(activeTapLabel, "dialog")
+        else
+            EngineBridge.stopVideoPreview(activeTapLabel, "dialog")
+        activeTapLabel = ""
+        activeTapKind = ""
+    }
 
     // "camera" | "screen" | "media" | "ndi" — selects the glyph and the
     // pill/hint wording.
@@ -61,6 +75,20 @@ Column {
     // NDI/network feeds have no local capability list).
     property var modes: []
     property real maxFps: 0
+    // AN NDI SOURCE decides its own size and rate; the frames say what they are (EngineBridge.previewFormats).
+    // Its list is built from that — its own format and smaller ones — never a fixed list it may not send.
+    readonly property var ndiFormat: kind === "ndi" && previewLabel !== ""
+        ? EngineBridge.previewFormats[previewLabel] : undefined
+    readonly property var shownModes: kind === "ndi" ? (ndiFormat ? ndiFormat.modes : []) : modes
+    readonly property string pillText: {
+        if (kind !== "ndi")
+            return mode !== "" ? mode : qsTr("1080p · 60fps")
+        if (!ndiFormat)
+            return qsTr("Waiting for the source…")
+        // A saved pick the source cannot give (it changed, or an old fixed-list value) shows as the source's own.
+        return mode !== "" && ndiFormat.modes.indexOf(mode) >= 0
+            ? mode : qsTr("%1 · as sent").arg(ndiFormat.format)
+    }
     // The Edit dialog shows the kind-specific hint under the pane; the Add
     // dialog's column is tighter and passes false.
     property bool showHint: true
@@ -101,15 +129,20 @@ Column {
         if (want !== "") {
             if (kind === "screen")
                 EngineBridge.startScreenPreview(want, "dialog")
-            else if (kind === "ndi")
+            else if (kind === "ndi") {
+                EngineBridge.setNdiMode(want, mode)
                 EngineBridge.startNdiPreview(want, "dialog")
+            }
             else
                 EngineBridge.startVideoPreview(want, mode, "dialog")
             previewNonce++
             previewTimer.restart()
         }
     }
-    readonly property bool effectiveLive: live && (kind === "ndi" || !muted)
+    // A pane holds its camera / screen / NDI tap only while its dialog is OPEN (`active`). A ModalCard is only
+    // hidden when it closes, never destroyed, so a pane that ignored this kept the camera running (the PC's
+    // camera light stayed on) after the dialog was closed or Settings was left.
+    readonly property bool effectiveLive: live && active && (kind === "ndi" || !muted)
     readonly property int previewIntervalMs: {
         if (kind !== "camera")
             return 66
@@ -303,8 +336,11 @@ Column {
             border.width: 1
             border.color: Theme.border
 
+            // Whole-pixel placement inside the 34 px disc. A triangle's weight sits toward its base, so one
+            // centred on its bounding box reads as too far left: it is nudged 2 px right (a third of its width).
             Shape {
-                anchors.centerIn: parent
+                x: Math.round((parent.width - width) / 2) + 2
+                y: Math.round((parent.height - height) / 2)
                 visible: !root.mediaPlaying
                 width: 12; height: 14
                 preferredRendererType: Shape.CurveRenderer
@@ -318,9 +354,11 @@ Column {
                 }
             }
             Row {
-                anchors.centerIn: parent
+                // 4 + 4 + 4 = 12 px wide (it was 11, which put the bars on half a pixel and blurred them).
+                x: Math.round((parent.width - width) / 2)
+                y: Math.round((parent.height - height) / 2)
                 visible: root.mediaPlaying
-                spacing: 3
+                spacing: 4
                 Rectangle { width: 4; height: 14; radius: 1; color: Theme.textPrimary }
                 Rectangle { width: 4; height: 14; radius: 1; color: Theme.textPrimary }
             }
@@ -360,10 +398,15 @@ Column {
             anchors.leftMargin: 10
             anchors.bottomMargin: 10
             visible: root.kind !== "media"
-            text: root.mode !== "" ? root.mode : qsTr("1080p · 60fps")
-            modes: root.modes
-            maxFps: root.maxFps
-            onModePicked: (m) => root.modePicked(m)
+            text: root.pillText
+            modes: root.shownModes
+            maxFps: root.kind === "ndi" ? 0 : root.maxFps
+            onModePicked: (m) => {
+                // An NDI pick shows straight away (the receiver's frames are scaled / slowed from the next one).
+                if (root.kind === "ndi" && root.previewLabel !== "")
+                    EngineBridge.setNdiMode(root.previewLabel, m)
+                root.modePicked(m)
+            }
         }
     }
 

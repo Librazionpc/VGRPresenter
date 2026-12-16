@@ -251,11 +251,12 @@ Rectangle {
             glowColor: Theme.chip
         }
 
-        Text {
+        IconGlyph {
             anchors.centerIn: parent
-            text: "✕"
+            name: "close"   // drawn, not the "✕" character: finding a font that has it cost the start ~0.4 s
             color: Theme.textSecondary
-            font.pixelSize: Theme.textMd
+            width: 10
+            height: 10
         }
 
         MouseArea {

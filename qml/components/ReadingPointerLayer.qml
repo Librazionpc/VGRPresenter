@@ -51,10 +51,14 @@ Item {
     }
 
     // The pointed words in this block's text: [from, to), empty when it does not hold them.
-    readonly property var range: {
-        const words = String(root.own ? root.own.words : LiveOutputService.readingPointerWords).toLowerCase()
-        const before = String(root.own ? root.own.before : LiveOutputService.readingPointerBefore).toLowerCase()
-        const after = String(root.own ? root.own.after : LiveOutputService.readingPointerAfter).toLowerCase()
+    readonly property var range: root.rangeOf(root.own ? root.own.before : LiveOutputService.readingPointerBefore,
+                                              root.own ? root.own.words : LiveOutputService.readingPointerWords,
+                                              root.own ? root.own.after : LiveOutputService.readingPointerAfter)
+    // Where a mark's words are in this block's text (RenderEngine's PointedRange finds them the same way).
+    function rangeOf(beforeText, wordsText, afterText) {
+        const words = String(wordsText ?? "").toLowerCase()
+        const before = String(beforeText ?? "").toLowerCase()
+        const after = String(afterText ?? "").toLowerCase()
         const text = map.text.toLowerCase()
         if (words === "" || text === "")
             return [0, 0]
@@ -68,10 +72,20 @@ Item {
         return at < 0 ? [0, 0] : [at, at + words.length]
     }
 
-    // One mark per line the pointed words are on: { line, x, width }.
+    // Every mark on this block, one per line: the kept stretches (each in its own colour), then the moving mark on top.
     readonly property var marks: {
         Deps.on(map.contentHeight, map.contentWidth, map.text, root.layout ? root.layout.width : 0)
-        const from = root.range[0], to = root.range[1]
+        let out = []
+        const kept = LiveOutputService.keptMarks
+        for (let k = 0; k < kept.length; ++k) {
+            const r = root.rangeOf(kept[k].before, kept[k].words, kept[k].after)
+            out = out.concat(root.lineMarks(r[0], r[1], kept[k].color ? Qt.color(kept[k].color) : SettingsService.pointerColor))
+        }
+        return out.concat(root.lineMarks(root.range[0], root.range[1], SettingsService.pointerColor))
+    }
+
+    // One mark per line the characters [from, to) are on: { line, x, width, color }.
+    function lineMarks(from, to, color) {
         const out = []
         if (to <= from)
             return out
@@ -89,7 +103,7 @@ Item {
                 continue
             const x = map.positionToRectangle(s).x
             const end = root.mapLineOf(e) === n ? map.positionToRectangle(e).x : map.width - map.rightPadding
-            out.push({ line: n, x: x, width: end - x })
+            out.push({ line: n, x: x, width: end - x, color: color })
         }
         return out
     }
@@ -129,7 +143,7 @@ Item {
             y: root.firstTop + modelData.line * root.pitch + root.markTop
             height: root.markHeight
             radius: Math.min(4, height * 0.15)
-            color: Qt.alpha(SettingsService.pointerColor, 0.5)
+            color: Qt.alpha(modelData.color, 0.5)
         }
     }
 }

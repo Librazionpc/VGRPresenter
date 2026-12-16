@@ -34,6 +34,8 @@ struct StoredOutput {
     std::string videoMode = "direct";
     bool showOverlay = false;
     bool showMedia = false;
+    // ...and this one is on unless switched off: every output took dynamic shows before the card existed.
+    bool showDynamic = true;
     std::string mediaFit;
     std::string audioDevice;
     std::string presetId;

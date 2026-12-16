@@ -1,3 +1,4 @@
+#include <QHash>
 #include "services/EngineBridge.h"
 #include "services/DataRoot.h"
 #include "services/EventBus.h"
@@ -9,6 +10,7 @@
 #include "core/events/Events.hpp"
 #include "modules/project/UndoRedoManager.hpp"
 #include "modules/broadcast/BroadcastEngine.hpp"
+#include "modules/audio/SourceSound.hpp"
 #include "modules/production/AudioMixer.hpp"
 #include "modules/production/ProductionEngine.hpp"
 #include "modules/adaptive/AdaptiveRuntime.hpp"
@@ -20,6 +22,7 @@
 #include "models/AudioInputListModel.h"
 #include "models/VideoSourceListModel.h"
 #include "platform/PlatformAccessor.hpp"
+#include "platform/qt/QtScreens.hpp"
 #include "services/LiveOutputService.h"
 #include "services/SettingsService.h"
 
@@ -54,6 +57,49 @@
 #include <atomic>
 
 namespace {
+// Who takes a tap's full live pixels (what goes on air). Every other owner is a pane showing a picture of it, and a
+// pane must not switch the tap to live: that stops the very picture the pane draws.
+bool isProgramOwner(const QString &owner)
+{
+    return owner == QLatin1String("output") || owner == QLatin1String("bus");
+}
+// A LOW-DISK NOTICE IS SAID ONCE, NOT EVERY TIME THE DISK IS CHECKED. A full drive stays full: the resource monitor and the
+// recording drive policy each re-raise their warning for as long as it is, and every one became a toast (a drive at 99 %
+// toasted the operator all through a service). Each (kind, level) now speaks once per six hours, and a worse level speaks at
+// once; an "emergency" (the recording was stopped) is never held back. The log keeps every raise.
+bool DiskNoticeDue(const QString &kind, int rank, bool always = false)
+{
+    static std::mutex mutex;
+    static QHash<QString, qint64> lastMs;
+    static QHash<QString, int> worst;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const std::lock_guard<std::mutex> lock(mutex);
+    const bool worse = rank > worst.value(kind, -1);
+    const bool stale = now - lastMs.value(kind + QLatin1Char('#') + QString::number(rank), 0) > 6LL * 3600 * 1000;
+    if (always || worse || stale) {
+        worst.insert(kind, std::max(rank, worst.value(kind, -1)));
+        lastMs.insert(kind + QLatin1Char('#') + QString::number(rank), now);
+        return true;
+    }
+    return false;
+}
+
+
+// Does a roster entry answer to this saved label? (Case and edge spaces ignored. Rows saved with a display's
+// old "\\.\DISPLAY1" name are rewritten to its own name when the roster loads: VideoSourceListModel.)
+bool rosterEntryNamed(const QVariantMap &entry, const QString &want)
+{
+    const QString label = entry.value(QStringLiteral("label")).toString().trimmed();
+    const QString wanted = want.trimmed();
+    if (label.compare(wanted, Qt::CaseInsensitive) == 0)
+        return true;
+    // A SCREEN saved by an older name still means the same connector: the kernel's /sys form ("card0-eDP-1"),
+    // its DRM form ("HDMI-A-1") and the form X11 and Wayland report ("HDMI-1") are one display. For every
+    // other kind of device the label is not a connector and ConnectorName() returns it unchanged.
+    return !label.isEmpty() && !wanted.isEmpty()
+        && bps::platform::qtscreens::ConnectorName(label).compare(
+               bps::platform::qtscreens::ConnectorName(wanted), Qt::CaseInsensitive) == 0;
+}
 
 struct PowerToastState {
     std::mutex mutex;
@@ -826,18 +872,26 @@ void EngineBridge::enumeratePlatformDevicesAsync()
         // be learned by walking the top-level windows. The filter below
         // therefore keeps the cost of a monitor/window roster from reaching the
         // rest of the app (the UI lists, the layout math), not from the OS.
-        for (const auto &m : platform.Monitor().Enumerate()) {
-            const QString name = qstr(m.name);
+        const auto monitors = platform.Monitor().Enumerate();
+        for (const auto &m : monitors) {
+            // The display's own name ("DELL P2422H"); two displays of one model are told apart by their
+            // place on the desktop, as the HDMI output roster does (QtScreens.hpp).
+            QString name = qstr(m.name);
+            if (name.isEmpty())
+                name = qstr(m.id);
+            const auto sameName = std::count_if(monitors.begin(), monitors.end(),
+                                                [&m](const auto &o) { return o.name == m.name; });
+            if (sameName > 1)
+                name += QStringLiteral(" (%1,%2)").arg(m.x).arg(m.y);
             // The PRIMARY display always stays: it is what the app's own window
             // sizes itself against (primaryDisplay). Every other monitor is kept
             // only when an output is bound to it.
-            if (onlyUsed && !m.primary
-                && !labelWanted(wantedDisplay, name.isEmpty() ? qstr(m.id) : name))
+            if (onlyUsed && !m.primary && !labelWanted(wantedDisplay, name))
                 continue;
             screenDevices.append(QVariantMap{
                 {QStringLiteral("id"), qstr(m.id)},
-                {QStringLiteral("label"), name.isEmpty() ? qstr(m.id) : name},
-                {QStringLiteral("value"), name.isEmpty() ? qstr(m.id) : name},
+                {QStringLiteral("label"), name},
+                {QStringLiteral("value"), name},
                 {QStringLiteral("primary"), m.primary},
                 {QStringLiteral("widthPx"), m.widthPx},
                 {QStringLiteral("heightPx"), m.heightPx},
@@ -944,8 +998,7 @@ void EngineBridge::enumeratePlatformDevicesAsync()
                             for (const QString &label : wanted) {
                                 bool present = false;
                                 for (const QVariant &v : found)
-                                    if (v.toMap().value("label").toString().trimmed()
-                                            .compare(label, Qt::CaseInsensitive) == 0) {
+                                    if (rosterEntryNamed(v.toMap(), label)) {
                                         present = true;
                                         break;
                                     }
@@ -1022,8 +1075,8 @@ void EngineBridge::updateBootSummary()
     }
     // Displays carry their REAL pixel size next to the name: "did the engine
     // see my projector at 4K or did it read the scaled size?" is a question the
-    // summary has to be able to answer (see WindowsMonitor's rcMonitor note —
-    // rcMonitor is DWM-scaled, dmPels* is the panel).
+    // summary has to be able to answer (QtMonitor multiplies Qt's scaled size
+    // back by the device pixel ratio to give the panel's pixels).
     QStringList screenNames;
     for (const QVariant &v : screenDevices_) {
         const QVariantMap d = v.toMap();
@@ -1978,6 +2031,8 @@ void EngineBridge::pumpMeterSnapshot()
              QString::fromLatin1(bps::platform::IAudio::InputMeterLevels::ToString(snap.layout))},
             {QStringLiteral("sampleRateHz"), (int)snap.sampleRateHz},
             {QStringLiteral("framesCaptured"), (qulonglong)snap.framesCaptured},
+            {QStringLiteral("framesDropped"), (qulonglong)snap.framesDropped},
+            {QStringLiteral("framesStarved"), (qulonglong)snap.framesStarved},
             {QStringLiteral("peaks"), peaks},
             {QStringLiteral("rms"), rms},
         });
@@ -2399,9 +2454,22 @@ QImage EngineBridge::latestPreviewFrame(const QString &deviceId)
     previewPulledAt_[key] = QDateTime::currentMSecsSinceEpoch();
     const std::vector<uint8_t> jpeg =
         bps::platform::PlatformAccessor::Get().Video().PreviewFrame(id);
-    if (jpeg.empty())
+    if (jpeg.empty()) {
+        // ON AIR the tap hands out live pixels and no JPEG: a pane shows a small copy of the newest one.
+        const auto live = bps::platform::PlatformAccessor::Get().Video().PreviewFrameShared(id);
+        if (!live.empty()) {
+            previewDeliveredAt_[key] = QDateTime::currentMSecsSinceEpoch();
+            if (previewLiveSeq_.value(key) != live.seq || !previewDecoded_.contains(key)) {
+                const QImage full(live.rgba->data(), int(live.width), int(live.height), QImage::Format_RGBA8888);
+                previewDecoded_[key] = full.scaledToWidth(qMin(480, full.width()), Qt::FastTransformation).copy();
+                previewLiveSeq_[key] = live.seq;
+                previewRawLen_.remove(key);   // the next JPEG is decoded afresh
+            }
+            return previewDecoded_.value(key);
+        }
         // HOLD-LAST-FRAME: a transient empty pull must not blink the pane (see heldPreviewFrame)
         return heldPreviewFrame(key);
+    }
     // DECODE-ONCE CACHE — the hot path that killed the UI: requestImage
     // runs on the GUI thread (synchronous QQuickImageProvider), and several
     // consumers (board thumb + dialog pane) poll the same device at 8-15 Hz
@@ -2516,8 +2584,8 @@ QImage EngineBridge::VideoPreviewProvider::requestImage(const QString &id, QSize
 void EngineBridge::markTapLiveOffThread(const QString &label, const QString &kind,
                                         const QString &owner)
 {
-    if (owner == QLatin1String("card"))
-        return;   // a thumbnail keeps the pane contract
+    if (!isProgramOwner(owner))
+        return;   // a thumbnail or preview pane keeps the pane contract
     if (kind == QLatin1String("ndi"))
         return;   // a receiver is not a PAL tap — its frames are already raw
     const QString id = previewIds_.value(label.trimmed());
@@ -2631,8 +2699,7 @@ void EngineBridge::reviveCameraTapsOffThread()
         }
         if (id.isEmpty())
             continue;   // still unplugged
-        const bool live = std::any_of(owners.cbegin(), owners.cend(),
-                                      [](const QString &o) { return o != QLatin1String("card"); });
+        const bool live = std::any_of(owners.cbegin(), owners.cend(), isProgramOwner);
         vgr::EngineWorker::instance().runOffThread([this, label, oldId, id, mode, live] {
             if (!bps::platform::PlatformAccessor::Installed())
                 return;
@@ -2678,6 +2745,9 @@ void EngineBridge::stopVideoPreview(const QString &deviceLabel, const QString &o
     previewOwners_.erase(it);
     const QString id = previewIds_.take(want);
     previewModes_.remove(want);
+    // Said in the log (the open says so too), so "the camera light stays on" can be told apart from a tap that
+    // was never released: this line is the last holder (`owner`) letting go.
+    qInfo("EngineBridge: camera tap '%s' released (last owner '%s')", qUtf8Printable(want), qUtf8Printable(owner));
     previewLastFrame_.remove(id);   // tap gone — the held frame must not resurrect
     previewPixelsLast_.remove(id);  // ...and neither may the pixel puller's copy
     previewPixelsSeq_.remove(id);
@@ -2700,7 +2770,7 @@ void EngineBridge::stopVideoPreview(const QString &deviceLabel, const QString &o
 // Same label-first, owner-counted discipline as the camera taps, keyed by
 // the monitor's roster label. The label resolves through the CACHED
 // screenDevices_ roster (refreshed at boot / enumerateDevicesOffThread) to the
-// monitor id ("\\\.\DISPLAY1"); the tap lives in the PAL's shared preview
+// monitor id (the display key the HDMI outputs use, QtScreens.hpp); the tap lives in the PAL's shared preview
 // table and frames flow back through the SAME videopreview provider —
 // monitor ids can never collide with camera symlinks.
 // The published half of inputSourceReachable's media-kind question (see the
@@ -2759,7 +2829,7 @@ bool EngineBridge::inputSourceReachable(const QString &label, const QString &kin
             const QVariantMap d = v.toMap();
             if (flag && !d.value(QLatin1String(flag)).toBool())
                 continue;
-            if (d.value("label").toString().trimmed().compare(want, Qt::CaseInsensitive) == 0)
+            if (rosterEntryNamed(d, want))
                 return true;
         }
         return false;
@@ -2821,19 +2891,33 @@ bool EngineBridge::startScreenPreview(const QString &monitorLabel, const QString
         // Trimmed + case-insensitive: roster labels are hand-stored strings,
         // and a mismatch here silently downgrades a real window to the
         // "no display named" toast below.
-        if (d.value("label").toString().trimmed().compare(want, Qt::CaseInsensitive) == 0) {
+        if (rosterEntryNamed(d, want)) {
             id = d.value("id").toString();
             break;
         }
     }
     if (id.isEmpty()) {
+        // The row names the display by its LABEL, and a label can stop matching the cached roster without the
+        // display going anywhere: a compositor update renames the output, or the name was saved before the Qt
+        // display list ("card0-HDMI-A-1", "HDMI-A-1"). The Qt screen list still knows the display, and it
+        // resolves every spelling of a connector, so use its key rather than retrying a label that will
+        // never come back.
+        if (const QScreen *screen = bps::platform::qtscreens::Find(want))
+            id = bps::platform::qtscreens::Key(screen);
+    }
+    if (id.isEmpty()) {
         // A window may have opened since the last roster snapshot. Queue a
         // refresh and let the caller retry once devicesChanged is emitted;
         // never run EnumWindows/monitor enumeration inside a take or render UI.
-        if (!deviceEnumerationBusy_)
+        // Looked for at most every 10 s: the refresh ends in devicesChanged, which retries this call, so a display
+        // that is simply not there used to loop hundreds of times a second while its card was on screen.
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (!deviceEnumerationBusy_ && now - screenLookupAt_.value(want, 0) > 10000) {
+            screenLookupAt_[want] = now;
             enumerateDevicesOffThread();
-        qInfo("EngineBridge: display '%s' is not cached yet; refresh queued for preview retry",
-              qUtf8Printable(want));
+            qInfo("EngineBridge: display '%s' is not cached yet; refresh queued for preview retry",
+                  qUtf8Printable(want));
+        }
         return false;
     }
     previewOwners_[want].insert(owner);
@@ -3004,7 +3088,7 @@ void EngineBridge::openTapOffThread(const QString &label, const QString &kind,
             // A program owner gets the tap's LIVE feed (pixels, device rate) in
             // the same job that opened it — see markTapLiveOffThread for why a
             // card's tap must stay a pane.
-            if (reason.isEmpty() && owner != QLatin1String("card"))
+            if (reason.isEmpty() && isProgramOwner(owner))
                 video.SetPreviewLive(deviceId.toStdString(), true);
         }
         // Never touch the bridge's tables from here — this is the worker thread.
@@ -3104,6 +3188,8 @@ void EngineBridge::stopNdiPreview(const QString &sourceName, const QString &owne
     previewLastFrame_.remove(want);   // receiver gone — the held frame must not resurrect
     previewDeliveredAt_.remove(want); // ...and neither may its delivery stamp
     previewPulledAt_.remove(want);    // ...nor its "something was watching" clock
+    if (previewFormats_.remove(want) > 0)   // ...nor what it was sending
+        emit previewFormatsChanged();
     if (recvId.isEmpty() || !booted())
         return;
     // The disconnect HOPS: it goes through the BroadcastEngine to the vendor SDK,
@@ -3115,6 +3201,78 @@ void EngineBridge::stopNdiPreview(const QString &sourceName, const QString &owne
         (void)bps::broadcast::BroadcastEngine::Instance()
             .DisconnectReceiver(recvId.toStdString());
     });
+}
+
+// "1080p59.94", "4Kp30", "1280x960p29.97" — the same spelling as the capture modes list.
+QString EngineBridge::describeVideoFormat(int width, int height, double fps)
+{
+    QString size;
+    if (width == 3840 && height == 2160) size = QStringLiteral("4K");
+    else if (width == 1920 && height == 1080) size = QStringLiteral("1080");
+    else if (width == 1280 && height == 720) size = QStringLiteral("720");
+    else size = QStringLiteral("%1x%2").arg(width).arg(height);
+    // 59.94 stays 59.94; 60.0 reads 60.
+    const double rounded = std::round(fps * 100.0) / 100.0;
+    QString rate = QString::number(rounded, 'f', 2);
+    while (rate.endsWith(QLatin1Char('0'))) rate.chop(1);
+    if (rate.endsWith(QLatin1Char('.'))) rate.chop(1);
+    return size + QLatin1Char('p') + rate;
+}
+
+// What an NDI source can be shown at: its own size and rate first, then the standard smaller sizes at its shape,
+// each at its rate and (for a fast source) half of it. Never bigger or faster than what it sends — a receiver
+// cannot ask the sender for more, so offering it would be a choice that does nothing.
+QStringList EngineBridge::ndiModesFrom(int width, int height, double fps)
+{
+    QStringList modes;
+    if (width <= 0 || height <= 0)
+        return modes;
+    QList<int> heights{ height };
+    for (const int h : { 2160, 1440, 1080, 720, 540, 360 })
+        if (h < height) heights.push_back(h);
+    QList<double> rates{ fps };
+    if (fps >= 47.0) rates.push_back(fps / 2.0);
+    for (const int h : heights) {
+        int w = int(std::lround(double(width) * h / height));
+        w += (w & 1);   // even widths: the scaler and every encoder downstream want them
+        for (const double r : rates) {
+            const QString m = describeVideoFormat(h == height ? width : w, h, r);
+            if (!modes.contains(m)) modes.push_back(m);
+        }
+    }
+    return modes;
+}
+
+// "720p29.97" / "4Kp30" / "1280x960p30" back to a size and rate. The width of a named height ("720p") follows
+// the SOURCE's shape, matching ndiModesFrom.
+EngineBridge::NdiMode EngineBridge::parseNdiMode(const QString &mode, int srcWidth, int srcHeight)
+{
+    NdiMode m;
+    const int p = mode.lastIndexOf(QLatin1Char('p'));
+    if (p <= 0 || srcHeight <= 0)
+        return m;
+    const QString size = mode.left(p);
+    m.fps = mode.mid(p + 1).toDouble();
+    const int x = size.indexOf(QLatin1Char('x'));
+    if (x > 0) {
+        m.width = size.left(x).toInt();
+        m.height = size.mid(x + 1).toInt();
+    } else {
+        m.height = size == QLatin1String("4K") ? 2160 : size.toInt();
+        int w = int(std::lround(double(srcWidth) * m.height / srcHeight));
+        m.width = w + (w & 1);
+    }
+    return m;
+}
+
+void EngineBridge::setNdiMode(const QString &label, const QString &mode)
+{
+    const QString want = label.trimmed();
+    if (want.isEmpty())
+        return;
+    if (mode.trimmed().isEmpty()) ndiModes_.remove(want);
+    else ndiModes_[want] = mode.trimmed();
+    ndiShownAt_.remove(want);
 }
 
 QImage EngineBridge::previewNdiFrameFor(const QString &sourceName)
@@ -3141,6 +3299,43 @@ QImage EngineBridge::previewNdiFrameFor(const QString &sourceName)
     // A real payload arrived: stamp it (see inputDelivery).
 
     previewDeliveredAt_[want] = QDateTime::currentMSecsSinceEpoch();
+
+    // WHAT THE SOURCE SENDS (previewFormats): an NDI receiver cannot choose a format — the sender decides, and may
+    // change it at any time (a phone camera switching lens or rate). The frame itself says it; publish it when it
+    // changes, posted so the bindings never re-evaluate inside an image request.
+    const QString format = describeVideoFormat(int(info.width), int(info.height), info.fps);
+    if (previewFormats_.value(want).toMap().value(QStringLiteral("format")).toString() != format) {
+        const QVariantMap entry{
+            { QStringLiteral("format"), format },
+            { QStringLiteral("width"), int(info.width) },
+            { QStringLiteral("height"), int(info.height) },
+            { QStringLiteral("fps"), info.fps },
+            { QStringLiteral("modes"), ndiModesFrom(int(info.width), int(info.height), info.fps) },
+        };
+        QMetaObject::invokeMethod(this, [this, want, entry] {
+            if (!ndiTaps_.contains(want))
+                return;
+            previewFormats_[want] = entry;
+            emit previewFormatsChanged();
+        }, Qt::QueuedConnection);
+    }
+
+    // THE OPERATOR'S CHOICE of size and rate (setNdiMode), when it is one this source can give: a slower rate
+    // drops frames here (the newest picture stays on screen), a smaller size scales each kept frame below.
+    NdiMode chosen;
+    {
+        const QString pick = ndiModes_.value(want);
+        if (!pick.isEmpty()
+                && ndiModesFrom(int(info.width), int(info.height), info.fps).contains(pick))
+            chosen = parseNdiMode(pick, int(info.width), int(info.height));
+    }
+    if (chosen.fps > 0.0 && chosen.fps < info.fps - 0.5) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const qint64 last = ndiShownAt_.value(want, 0);
+        if (now - last < qint64(1000.0 / chosen.fps) - 2)
+            return heldPreviewFrame(want);
+        ndiShownAt_[want] = now;
+    }
 
     // UYVY (2 bytes/px, Y0 U Y1 V) or BGRA/RGBA (4 bytes/px) → RGBA8 for
     // the QML image pipeline (Format_RGBA8888, the SAME layout the live
@@ -3188,6 +3383,9 @@ QImage EngineBridge::previewNdiFrameFor(const QString &sourceName)
             }
         }
     }
+    // THE OPERATOR'S CHOICE (setNdiMode): a smaller size than the source sends — never a bigger one.
+    if (chosen.height > 0 && chosen.height < int(info.height))
+        out = out.scaled(chosen.width, chosen.height, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     setHeldPreviewFrame(want, out);   // newest good frame remembered (see heldPreviewFrame)
     return out;
 }
@@ -3276,6 +3474,8 @@ void EngineBridge::startRelay()
                 title = QStringLiteral("High CPU usage");
                 text = QStringLiteral("The CPU has stayed at %1 load for a while — heavy work in other apps may slow the presentation.").arg(level.toLower());
             } else if (e.resource == "disk") {
+                if (!DiskNoticeDue(QStringLiteral("disk-pressure"), static_cast<int>(e.level)))
+                    return;
                 title = QStringLiteral("Low disk space");
                 text = QStringLiteral("Disk usage is %1.").arg(level.toLower());
             }
@@ -3487,6 +3687,10 @@ void EngineBridge::startRelay()
         }));
     relaySubs_.push_back(bus.Subscribe<bps::events::DiskSpaceWarning>(
         [relay](const bps::events::DiskSpaceWarning &e) {
+            if (!DiskNoticeDue(QStringLiteral("disk-recording"),
+                               e.level == "emergency" ? 3 : e.level == "critical" ? 2 : 1,
+                               e.level == "emergency"))
+                return;
             // No figure: e.freePercent is the disk POLICY's reading (RecordingEngine::FreePercent raises it when there
             // are gigabytes to spare), so "10% free" could be said of a disk with 1.5 % free.
             relay("recording.disk_space_warning",
@@ -3680,7 +3884,13 @@ uint32_t EngineBridge::claimStreamTap(const QString &label, const QString &kind,
     const auto refused = streamRefusedAt_.constFind(refusedKey);
     if (refused != streamRefusedAt_.constEnd() && nowMs - refused.value() < 10000)
         return 0;
-    const uint32_t tapId = bps::platform::IAudio::kStreamTapBase + nextStreamTap_++;
+    // ONE TAP PER SOURCE, shared with the mixer (SourceSound): a row metered here and the same source playing
+    // through a bus read the same sound. Only the first holder opens it (streamMustOpen_).
+    const auto hold = bps::audio::SourceSound::Instance().Reserve(kind.toStdString(), src.toStdString());
+    if (hold.tapId == 0)
+        return 0;
+    const uint32_t tapId = hold.tapId;
+    if (hold.mustOpen) streamMustOpen_.insert(tapId);
     streamTapIds_[label] = tapId;
     streamKinds_[label] = kind;
     streamSources_[label] = src;
@@ -3695,11 +3905,17 @@ uint32_t EngineBridge::claimStreamTap(const QString &label, const QString &kind,
 void EngineBridge::openStreamTapOffThread(const QString &label, const QString &kind,
                                           const QString &source, uint32_t tapId)
 {
-    vgr::EngineWorker::instance().runOffThread([this, label, kind, source, tapId]() {
-        auto &audio = bps::platform::PlatformAccessor::Get().Audio();
-        const auto started = audio.StartStreamTap(tapId, source.toStdString(), kind.toStdString());
-        const bool ok = started.ok();
-        const QString why = ok ? QString() : QString::fromStdString(started.error().message);
+    const bool mustOpen = streamMustOpen_.remove(tapId);
+    vgr::EngineWorker::instance().runOffThread([this, label, kind, source, tapId, mustOpen]() {
+        // The source's sound, opened once for everyone who holds it (SourceSound): the mixer may already have it
+        // open for a bus, and then this row just reads the same tap.
+        bool ok = true;
+        QString why;
+        if (mustOpen) {
+            std::string reason;
+            ok = bps::audio::SourceSound::Instance().Open(tapId, &reason);
+            why = QString::fromStdString(reason);
+        }
         vgr::EngineWorker::onInterfaceThread(this, [this, label, kind, source, tapId, ok, why]() {
             const QString refusedKey = label + QLatin1Char('\n') + kind;
             if (!ok) {
@@ -3744,8 +3960,9 @@ void EngineBridge::openStreamTapOffThread(const QString &label, const QString &k
 void EngineBridge::closeStreamTapOffThread(uint32_t tapId, const QString &label)
 {
     vgr::EngineWorker::instance().runOffThread([this, tapId, label]() {
-        if (bps::platform::PlatformAccessor::Installed())
-            (void)bps::platform::PlatformAccessor::Get().Audio().StopStreamTap(tapId);
+        // One holder fewer; the source's sound closes only when nobody (meter or mixer) holds it any more.
+        if (bps::audio::SourceSound::Instance().Release(tapId))
+            bps::audio::SourceSound::Instance().Close(tapId);
         vgr::EngineWorker::onInterfaceThread(this, [this, label]() {
             write(QStringLiteral("info"), QStringLiteral("AudioMeters"),
                   QStringLiteral("stream meter tap closed for '%1'").arg(label));

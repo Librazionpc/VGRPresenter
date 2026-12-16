@@ -1,6 +1,7 @@
 #include "SelfTestDriver.h"
 
 #include <QCursor>
+#include <algorithm>
 #include <QQuickItem>
 #include <QQuickItemGrabResult>
 #include <QQuickWindow>
@@ -358,6 +359,13 @@ QString SelfTestDriver::cursorAt(double x, double y)
             pump();
         }
     }
+    // A REAL POINTER NEVER STANDS STILL. Windows asks for the cursor (WM_SETCURSOR) as the pointer moves; the move
+    // above came before the scene had resolved what is under it, so the shape the item asks for is only applied on
+    // the NEXT move. One pixel there and back is what a resting hand does all the time.
+    move(x + 1, y);
+    pump();
+    move(x, y);
+    pump();
     CURSORINFO ci;
     ci.cbSize = sizeof(ci);
     if (!GetCursorInfo(&ci) || !ci.hCursor)
@@ -376,11 +384,59 @@ QString SelfTestDriver::cursorAt(double x, double y)
              << "overWindow=" << overUs << "shape=" << name
              << "atPointHwnd=" << got << "class=" << cls
              << "foreground=" << GetForegroundWindow()
-             << "windowGeom=" << m_window->geometry();
+             << "windowGeom=" << m_window->geometry()
+             << "override=" << (QGuiApplication::overrideCursor() ? int(QGuiApplication::overrideCursor()->shape()) : -1);
     return name;
 #else
     return QStringLiteral("unsupported");
 #endif
+}
+
+static void CollectItemsAt(QQuickItem *item, const QPointF &scene, int depth, QStringList &out)
+{
+    if (!item || !item->isVisible())
+        return;
+    QList<QQuickItem *> kids = item->childItems();
+    std::stable_sort(kids.begin(), kids.end(), [](QQuickItem *a, QQuickItem *b) { return a->z() < b->z(); });
+    for (int i = kids.size() - 1; i >= 0; --i)
+        CollectItemsAt(kids.at(i), scene, depth + 1, out);   // topmost (painted last) first
+    const QPointF p = item->mapFromScene(scene);
+    if (p.x() < 0 || p.y() < 0 || p.x() > item->width() || p.y() > item->height())
+        return;
+    QString line = QStringLiteral("d%1 %2 '%3' z=%4 %5x%6 en=%7 cursor=%8")
+        .arg(depth).arg(QString::fromLatin1(item->metaObject()->className()), item->objectName())
+        .arg(item->z()).arg(item->width()).arg(item->height()).arg(item->isEnabled())
+        .arg(int(item->cursor().shape()));
+    if (item->property("menu").isValid())
+        line += QStringLiteral(" hasMenuProp(%1)").arg(QString::fromLatin1(item->property("menu").typeName()));
+    const QVariant mcs = item->property("cursorShape");
+    if (mcs.isValid())
+        line += QStringLiteral(" prop.cursorShape=%1 hover=%2").arg(mcs.toInt()).arg(item->property("hoverEnabled").toBool());
+    if (auto *menu = qobject_cast<QQuickItem *>(item->property("menu").value<QObject *>())) {
+        line += QStringLiteral(" menu=%1'%2' menuVisible=%3 menuOpacity=%4 menuSize=%5x%6 menuParent=%7")
+            .arg(QString::fromLatin1(menu->metaObject()->className()), menu->objectName())
+            .arg(menu->isVisible()).arg(menu->opacity()).arg(menu->width()).arg(menu->height())
+            .arg(menu->parentItem() ? QString::fromLatin1(menu->parentItem()->metaObject()->className()) : QStringLiteral("none"));
+    }
+    for (QObject *child : item->children()) {
+        if (qobject_cast<QQuickItem *>(child))
+            continue;
+        const QVariant hcs = child->property("cursorShape");
+        if (hcs.isValid())
+            line += QStringLiteral(" [%1 cursorShape=%2 en=%3]").arg(QString::fromLatin1(child->metaObject()->className()))
+                        .arg(hcs.toInt()).arg(child->property("enabled").toBool());
+    }
+    out << line;
+}
+
+QString SelfTestDriver::itemsAt(double x, double y)
+{
+    QQuickWindow *qw = m_window;
+    if (!qw)
+        return QStringLiteral("no-window");
+    QStringList out;
+    CollectItemsAt(qw->contentItem(), QPointF(x, y), 0, out);
+    return out.join(QLatin1Char('\n'));
 }
 
 bool SelfTestDriver::itemVisible(const QString &objectName)

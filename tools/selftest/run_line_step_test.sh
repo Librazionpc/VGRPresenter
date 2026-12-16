@@ -49,10 +49,10 @@ LOG="$BUILD/line_step_test.log"
 WAIT_SECS="${1:-90}"
 if [ -d /c/msys64/ucrt64/bin ]; then
     MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 else
     MINGW_BIN="${MINGW_BIN:-C:/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-C:/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-C:/Qt/6.12.1/mingw_64/bin}"
 fi
 
 . "$HERE/../agent_env.sh"
@@ -244,7 +244,8 @@ while IFS= read -r line; do
     fi
     PREV_PAGE="$page"
     # 7) THE WALL IS ON THIS PAGE — every tile's own composition, as it draws it
-    wall="$(grep -a "press=$press tile=" "$WALL" | head -4)"
+    # (a switched-off output — " off=yes" — draws nothing by design and is not judged)
+    wall="$(grep -a "press=$press tile=" "$WALL" | grep -av " off=yes" | head -4)"
     if [ -z "$wall" ] || printf '%s\n' "$wall" | grep -qa "wall=missing"; then
         WALL_FAILS=$((WALL_FAILS + 1))
         echo "  FAIL press=$press: no wall tiles to read (the scenario could not find selfTestMonitorWall)"

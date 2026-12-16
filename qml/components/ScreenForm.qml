@@ -38,8 +38,15 @@ Item {
     readonly property var refreshOptions: ["60 Hz", "50 Hz", "30 Hz", "24 Hz"]
 
     // ---- Output endpoints ----
+    // With no device chosen, a display that has speakers of its own (HDMI sound) plays on them.
+    readonly property string automaticLabel: {
+        Deps.on(root.deviceRev)
+        Deps.on(root.visible)
+        const own = RoutingService.displayAudioDevice(root.placement)
+        return own.label !== undefined ? qsTr("Automatic — %1").arg(own.label) : qsTr("Same as program")
+    }
     readonly property var audioDeviceOptions: {
-        const out = [{ label: qsTr("Same as program"), key: "" }]
+        const out = [{ label: root.automaticLabel, key: "" }]
         Deps.on(root.deviceRev)
         Deps.on(root.visible)   // who holds which device is read afresh each time the form shows
         const list = EngineBridge.audioDevices
@@ -64,7 +71,7 @@ Item {
         for (let i = 0; i < opts.length; ++i)
             if (opts[i].key === root.audioDevice)
                 return opts[i].label
-        return root.audioDevice === "" ? qsTr("Same as program")
+        return root.audioDevice === "" ? root.automaticLabel
                                        : qsTr("%1 (not connected)").arg(root.audioDevice)
     }
     // Bumped by devicesChanged so the option list re-reads when a device is

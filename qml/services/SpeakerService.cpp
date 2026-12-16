@@ -85,7 +85,7 @@ QList<AudioEffect> SpeakerService::startingEffects()
 
 bool SpeakerService::shapesSound() const
 {
-    if (state_.delayMs > 0 || channelGain(0) < 1.0 || channelGain(1) < 1.0)
+    if (state_.mediaShaped || state_.delayMs > 0 || channelGain(0) < 1.0 || channelGain(1) < 1.0)
         return true;
     return std::any_of(state_.effects.cbegin(), state_.effects.cend(),
                        [](const AudioEffect &e) { return e.enabled; });
@@ -391,6 +391,8 @@ void SpeakerService::reload()
         }
         state.effects = startingEffects();
         ApplyEffectsText(meta(kEffectsMeta).toUtf8(), state.effects);
+        const auto media = info.sends.find(prod::kMediaSoundNodeId);
+        state.mediaShaped = media != info.sends.end() && !media->second.Neutral();
 
         vgr::EngineWorker::onInterfaceThread(this, [this, asked, state, boundAtAsk] {
             if (asked != edits_ || boundAtAsk != bound_)

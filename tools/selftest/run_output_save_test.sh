@@ -55,10 +55,10 @@ WAIT_SECS="${1:-40}"
 # form in the agent shell (busybox ash), so both are tried.
 if [ -d /c/msys64/ucrt64/bin ]; then
     MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 else
     MINGW_BIN="${MINGW_BIN:-C:/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-C:/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-C:/Qt/6.12.1/mingw_64/bin}"
 fi
 
 . "$HERE/../agent_env.sh"

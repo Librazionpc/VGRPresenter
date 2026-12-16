@@ -10,6 +10,9 @@
 
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkInterface>
+#include <QPointer>
+#include <QTimer>
 #include <QSet>
 #include <QStringList>
 #include "modules/presentation/CompositorState.hpp"
@@ -1428,7 +1431,11 @@ void LiveOutputService::onAutoAdvanceTimeout()
     // carry a NEXT TIMER is meant to move one slide per timer, so it takes the SAME next() the slide keys
     // take — even while Scroll mode is the wall's mode (it was stepping lines of one slide and the slides
     // never moved).
-    const bool timedShow = onAirDurationMs_ > 0.0;
+    // A READING PASSAGE in Scroll still walks lines, timer or not: its pages are folded into ONE flow (the
+    // on-air set is a single slide), so next() refuses on the first tick and the walk never moves. A Show
+    // Centre take is ONE slide; a passage staged as a set has several pages.
+    const bool readingWalk = scroll && readingFlowActive() && lineSetRaw_.size() > 1;
+    const bool timedShow = onAirDurationMs_ > 0.0 && !readingWalk;
     const bool moved = timedShow ? next() : stepForward();
     if (!moved) {
         if (timedShow) {
@@ -1461,6 +1468,7 @@ void LiveOutputService::pollTickRecheckNdi()
 
 void LiveOutputService::connectToNdiOutputRoster()
 {
+    watchNetworkForNdi();   // once
     auto *model = OutputListModel::instance();
     if (!model)
         return;
@@ -1504,6 +1512,98 @@ void LiveOutputService::restartNdiOutput(const QString &name)
           old ? "stopped" : "was not running");
     if (live_)
         recheckNdiPlanOffThread();
+}
+
+void LiveOutputService::watchNetworkForNdi()
+{
+    if (ndiNetworkTimer_)
+        return;
+    ndiNetworkTimer_ = new QTimer(this);
+    ndiNetworkTimer_->setInterval(3000);   // (a change is acted on after two reads that agree: ~3–6 s)
+    connect(ndiNetworkTimer_, &QTimer::timeout, this, [this] {
+        if (ndiNetworkReadOut_)
+            return;   // the last read has not come back yet
+        ndiNetworkReadOut_ = true;
+        QPointer<LiveOutputService> self(this);
+        // The adapter list is an OS call (it can take a while on a machine with VPN adapters): never on this thread.
+        vgr::EngineWorker::instance().runPooledOffThread([self] {
+            QStringList addresses;
+            for (const QNetworkInterface &nic : QNetworkInterface::allInterfaces()) {
+                const auto flags = nic.flags();
+                if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
+                    || flags.testFlag(QNetworkInterface::IsLoopBack))
+                    continue;
+                for (const QNetworkAddressEntry &entry : nic.addressEntries()) {
+                    const QHostAddress ip = entry.ip();
+                    if (ip.protocol() == QAbstractSocket::IPv4Protocol && !ip.isLinkLocal())
+                        addresses << ip.toString();
+                }
+            }
+            addresses.sort();
+            const QString stamp = addresses.join(QLatin1Char(' '));
+            QMetaObject::invokeMethod(self, [self, stamp] {
+                if (self)
+                    self->onNdiNetworkAddresses(stamp);
+            }, Qt::QueuedConnection);
+        });
+    });
+    ndiNetworkTimer_->start();
+}
+
+void LiveOutputService::onNdiNetworkAddresses(const QString &stamp)
+{
+    ndiNetworkReadOut_ = false;
+    static bool first = true;
+    if (first) {   // the launch's own network: nothing to switch from
+        first = false;
+        ndiNetworkStamp_ = stamp;
+        return;
+    }
+    if (stamp == ndiNetworkStamp_) {
+        ndiNetworkPending_.clear();   // a blip that came back to where it was
+        return;
+    }
+    // A switch passes through "no network" and sometimes a half-made address: act only on a set that a second read,
+    // a few seconds later, still sees — so one WiFi change restarts the outputs once, on the network it ends on.
+    if (stamp != ndiNetworkPending_) {
+        ndiNetworkPending_ = stamp;
+        return;
+    }
+    ndiNetworkPending_.clear();
+    const QString before = ndiNetworkStamp_;
+    ndiNetworkStamp_ = stamp;
+    qInfo("LiveOutputService: the network addresses changed (%s -> %s)",
+          qUtf8Printable(before.isEmpty() ? QStringLiteral("none") : before),
+          qUtf8Printable(stamp.isEmpty() ? QStringLiteral("none") : stamp));
+    EventBus::instance().publish(QStringLiteral("network.changed"),
+                                 QVariantMap{ { QStringLiteral("before"), before },
+                                              { QStringLiteral("after"), stamp },
+                                              { QStringLiteral("connected"), !stamp.isEmpty() } });
+
+    const QStringList outputs = ndiProviders_.keys();
+    if (stamp.isEmpty()) {
+        // Gone: the senders stay as they are (nothing can reach them anyway) until a network comes back.
+        if (!outputs.isEmpty()) {
+            ndiNetworkLost_ = true;
+            EventBus::instance().notify(tr("The network dropped. The NDI outputs will start again by themselves as "
+                                           "soon as it is back."),
+                                        QStringLiteral("warning"), QStringLiteral("NDI"), QStringLiteral("ndi.network"));
+        }
+        return;
+    }
+    if (outputs.isEmpty())
+        return;
+    // A fresh sender on the new network for every output. Receivers find it again by its name and pick it up on
+    // their own (a second or so); the slides, the walk and everything else on air carry on untouched.
+    for (const QString &name : outputs)
+        restartNdiOutput(name);
+    const QString message = ndiNetworkLost_
+        ? tr("The network is back (%1). The NDI outputs started again on it.").arg(stamp)
+        : tr("The network changed (%1 → %2). The NDI outputs moved over to it. If another computer still shows "
+             "nothing, check that both are on the same WiFi network.").arg(before, stamp);
+    ndiNetworkLost_ = false;
+    EventBus::instance().notify(message, QStringLiteral("info"), QStringLiteral("NDI"),
+                                QStringLiteral("ndi.network"));
 }
 
 // ---- Output frame-rate watch -----------------------------------------------

@@ -72,18 +72,20 @@ OS-specific now:
 
 | PAL service | Backend | Why |
 |---|---|---|
-| `IFilesystem` | **Qt** (`QtFilesystem`) | UTF-8 ↔ native names once; verified atomic replace; one implementation |
+| `IFilesystem` | **Qt** (`QtFilesystem`) | UTF-8 ↔ native names once; verified atomic replace; one implementation; change events from a 250 ms stamp poll on one thread (no vendor tree) |
 | `IPaths` | **Qt** (`QtPaths`) | `QStandardPaths` is the platform's own answer; the app's folder layout (`…/bps`, `VGR_PROFILE_DIR`) is reproduced exactly |
 | `ILocale` | **Qt** (`QtLocale`) | `QLocale::system()` owns formats, territory, direction |
 | `ILibrary` | **Qt** (`QtLibrary`) | `QLibrary` owns the loader, errors and symbol lookup |
 | `IThreading` | **Qt** for counts/ids; native for naming, affinity, priority | Qt has no API for those three |
 | `ITimer` | common (`TimerImpl`) | `std::chrono`, no event loop; `QTimer` needs one and belongs to the UI layer, which uses it throughout `qml/` |
-| `IMonitor` | native today; `QtMonitor` written, **not in the build** | `QScreen` may only be read on the interface thread; that hand-off lands with the HDMI output work |
+| `IMonitor` | **Qt** (`QtMonitor`) on Windows and Linux; native on macOS (CoreGraphics) | Displays are `QScreen`'s, named exactly like the HDMI output windows (`QtScreens`); the Win32 and sysfs/DRM display lists are gone |
 | `IVideo`, `IAudio` | Qt Multimedia camera/audio capture and render | Device discovery is portable; callback I/O feeds the existing mixer contracts |
-| `IInput` | native adapters | Global input discovery/monitoring has platform permission limits |
-| `IPower`, `IClipboard`, `IEnvironment`, `IDialogs`, `INotifications` | native adapters | Small OS surfaces Qt exposes only in ways that do not fit a headless engine |
-| `ISocket`, `INetwork` | native adapters (`PosixSocket`, WinSock, `getifaddrs`) | The engine's I/O threads have no `QEventLoop`; `QTcpSocket` would need one per connection |
-| `IProcess` | native adapters | `QProcess` is used in `qml/services` where a `QEventLoop` exists; the PAL contract needs an explicit wait/timeout story that is not Qt's |
+| `IInput` | **Qt** (`QtInput`) on every OS | `QInputDevice` lists keyboards, mice, touch and pen. Nothing else is listed: the app has no use for a gamepad |
+| `IClipboard`, `IDialogs`, `INotifications` | **Qt** on every OS (`QtClipboard`, `QtDialogs`, `QtNotifications`) | `QClipboard`, the platform theme's own dialogs and the tray icon are the OS's answer |
+| `IEnvironment`, `IPower` | Qt first (`QtEnvironment`), native for what Qt cannot say, **hwinfo** for the sensor gap | Qt gives OS name/version/arch, host, user, locale, time zone and cores; CPU model, GPU, RAM, build id and battery stay native. GPU engine load (Linux, macOS) and any battery the OS read missed come from hwinfo (`third_party/hwinfo`, optional, fills only a value still `-1`; the CMake block drops to the stub with a stated reason on an old CMake or a compiler without C++23 `<expected>`, and only an explicit `-DBPS_WITH_HWINFO=ON` makes that a fatal configure error) |
+| `ISocket` | one BSD-socket class on every OS (`common/Socket.cpp`; Winsock behind `#ifdef _WIN32`) | The engine's I/O threads have no `QEventLoop`; `QTcpSocket` would need one per connection |
+| `INetwork` | **Qt** (`QtNetwork`) alone, plus an `IFirewall` for the NDI rule (`WindowsFirewall`: netsh + UAC; `LinuxFirewall`: is ufw / firewalld running) | `QNetworkInterface` / `QNetworkInformation` answer adapters and reachability; the firewall rule has no Qt API; the gateway and DNS servers are not read (nothing used them) |
+| `IProcess` | **Qt** (`QtProcess`) on every OS | `QProcess` with an explicit wait and timeout; `WindowsProcess` and `PosixProcess` are deleted |
 
 ## Platform coverage
 
@@ -91,7 +93,7 @@ OS-specific now:
 |---|---|---|
 | Windows | Windows native adapters + shared Qt services | Production target; audio render/capture, camera, and screen capture are implemented |
 | Linux | Linux native adapters + shared Qt services + Qt Multimedia audio/camera path | Microphone capture, audio render, media/NDI stream taps, camera preview, X11 screen preview and PCM/WAV audio recording are implemented; Wayland screen capture, loopback meters and video recording remain unavailable |
-| macOS | Apple frameworks + shared Qt services + POSIX process/sockets + Qt Multimedia audio/camera path | Microphone capture, audio render, media/NDI stream taps, camera preview, targeted screen preview and PCM/WAV audio recording are implemented; loopback meters and video recording remain unavailable |
+| macOS | Apple frameworks + shared Qt services + POSIX sockets + Qt Multimedia audio/camera path | Microphone capture, audio render, media/NDI stream taps, camera preview, targeted screen preview and PCM/WAV audio recording are implemented; loopback meters and video recording remain unavailable |
 
 A configured or compiled Linux/macOS target is not a claim of production feature parity. Runtime validation on each OS audio stack and device permissions is still required.
 
@@ -132,15 +134,16 @@ tests) and as `ctest -R platform_boundary`.
 
 ## What comes next
 
-1. **Displays (next, for Windows)** — a `QScreen`-backed `IMonitor` whose reads happen on the
-   interface thread and reach the engine as a snapshot, keeping the native
-   adapter for the topology details Qt does not expose. Linux/X11 and macOS
-   targeted screen preview use `QScreenCapture`; macOS resolves stable
-   CoreGraphics display UUIDs through Qt screen geometry and declares the
-   system screen-capture usage.
-2. **Filesystem watching** — evaluate `QFileSystemWatcher` where a `QEventLoop`
-   exists in `qml/`, keeping the polling watcher for engine threads (see
-   `platform/README.md`, house rules).
+1. **Displays — done for Windows and Linux.** `QtMonitor` is in the build and is the display list on
+   both, with the output roster, the capture list and the engine naming a display one way ("DELL
+   P2422H", "eDP-1"). macOS keeps CoreGraphics, because a saved macOS display is a UUID that Qt's
+   screen name cannot reproduce.
+2. **Filesystem watching — done, callers included, vendor event backend removed.** `IFilesystem::Watch` is
+   a 250 ms stamp poll in `QtFilesystem`, and both former module pollers are gone:
+   `ContentManager::WatchRoot` watches the disk mount's folder (a change becomes an asset row), and
+   `ConfigurationManager` watches each scope file (a change reloads that scope). Neither module owns a timer.
+   efsw was integrated and then removed: no shipped path watches a folder by default (the library watch needs
+   `cams.roots`, the config watch needs a config file), so the 1.3 MB tree only served the unit tests.
 3. **Screen capture on Wayland** — Linux/X11 and macOS targeted screen preview
    use Qt Multimedia through the existing `IVideo` frame contract. Qt's current
    Wayland path cannot target the PAL monitor ID, so targeted capture remains
@@ -172,9 +175,9 @@ never have to be equal:
 | Linux | DRM connector, e.g. `eDP-1` (== `QScreen::name()` on X11) | the same |
 | macOS | CoreGraphics UUID | `Built-in · 3024×1964` / `Display 2 · 1920×1080` (CoreGraphics data only — AppKit screens are main-thread-only and this is called from engine threads) |
 
-`QtMonitor` (the `QScreen`-backed snapshot, written, **not built**) becomes worthwhile when the HDMI
-output work needs live hot-plug and per-display scale from one source; until then it stays out of the
-build rather than adding a second source of truth.
+`QtMonitor` (the `QScreen`-backed snapshot) is that list on Windows and Linux: `WindowsPlatform` and
+`LinuxPlatform` compose it, so hot-plug and per-display scale come from one source. macOS keeps its
+CoreGraphics class, whose UUID is its own stable key.
 
 ### A taken camera or screen reaches the output on the GPU
 `LiveInputSurface.qml` is the one way a taken camera/screen is drawn (output windows and monitor tiles),
@@ -205,11 +208,15 @@ settings.json). Notarisation needs credentials and is a separate step. `package.
 command in CI; `platform-ci.yml` builds all three OSes and runs the platform contract tests and the
 source guards on each.
 
-### Still not built (stated, not hidden)
-* **Windows-native device paths that Qt could own.** `WindowsVideo`/`WindowsAudio` (live-mode camera taps,
-  WASAPI loopback) stay for the latency they buy; the per-OS clipboard / dialogs / notifications /
-  network / environment / input implementations duplicate what `QClipboard`, the Qt Quick dialogs,
-  `QSystemTrayIcon`, `QNetworkInformation` and `QScreen` already do once.
+### Native code that remains (stated, not hidden)
+* **Windows-native device paths that Qt could own — done in waves 1–2.** Cameras, displays, windows,
+  still/video frames, file dialogs, notifications, input and child processes are Qt's on Windows
+  (`docs/platform/qt612_migration.md`; `WindowsVideo`, `WindowsFrameSource`, `WindowsDialogs`,
+  `WindowsMonitor`, `WindowsInput`, `WindowsNotifications`, `WindowsProcess`, `WindowsNetwork` and
+  `WindowsSocket` are gone; sockets are one shared `common/Socket.cpp`). Still per-OS:
+  the NDI firewall rule, the CPU model, VRAM and RAM (the GPU name is Qt's: `QRhiDriverInfo`),
+  power, thread pinning and the crash handler (one record on every OS: Windows minidump + gdb, Linux / macOS
+  core file + gdb / lldb).
 
 ### Decisions recorded (Windows-only audit)
 * **Picture decoding is Qt on Linux/macOS** (`platform/qt/QtFrameSource.cpp`): `QImageReader` for stills
@@ -234,11 +241,10 @@ compiled by Qt Shader Tools at build time into one `.qsb` per stage holding ever
 three OSes.
 
 * **Selection.** `render.backend` / the hardware-acceleration switch resolve to `"gpu"` = "the best this OS
-  has": Direct3D 11 on Windows (the proven path, still the default there), the QRhi backend elsewhere,
-  software if neither can start. `"rhi"` forces the QRhi backend on any OS (including Windows, to test
-  the shared path where a developer is); `"directx11"` forces D3D11. `BPS_RHI_API=d3d11|metal|vulkan|gl`
-  picks the API underneath. Flip Windows to QRhi by changing one branch in `RenderEngine::SelectBackend`
-  once `rhi-backend` has run clean there.
+  has": the QRhi backend on EVERY OS since the Qt 6.12 migration (Direct3D 11 underneath on Windows),
+  and the software rasterizer if QRhi cannot start. `"rhi"` forces QRhi; an old config's `"directx11"`
+  resolves to QRhi too, because the hand-written D3D11 backend is deleted (it remains in git history).
+  `BPS_RHI_API=d3d11|metal|vulkan|gl` picks the API underneath.
 * **Threads.** A QRhi (and an OpenGL context above all) is thread-affine, and the engine calls its
   backend from the render thread, the texture uploader and the thumbnail workers, so every call is
   marshalled onto ONE dedicated GPU thread that owns the QRhi. The OpenGL offscreen surface is created
@@ -247,8 +253,8 @@ three OSes.
   `clipSpaceCorrMatrix()` adapts it per API. Only OpenGL stores a render target bottom-up, which the
   shader (frame copies) and `Readback` undo, keyed on `isYUpInFramebuffer()`.
 * **Tests.** `GpuBackendMatchesSoftware` renders one scene on the CPU rasterizer and on the GPU backend
-  and demands every pixel within +-3: `d3d11-backend` runs it against `"gpu"` (this OS's best),
-  `rhi-backend` against `"rhi"`. A bare test process has no Qt GUI application, which OpenGL/Vulkan need;
+  and demands every pixel within +-3: `gpu-backend` runs it against `"gpu"` (this OS's best) and also
+  under an old `"directx11"` config, `rhi-backend` against `"rhi"`. A bare test process has no Qt GUI application, which OpenGL/Vulkan need;
   set `BPS_TEST_GUI=1` (and `QT_QPA_PLATFORM=offscreen` on a headless box) to give it one. Without a
   device the tests assert the software fallback instead.
 * **Not changed.** The GPU is still opt-in (the switch is off on a fresh install, on every OS); frames
@@ -282,8 +288,10 @@ three OSes.
 * **File pickers on Linux** (`platform/qt/QtDialogs.cpp`): the PAL dialogs used to shell out to `zenity` /
   `kdialog`, so a machine without one could not choose a file (the app imports everything through those
   pickers). They now come from Qt's platform theme (xdg-desktop-portal / GTK / KDE helper — the same
-  dialogs Qt Quick's FileDialog shows, no Widgets, nothing to install); zenity stays as the fallback.
-  macOS already shows `NSOpenPanel`/`NSAlert`; Windows the COM dialogs.
+  dialogs Qt Quick's FileDialog shows, no Widgets, nothing to install). Zenity is gone: where the desktop
+  has no native dialog, Qt's own drawn one is shown instead (`qml/services/DrawnDialogs.cpp`).
+  macOS already shows `NSOpenPanel`/`NSAlert`; on Windows `QtDialogs` opens the same system dialog the
+  COM adapter did.
 * **Screen capture on Wayland**: reported available. Qt's FFmpeg backend asks the portal, which shows its
   own "choose what to share" dialog (a Wayland client cannot name a monitor); with no portal the start
   fails and the error reaches the UI. X11 and macOS still capture the targeted monitor.
@@ -292,22 +300,22 @@ three OSes.
   crash on switching hardware rendering on. The swap now happens between two frames; slow device
   creation still happens before the lock.
 * **`LocalTime()`** (`core/common/LocalTime.hpp`) replaces six copies of the `localtime_s`/`localtime_r` split.
-* **Found by compiling the Qt platform sources** (they are not part of a Windows build): a call to
+* **Found by compiling the Qt platform sources** (before the Qt 6.12 migration they were not part of a
+  Windows build): a call to
   `TargetScreen` before its declaration and a `const char* + const char*` in the audio fingerprint —
   both would have stopped the first Linux/macOS build. Every `platform/qt/*.cpp` now passes `g++
   -fsyntax-only`.
 
-### Still not built
-* **The per-OS clipboard / notifications / network / environment / input classes** still exist per OS. The
-  app does not call the clipboard or notification interfaces at all, and the rest work; folding them onto
-  `QClipboard`, `QSystemTrayIcon`, `QNetworkInformation` is cleanup, not a missing feature.
-* **`QtMonitor`** (the `QScreen`-backed display list) is written but not in the build; the native
-  monitor classes still serve the HDMI output's display identity.
+### Still native (stated, not hidden)
+* **The per-OS environment and firewall classes** exist only where Qt has no answer (CPU model, GPU, RAM,
+  build id; the NDI firewall rule on Windows, the ufw / firewalld check on Linux). Network, input,
+  notifications, dialogs, displays and processes have no per-OS class left on any OS.
 
 ### Decision: the last per-OS services — Qt first, native for the remainder
 * **Clipboard — one class** (`QtClipboard`): text, file lists and images through `QClipboard` on the GUI
   thread, on all three OSes. The `NSPasteboard`, `CF_*` and `xclip`/`wl-paste` implementations are gone.
-* **Dialogs — Linux** (`QtDialogs`, above); macOS and Windows already show their native dialogs.
+* **Dialogs — every OS** (`QtDialogs`, above): Linux and Windows through Qt's platform theme, macOS
+  through `NSOpenPanel` / `NSAlert`.
 * **Network, environment, input, notifications** (`QtComposed.cpp`): each is now answered by ONE Qt
   implementation, and the per-OS class (kept as `native*_` in each platform) is consulted only for what Qt
   cannot say. Where Qt has nothing (no GUI application yet, an empty list) the native answer is returned
@@ -316,10 +324,6 @@ three OSes.
   | Service | From Qt (every OS) | Still native (Qt has no API) |
   |---|---|---|
   | Network | adapters, MACs, IPv4/IPv6, hostname, reachability (`QNetworkInterface`, `QNetworkInformation`) — adds the Qt Network module | default gateway, DNS servers, inbound-firewall rule, proxy from the environment |
-  | Environment | OS name/version/arch, hostname, user, locale, time zone, cores (`QSysInfo`, `QLocale`, `QTimeZone`) | CPU model, GPU name (the adaptive hardware profile reads it), total RAM, OS build id |
-  | Input | keyboards, mice, touch, pen (`QInputDevice`) | gamepads and `/dev/input` device nodes (Qt 6 has no gamepad API) |
+  | Environment | OS name/version/arch, hostname, user, locale, time zone, cores (`QSysInfo`, `QLocale`, `QTimeZone`) | GPU name: Qt's renderer (`QRhiDriverInfo::deviceName`) once the main window is up. Native: CPU model, every adapter's name (encoder check) and the first GPU name until Qt's arrives, total RAM, OS build id |
+  | Input | keyboards, mice, touch, pen (`QInputDevice`) | nothing (gamepads were dropped: a presentation app has no use for one) |
   | Notifications | the platform theme's tray icon — Windows balloon, Notification Center, freedesktop D-Bus (no Widgets, no QtDBus module) | the old per-OS toast when the theme has no tray |
-
-### Still not built
-* **`QtMonitor`** (the `QScreen`-backed display list) is written but not in the build; the native
-  monitor classes still serve the HDMI output's display identity.

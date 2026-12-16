@@ -18,6 +18,29 @@ struct GraphSnapshot {
     std::map<std::string, std::set<std::string>, std::less<>> edges;
 };
 
+// WHERE A BUS'S SOUND GOES — the one rule the mixer and the audio engine share. A bus plays only where it is
+// routed, by its kind: an AUDIO or BOTH bus is heard where its sound plane ("bus:N#a") is wired; a VIDEO bus has
+// no audio wiring of its own, so its sources' sound goes wherever its PICTURE plane ("bus:N#v") is wired. Returns
+// the targets for `planeId` (empty when it goes nowhere). Pass a sound plane id; any other id is its own edges.
+inline const std::set<std::string> &SoundTargetsOf(const GraphSnapshot &snap, std::string_view planeId)
+{
+    static const std::set<std::string> kNone;
+    std::string_view wiredFrom = planeId;
+    std::string twin;
+    if (planeId.ends_with("#a")) {
+        const auto node = snap.nodes.find(planeId);
+        if (node != snap.nodes.end()) {
+            const auto type = node->second.meta.find("uiBusType");
+            if (type != node->second.meta.end() && type->second == "video") {
+                twin = std::string(planeId.substr(0, planeId.size() - 2)) + "#v";
+                wiredFrom = twin;
+            }
+        }
+    }
+    const auto wired = snap.edges.find(wiredFrom);
+    return wired == snap.edges.end() ? kNone : wired->second;
+}
+
 class ProductionGraph {
 public:
     // --- Node management ---
@@ -61,6 +84,9 @@ public:
     // Free-form node metadata (serialized with the graph; see NodeInfo::meta).
     Result<void> SetMeta(std::string_view id, std::string_view key,
                          std::string_view value);
+    // One source's own settings at node `id` (see SendSettings); settings that change nothing and remember nothing
+    // are dropped.
+    Result<void> SetSend(std::string_view id, std::string_view source, const SendSettings &send);
     Result<void> SetLayout(std::string_view id, ChannelLayout layout);
     Result<void> AddProcessing(std::string_view id, const ProcessingStage& stage);
     Result<void> ClearProcessing(std::string_view id);

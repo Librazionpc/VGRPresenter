@@ -406,6 +406,14 @@ public:
     // honest — which is also what an unavailable runtime looks like today.
     Q_INVOKABLE bool startNdiPreview(const QString &sourceName,
                                      const QString &owner = QStringLiteral("dialog"));
+    // The size / rate an NDI source is shown at ("720p29.97"; empty = as the source sends it). Applied to every
+    // frame of that source's receiver — preview, cards and outputs alike — when it is one of the source's own
+    // modes (previewFormats[label].modes); a mode it cannot give is ignored. Takes effect on the next frame.
+    Q_INVOKABLE void setNdiMode(const QString &label, const QString &mode);
+    // Label → what the source is sending now: { format: "1080p59.94", width, height, fps, modes: [...] }.
+    // Read from the frames themselves, so it follows the sender when it changes size or rate.
+    Q_PROPERTY(QVariantMap previewFormats READ previewFormats NOTIFY previewFormatsChanged)
+    QVariantMap previewFormats() const { return previewFormats_; }
     // Release one NDI receiver (label-keyed, like the camera taps). The
     // engine receiver dies with its last owner.
     Q_INVOKABLE void stopNdiPreview(const QString &sourceName,
@@ -492,7 +500,7 @@ public:
     // screen with nothing anywhere to say why (see IVideo::PreviewFailure). Empty
     // for a label with no tap, and for NDI (its receiver reports through its
     // frames, not a reason).
-    Q_INVOKABLE QString previewFailure(const QString &deviceLabel);   // gui-ok: the PAL call is WindowsVideo::PreviewFailure, which try_locks the tap table and repeats its last answer keyed by a table generation — it never waits on a capture worker (§3.8)
+    Q_INVOKABLE QString previewFailure(const QString &deviceLabel);   // gui-ok: the PAL call is QtVideoDevices::PreviewFailure, one string read under the tap table's mutex; every holder of that mutex does bookkeeping only (the frame copy and JPEG encode run outside it), so it never waits on a capture or a frame (§3.8)
     // THE STATUS LIGHT'S OWN PROBE — the cached roster first, and if that cannot
     // answer, a PING: one device refresh that NAMES this source, queued, so the
     // light comes right by itself. This is what "the probe gate should not affect
@@ -557,6 +565,13 @@ public:
     // Converts the engine's UYVY/BGRA frame to RGBA on the fly (decode-once
     // is unnecessary — the engine hands raw pixels, not a JPEG).
     QImage previewNdiFrameFor(const QString &sourceName);
+    struct NdiMode { int width = 0; int height = 0; double fps = 0.0; };
+    static QString describeVideoFormat(int width, int height, double fps);
+    static QStringList ndiModesFrom(int width, int height, double fps);
+    static NdiMode parseNdiMode(const QString &mode, int srcWidth, int srcHeight);
+    QVariantMap previewFormats_;          // see previewFormats
+    QHash<QString, QString> ndiModes_;    // label → the chosen mode (setNdiMode)
+    QHash<QString, qint64> ndiShownAt_;   // label → when the last kept frame was shown (rate limit)
     // The SAME label→engine-id resolution previewFrameFor uses, exposed
     // standalone: LiveOutputService::takeInput needs the resolved PAL device
     // id (not the roster label) to tell the engine's CompositorState which
@@ -683,6 +698,7 @@ signals:
     // deliberately modest rate (not the ~480Hz the captures run at) so the
     // meter dots animate like a real VU without flooding the GUI thread.
     void inputLevelsChanged();
+    void previewFormatsChanged();
     // The feature registry moved (a switch flipped, boot auto-disabled
     // something) — the Plugins screen re-reads pluginFeatures.
     void pluginFeaturesChanged();
@@ -872,7 +888,8 @@ private:
     QMap<QString, QString> streamKinds_;       // label → the kind it was opened as
     QMap<QString, QString> streamSources_;     // label → what the producer opens
     QMap<QString, uint32_t> streamTapIds_;     // label → its stream tap id
-    quint32 nextStreamTap_ = 0;                // ids counted from IAudio::kStreamTapBase
+    // Taps this bridge reserved FIRST (SourceSound::Reserve said mustOpen): its open opens the source's sound.
+    QSet<uint32_t> streamMustOpen_;
     // "label\nkind" → when its open was last REFUSED. The mix's source refresh
     // runs ~20×/s, so a row whose media file is gone (or an NDI kind nothing
     // feeds yet) is retried on a slow beat instead of re-attempting — and
@@ -920,6 +937,8 @@ private:
     QMap<QString, QImage> previewDecoded_;
     QMap<QString, int> previewRawLen_;
     QMap<QString, quint32> previewFrameHash_;   // FNV-1a of the JPEG bytes
+    QMap<QString, quint64> previewLiveSeq_;     // the on-air frame a pane's small copy was made from
+    QMap<QString, qint64> screenLookupAt_;      // when a missing display was last looked for
     // The pixel puller's own cache (see previewPixelsFor): the tap's frame
     // counter the held image came from, and that image. A tap whose counter has
     // not moved answers from here — the copy a 1080p frame would cost happens

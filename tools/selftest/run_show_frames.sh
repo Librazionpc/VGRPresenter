@@ -25,7 +25,7 @@ OUT="$BUILD/show_frames"
 SHOW="${1:-3 THEY COME}"
 SOURCE="${2:-Lower Third}"
 MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 export PATH="$MINGW_BIN:$QT_BIN:$PATH"
 
 mkdir -p "$OUT"

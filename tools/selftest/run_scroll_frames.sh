@@ -22,6 +22,9 @@
 #          last line:  SCROLL_FRAMES: DONE cases=<n> differs=<total>
 # NOTE     it stops THIS build's running instances first (as the other selftests do).
 # Usage:   bash tools/selftest/run_scroll_frames.sh [table-query] [bible-query]
+#          bash tools/selftest/run_scroll_frames.sh --end ["<query> <paragraph>"]
+#            press to the END of a passage, highlight two stretches of the last paragraph, then photograph
+#            the real NDI output (scroll_frames/end_ndi.png) and the monitor wall (scroll_frames/end_wall.png).
 # ============================================================================
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -31,7 +34,7 @@ OUT="$BUILD/scroll_frames"
 TABLE_QUERY="${1:-47-1100X}"
 BIBLE_QUERY="${2:-Genesis 1:5}"
 MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 export PATH="$MINGW_BIN:$QT_BIN:$PATH"
 
 mkdir -p "$OUT"
@@ -110,6 +113,31 @@ run_case() {
     kill "$app" 2>/dev/null
     stop_app
 }
+
+run_end_case() {
+    local query="$1"
+    echo "== case: end  query=\"$query\" =="
+    stop_app
+    rm -f "$BUILD"/tw_end_wall.png "$BUILD"/tw_endlate_wall.png "$OUT"/end_ndi.png "$OUT"/end_wall.png
+    local start; start=$(grep -a -c . "$BUILD/logs/engine.log" 2>/dev/null || echo 0)
+    ( cd "$BUILD" && VGR_SELFTEST=1 VGR_TABLEWALK_TEST=1 VGR_TABLEWALK_QUERY="live:$query~endmark" \
+        "./appVGRPresenterUI.exe" > "$OUT/end_stdout.log" 2>&1 ) &
+    local app=$!
+    for _ in $(seq 1 240); do
+        tail -n +"$start" "$BUILD/logs/engine.log" 2>/dev/null | grep -a -q -E "TWGRAB.*phase=end([^a-z]|$)" && break
+        sleep 1
+    done
+    sleep 1
+    "$GRAB" "Lower Third" "$OUT/end_ndi.png" > "$OUT/end_ndigrab.txt" 2>&1
+    wait "$app"
+    [ -f "$BUILD/tw_endlate_wall.png" ] && cp "$BUILD/tw_endlate_wall.png" "$OUT/end_wall.png"
+    grep -a -h "SELFTEST-TABLEWALK. end presses" "$OUT/end_stdout.log" | sed "s/.*TABLEWALK. /   /"
+    echo "SCROLL_FRAMES: END ndi=$([ -f "$OUT/end_ndi.png" ] && echo ok || echo MISSING) wall=$([ -f "$OUT/end_wall.png" ] && echo ok || echo MISSING)"
+}
+if [ "${1:-}" = "--end" ]; then
+    run_end_case "${2:-47-1100X 15}"
+    exit 0
+fi
 
 run_case table "$TABLE_QUERY"
 run_case bible "bible:$BIBLE_QUERY"

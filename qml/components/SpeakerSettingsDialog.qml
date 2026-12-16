@@ -10,7 +10,7 @@ ModalCard {
 
     title: qsTr("Edit Speakers")
     subtitle: qsTr("What you hear in the room. Recordings and NDI feeds are not changed.")
-    cardWidth: 640
+    cardWidth: 960
     saveText: qsTr("Done")
 
     // What the speakers were set to before the first change made in this sitting.
@@ -83,11 +83,14 @@ ModalCard {
             root.title = qsTr("Edit %1").arg(String(o.name || qsTr("speaker")))
             root.subtitle = qsTr("Pick the device it plays on, then its volume and effects. Wire a bus to it in Routing.")
             SpeakerService.useOutput("out:" + String(o.id))
+            MixService.open("out:" + String(o.id))
         } else {
             root.title = qsTr("Edit Speakers")
             root.subtitle = qsTr("What you hear in the room. Recordings and NDI feeds are not changed.")
             SpeakerService.useOutput("")
+            MixService.open("out:speakers")
         }
+        mix.selected = ""
         EngineBridge.refreshAudioDevices()
         SpeakerService.reload()
         root.before = null
@@ -112,6 +115,8 @@ ModalCard {
     }
     // Back to the Speakers card, so nothing else that reads the service finds it pointed at an output.
     function finish() {
+        MixService.close()
+        mix.selected = ""
         root.close()
         SpeakerService.useOutput("")
         root.outputRow = -1
@@ -120,6 +125,7 @@ ModalCard {
     onCancelled: {
         if (root.before !== null)
             SpeakerService.restore(root.before)
+        MixService.revert()
         if (root.forOutput && root.outputDevice !== root.beforeDevice)
             root.pickDevice(root.beforeDevice)
         root.finish()
@@ -133,88 +139,101 @@ ModalCard {
         onTriggered: root.meters = root.forOutput ? [0, 0] : SpeakerService.meterLevels()
     }
 
-    FormSection {
+    // What feeds these speakers, each with its own settings; "Overall" is the speakers' own.
+    SourceMixPanel {
+        id: mix
         width: parent.width
-        title: qsTr("Sound")
+        onRevealRequested: (item) => root.revealItem(item)
 
-        Loader {
-            width: parent.width
-            active: root.built && SpeakerService.loaded
-            sourceComponent: ProAudioForm {
-                showName: false
-                showRouting: false
-                sourceLabel: qsTr("Plays on")
-                sourceFieldObjectName: "selfTestSpeakerDevice"
-                sourceValue: root.deviceLabel
-                sourceOptions: root.deviceOptions
-                onSourcePicked: (v) => {
-                    root.remember()
-                    root.pickDevice(v)
+        overall: Component {
+            Column {
+                spacing: Theme.space4
+
+                FormSection {
+                    width: parent.width
+                    title: qsTr("Sound")
+
+                    Loader {
+                        width: parent.width
+                        active: root.built && SpeakerService.loaded
+                        sourceComponent: ProAudioForm {
+                            showName: false
+                            showRouting: false
+                            sourceLabel: qsTr("Plays on")
+                            sourceFieldObjectName: "selfTestSpeakerDevice"
+                            sourceValue: root.deviceLabel
+                            sourceOptions: root.deviceOptions
+                            onSourcePicked: (v) => {
+                                root.remember()
+                                root.pickDevice(v)
+                            }
+                            delayMs: SpeakerService.delayMs
+                            onDelayEdited: (ms) => {
+                                root.remember()
+                                SpeakerService.setDelayMs(ms)
+                            }
+                            percentVolume: true
+                            volume: SpeakerService.level
+                            onVolumeEdited: (v) => {
+                                root.remember()
+                                SpeakerService.setLevel(v)
+                            }
+                            channels: 2
+                            channelsEditable: false
+                            meterLevels: root.meters
+                            meterLayout: "stereo"
+                            gainFor: function(i) { return SpeakerService.channelGain(i) }
+                            channelTrimFor: function(i) { return SpeakerService.channelTrim(i) }
+                            channelOnFor: function(i) {
+                                Deps.on(SpeakerService.revision)
+                                return !Db.isChannelOff(SpeakerService.channelGain(i))
+                            }
+                            onChannelGainEdited: (i, g) => {
+                                root.remember()
+                                SpeakerService.setChannelGain(i, g)
+                            }
+                            onChannelToggled: (i, on, gain) => {
+                                root.remember()
+                                SpeakerService.setChannelGain(i, gain)
+                            }
+                        }
+                    }
                 }
-                delayMs: SpeakerService.delayMs
-                onDelayEdited: (ms) => {
-                    root.remember()
-                    SpeakerService.setDelayMs(ms)
+
+                FormSection {
+                    id: effectsSection
+                    width: parent.width   // no title: the effects panel brings its own heading
+
+                    AudioEffectsPanel {
+                        width: parent.width
+                        effects: SpeakerService.effects
+                        selectedKey: root.selectedEffect
+                        onEffectSelected: (key) => {
+                            root.selectedEffect = key
+                            if (key !== "")
+                                root.revealItem(effectsSection)
+                        }
+                        onEffectToggled: (key, enabled) => {
+                            root.remember()
+                            SpeakerService.setEffectEnabled(key, enabled)
+                        }
+                        onEffectValueMoved: (key, v) => {
+                            root.remember()
+                            SpeakerService.setEffectValue(key, v)
+                        }
+                        onEqBandMoved: (slot, gainDb) => {
+                            root.remember()
+                            SpeakerService.setEqBand(slot, gainDb)
+                        }
+                    }
                 }
-                percentVolume: true
-                volume: SpeakerService.level
-                onVolumeEdited: (v) => {
-                    root.remember()
-                    SpeakerService.setLevel(v)
-                }
-                channels: 2
-                channelsEditable: false
-                meterLevels: root.meters
-                meterLayout: "stereo"
-                gainFor: function(i) { return SpeakerService.channelGain(i) }
-                channelTrimFor: function(i) { return SpeakerService.channelTrim(i) }
-                channelOnFor: function(i) {
-                    Deps.on(SpeakerService.revision)
-                    return !Db.isChannelOff(SpeakerService.channelGain(i))
-                }
-                onChannelGainEdited: (i, g) => {
-                    root.remember()
-                    SpeakerService.setChannelGain(i, g)
-                }
-                onChannelToggled: (i, on, gain) => {
-                    root.remember()
-                    SpeakerService.setChannelGain(i, gain)
+
+                FieldNote {
+                    width: parent.width
+                    visible: !root.forOutput
+                    text: qsTr("A file on air whose sound is wired to the Speakers follows these settings too. The delay holds back sound only, not the picture.")
                 }
             }
         }
-    }
-
-    FormSection {
-        id: effectsSection
-        width: parent.width   // no title: the effects panel brings its own heading
-
-        AudioEffectsPanel {
-            width: parent.width
-            effects: SpeakerService.effects
-            selectedKey: root.selectedEffect
-            onEffectSelected: (key) => {
-                root.selectedEffect = key
-                if (key !== "")
-                    root.revealItem(effectsSection)
-            }
-            onEffectToggled: (key, enabled) => {
-                root.remember()
-                SpeakerService.setEffectEnabled(key, enabled)
-            }
-            onEffectValueMoved: (key, v) => {
-                root.remember()
-                SpeakerService.setEffectValue(key, v)
-            }
-            onEqBandMoved: (slot, gainDb) => {
-                root.remember()
-                SpeakerService.setEqBand(slot, gainDb)
-            }
-        }
-    }
-
-    FieldNote {
-        width: parent.width
-        visible: !root.forOutput
-        text: qsTr("A video or audio file on air plays straight to the device: it follows the device and the volume, not the delay, the channels or the effects.")
     }
 }

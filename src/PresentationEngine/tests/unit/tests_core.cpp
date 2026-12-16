@@ -14,6 +14,7 @@
 
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QEventLoop>
 #include <QGuiApplication>
 
 void TestResult() {
@@ -1066,7 +1067,12 @@ void TestPal() {
             std::string firstIn;
             for (const auto& d : a.Enumerate())
                 if (d.isInput) { firstIn = d.id; break; }
-            const uint32_t devNo = std::stoul(firstIn.substr(firstIn.find(':') + 1));
+            // The engine's own rule (AudioEngine ResolveDevice): a legacy "wavein:N" id is its number; any other id
+            // (Qt Multimedia's, on every OS now) is IAudio::StableDeviceNumber of it.
+            uint32_t devNo = p::IAudio::StableDeviceNumber(firstIn);
+            if (firstIn.rfind("wavein:", 0) == 0) {
+                try { devNo = static_cast<uint32_t>(std::stoul(firstIn.substr(7))); } catch (const std::exception&) {}
+            }
             const auto started = a.StartInputMeter(devNo);
             CHECK(started.ok() || started.error().code == Err::Unsupported
                   || started.error().code == Err::NotFound);
@@ -1220,10 +1226,21 @@ void TestPal() {
     }
 
     // --- Screen-capture tap (the pane contract on IMonitor's roster): per
-    // monitor, start the GDI tap, poll ~2.5 s, verify JPEG delivery, stop.
+    // monitor, start the tap, poll ~2.5 s, verify JPEG delivery, stop.
     {
         const auto monitors = plat.Monitor().Enumerate();
         auto& vid = plat.Video();
+        // Capture is Qt Multimedia now: the start is queued to the GUI thread and the frames arrive through
+        // its event loop. This test runs ON that thread, so a plain sleep starves both and nothing ever
+        // arrives — every wait below keeps the loop turning instead.
+        const auto waitMs = [](int ms) {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+            while (std::chrono::steady_clock::now() < until) {
+                if (QCoreApplication::instance())
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        };
         std::printf("[screenpreview] === per-monitor verdicts (%zu displays) ===\n", monitors.size());
         for (const auto& mon : monitors) {
             const auto started = vid.StartScreenPreview(mon.id);
@@ -1235,7 +1252,7 @@ void TestPal() {
             }
             size_t best = 0;
             for (int ms = 0; ms < 2500; ms += 100) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                waitMs(100);
                 const auto frame = vid.PreviewFrame(mon.id);
                 if (frame.size() > best) best = frame.size();
             }
@@ -1252,7 +1269,7 @@ void TestPal() {
                 uint64_t seq1 = seq0;
                 auto pixels = vid.PreviewFramePixels(mon.id);
                 for (int ms = 0; ms < 1500; ++ms) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    waitMs(50);
                     seq1 = vid.PreviewFrameSeq(mon.id);
                     if (seq1 == seq0)
                         continue;
@@ -1272,7 +1289,8 @@ void TestPal() {
                 CHECK(pixels.seq >= seq1);           // pixels are never OLDER than the counter
                 vid.SetPreviewLive(mon.id, false);
             } else {
-                std::printf("[screenpreview] %-20s NO FRAMES in 2.5 s\n", mon.id.c_str());
+                std::printf("[screenpreview] %-20s NO FRAMES in 2.5 s (failure: '%s')\n", mon.id.c_str(),
+                            vid.PreviewFailure(mon.id).c_str());
                 CHECK(false);   // a monitor that yields nothing is a defect
             }
             CHECK(vid.StopScreenPreview(mon.id).ok());
@@ -1288,7 +1306,7 @@ void TestPal() {
             if (started.ok()) {
                 size_t bestW = 0;
                 for (int ms = 0; ms < 2000; ms += 100) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    waitMs(100);
                     const auto frame = vid.PreviewFrame(w.id);
                     if (frame.size() > bestW) bestW = frame.size();
                 }
@@ -1373,6 +1391,12 @@ void TestPal() {
     auto shotW = clip.WriteImage(shot);
     if (shotW.ok()) {
         auto shotR = clip.ReadImage();
+        // Another program can be holding the clipboard (the same retry as the file list above).
+        for (int tries = 0; !shotR.ok() && tries < 20; ++tries) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            (void)clip.WriteImage(shot);
+            shotR = clip.ReadImage();
+        }
         CHECK(shotR.ok());
         if (shotR.ok()) {
             CHECK(shotR.value().width == shot.width);

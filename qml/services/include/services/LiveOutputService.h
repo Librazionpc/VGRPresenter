@@ -72,6 +72,9 @@ class LiveOutputService : public QObject {
     // ...and is there a staged slide at all (`stagedSlide.valid` without the read).
     Q_PROPERTY(bool stagedValid READ stagedValid NOTIFY stagedChanged)
     Q_PROPERTY(bool onAirHasFlow READ onAirHasFlow NOTIFY onAirChanged)
+    // The slide the ENGINE has on air is a reading passage. (onAirHasFlow flickers: the 100 ms poll's copy of the
+    // slide drops the passage text.)
+    Q_PROPERTY(bool onAirReading READ onAirReading NOTIFY onAirReadingChanged)
     Q_PROPERTY(bool canRestoreCleared READ canRestoreCleared NOTIFY clearedChanged)
     Q_PROPERTY(bool blackedOut READ blackedOut NOTIFY onAirChanged)
     // ---- Feed health (the header's stall pill + the automatic blackout) ----
@@ -147,6 +150,9 @@ class LiveOutputService : public QObject {
     Q_PROPERTY(QString readingPointerBefore READ readingPointerBefore NOTIFY readingPointerChanged)
     Q_PROPERTY(QString readingPointerWords READ readingPointerWords NOTIFY readingPointerChanged)
     Q_PROPERTY(QString readingPointerAfter READ readingPointerAfter NOTIFY readingPointerChanged)
+    // The stretches the operator KEPT with the Pointer ([{ before, words, after, color }]): every surface marks them
+    // wherever their words show, as the engine's outputs do. Main.qml feeds it from the saved setting.
+    Q_PROPERTY(QVariantList keptMarks READ keptMarks NOTIFY keptMarksChanged)
     Q_PROPERTY(qulonglong ndiFramesSent READ ndiFramesSent NOTIFY ndiChanged)
     Q_PROPERTY(bool ndiWarming READ ndiWarming NOTIFY ndiChanged)
     // The roster name of the row being warmed ("" when not warming) — only
@@ -171,6 +177,8 @@ public:
     // `color` is the mark on the engine's own outputs (SettingsService.pointerColor; none = amber).
     Q_INVOKABLE void setReadingPointer(const QString &before, const QString &words, const QString &after,
                                        const QColor &color = QColor());
+    QVariantList keptMarks() const { return keptMarks_; }
+    Q_INVOKABLE void setKeptMarks(const QVariantList &marks);
     qulonglong frameRev() const { return frameRev_; }
     // The 10Hz poll's CACHED copy (see pollTick): right for a preview refresh,
     // too coarse to time anything against. Use the *Now() pair below to measure.
@@ -210,6 +218,7 @@ public:
     bool stagedHasFlow() const;
     bool stagedValid() const { return stagedSlide_.value(QStringLiteral("valid")).toBool(); }
     bool onAirHasFlow() const;
+    bool onAirReading() const { return onAirReading_; }
     QVariantMap stagedSlide() const { return stagedSlide_; }
     QVariantMap stagedSlideRaw() const {
         return stagedSlidesRaw_.isEmpty() ? QVariantMap{} : stagedSlidesRaw_.first().toMap();
@@ -533,6 +542,11 @@ public:
     // output styles invalidate the cache here. Chooses the slide the way the surfaces do: staged if there is one,
     // else on air.
     Q_INVOKABLE QVariantMap composedForStyle(const QString &styleId, const QString &pictureKey);
+    // THE COMPOSITION'S FACTS WITHOUT ITS BLOCKS (everything composedForStyle returns except the blocks themselves, plus
+    // `blockCount`): what a surface that does not lay the slide out — a monitor tile showing the engine's frame — needs to
+    // decide its empty states. The blocks carry the passage, and converting them to script objects for every tile on
+    // every press was allocation the script engine's collector then paid for on the interface thread.
+    Q_INVOKABLE QVariantMap composedFactsForStyle(const QString &styleId, const QString &pictureKey);
     // A surface that is about to re-read after a style change calls this FIRST, so it can never be answered from a
     // composition made under the old styles whatever order the style signals reach the receivers in.
     Q_INVOKABLE void invalidateComposed() { composedCache_.clear(); composedLru_.clear(); previewSpecCache_.clear(); }
@@ -566,6 +580,8 @@ signals:
     void readingWordBudgetChanged();
     void scrollModeChanged();
     void readingPointerChanged();
+    void keptMarksChanged();
+    void onAirReadingChanged();
     void readingScrollChanged();
     void readingPageChanged();
     // Emitted at the top of lineStep, before it reads the walk's state, so a pane
@@ -655,6 +671,7 @@ private:
     QString readingPointerWords_;
     QString readingPointerAfter_;
     quint32 readingPointerRgb_ = 0xFFC208u;
+    QVariantList keptMarks_;
     QHash<QString, bool> wallSteppers_;
     // The tab the ‹ › act for (see wallStepperId): the last one to claim, and when
     // it withdraws, any other tab still claiming.
@@ -668,6 +685,14 @@ private:
     int onAirTotal_ = 0;
     // What pollTick last converted the on-air snapshot for (see pollTick): the engine's snapshot serial, the style
     // revision and when — an unchanged pair skips the copy-and-compose that used to run ten times a second.
+    bool onAirReading_ = false;
+    void setOnAirReading(bool reading)
+    {
+        if (reading == onAirReading_)
+            return;
+        onAirReading_ = reading;
+        emit onAirReadingChanged();
+    }
     quint64 onAirConvertedSerial_ = ~quint64(0);
     quint64 onAirConvertedStyleRev_ = ~quint64(0);
     qint64 onAirConvertedMs_ = 0;
@@ -858,6 +883,7 @@ private:
     QElapsedTimer readingPrewarmClock_;
     bool readingPrewarmed_ = false;
     QString walkReference_;   // setWalkReference: the label the walk last moved the pick's reference to
+    QString walkNumber_;      // ...and that paragraph's own number (updateReadingPick re-applies both)
     QString walkSwapFrom_;    // the pick's own "code numbers" text, and what the walk has made of it (see walkSwapFrom)
     QString walkSwapTo_;
     QSet<QString> inlineSlowStyles_;   // styles whose inline column-size solve was slow: they solve on a worker
@@ -927,6 +953,11 @@ private:
     int LineStepOwnLines() const;
     int OwedLineStepAnswer(int direction, int ownLines);
     void RepairReadingRunWithoutLines();
+    // A SCROLL COLUMN FOR EVERY OUTPUT'S STYLE. A column used to be seated only when a preview laid that style out,
+    // and a tile showing the engine's own frame never does: the Lower Third had no size and no line breaks, so it
+    // drew the one paragraph and did not scroll.
+    void SeatMissingColumns();
+    bool columnSeatPending_ = false;
     void MoveLineStepWithinPage(int offset, qreal absolute, qreal absoluteFrom);
     void MoveLineStepToNextPage(int page, int ownLines, qreal absolute, qreal absoluteFrom);
     void MoveLineStepBackPage(int page, int offset, qreal absoluteFrom);
@@ -1010,6 +1041,17 @@ private:
     // frame registers a brand-new sender under the same name. Called whenever the output is
     // switched on or off.
     void restartNdiOutput(const QString &name);
+    // THE NETWORK MOVED (a WiFi change, 2.4 ↔ 5 GHz, a cable): the laptop's addresses change and a sender made on the old
+    // ones can stop being found by the other machines. Every 3 s the addresses are read off the interface thread; a new
+    // set that two reads agree on is published (EventBus "network.changed" { before, after, connected }), the operator
+    // is told in plain words, and every NDI output is restarted as a fresh sender on it (restartNdiOutput).
+    void watchNetworkForNdi();
+    void onNdiNetworkAddresses(const QString &stamp);
+    QTimer *ndiNetworkTimer_ = nullptr;
+    QString ndiNetworkStamp_;     // the addresses the NDI outputs are running on (settled)
+    QString ndiNetworkPending_;   // a different set seen once: acted on when the next read still sees it
+    bool ndiNetworkLost_ = false; // the network went away and the operator was told
+    bool ndiNetworkReadOut_ = false;
     bool AnnounceNdiOutputStates(const std::vector<NdiSendRequest> &requests);
     void StopNdiWithoutPlan();
     void StartNdiPlanProbe(std::vector<NdiSendRequest> requests);

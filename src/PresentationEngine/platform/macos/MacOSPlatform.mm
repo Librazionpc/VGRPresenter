@@ -1,38 +1,25 @@
 #include "platform/macos/MacOSPlatform.hpp"
 #include "platform/OsTag.hpp"
 #include "platform/qt/QtRecording.hpp"
+#include "platform/sensors/SensorsPolicy.hpp"
 
-#import <AppKit/AppKit.h>
-#import <CoreGraphics/CoreGraphics.h>
+// Displays, input devices and the network are Qt's on macOS too (QtMonitor, QtInput, QtNetwork): what is
+// left here is threading, the battery (IOKit), the CPU / RAM / kernel facts and the live counters.
 #import <IOKit/IOKitLib.h>
 #import <IOKit/ps/IOPowerSources.h>
 #import <IOKit/ps/IOPSKeys.h>
-#import <IOKit/hid/IOHIDManager.h>
-#import <IOKit/hid/IOHIDUsageTables.h>
 #import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
 
-#include <QBuffer>
-#include <QFile>
 #include <QGuiApplication>
-#include <QImage>
-#include <QLocale>
-#include <QProcess>
-#include <QProcessEnvironment>
-#include <QRegularExpression>
 #include <QStorageInfo>
 #include <QSysInfo>
-#include <QTimeZone>
 #include <QThread>
 
-#include <arpa/inet.h>
-#include <ifaddrs.h>
 #include <libproc.h>
 #include <mach/mach.h>
 #include <mach/processor_info.h>
 #include <mach/vm_statistics.h>
-#include <net/if.h>
-#include <net/if_dl.h>
-#include <netdb.h>
 #include <pthread.h>
 #include <sys/sysctl.h>
 #include <sys/utsname.h>
@@ -43,7 +30,6 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
-#include <dispatch/dispatch.h>
 #include <format>
 #include <map>
 #include <optional>
@@ -53,80 +39,6 @@
 #include <utility>
 
 namespace bps::platform {
-namespace {
-
-std::string Utf8(NSString* value)
-{
-    if (!value) return {};
-    const char* bytes = value.UTF8String;
-    return bytes ? std::string(bytes) : std::string{};
-}
-
-NSString* Ns(std::string_view value)
-{
-    return [[[NSString alloc] initWithBytes:value.data() length:value.size()
-                                   encoding:NSUTF8StringEncoding] autorelease];
-}
-
-template<class F>
-auto OnMainThread(F&& work) -> decltype(work())
-{
-    using R = decltype(work());
-    if (pthread_main_np()) return work();
-    __block std::optional<R> result;
-    dispatch_sync(dispatch_get_main_queue(), ^{ result.emplace(work()); });
-    return std::move(*result);
-}
-
-std::string DisplayUuid(CGDirectDisplayID display)
-{
-    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(display);
-    if (!uuid) return std::format("display:{}", display);
-    CFStringRef text = CFUUIDCreateString(kCFAllocatorDefault, uuid);
-    NSString* bridged = (NSString*)text;
-    std::string result = Utf8(bridged);
-    CFRelease(text);
-    CFRelease(uuid);
-    return result;
-}
-
-std::string Address(const sockaddr* address)
-{
-    std::array<char, NI_MAXHOST> host{};
-    const socklen_t size = address->sa_family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
-    if (getnameinfo(address, size, host.data(), static_cast<socklen_t>(host.size()),
-                    nullptr, 0, NI_NUMERICHOST) != 0) return {};
-    return host.data();
-}
-
-Result<std::optional<std::string>> OpenPanel(std::string_view title,
-                                              const std::vector<std::string>& filters,
-                                              bool directory)
-{
-    return OnMainThread([&]() -> Result<std::optional<std::string>> {
-        NSOpenPanel* panel = [NSOpenPanel openPanel];
-        panel.title = Ns(title);
-        panel.canChooseFiles = !directory;
-        panel.canChooseDirectories = directory;
-        panel.allowsMultipleSelection = NO;
-        NSMutableSet<NSString*>* extensions = [NSMutableSet set];
-        for (const auto& filter : filters) {
-            size_t pos = 0;
-            while ((pos = filter.find("*.", pos)) != std::string::npos) {
-                pos += 2;
-                size_t end = pos;
-                while (end < filter.size() && std::isalnum(static_cast<unsigned char>(filter[end]))) ++end;
-                if (end > pos) [extensions addObject:Ns(std::string_view(filter).substr(pos, end - pos))];
-                pos = end;
-            }
-        }
-        if (extensions.count) panel.allowedFileTypes = extensions.allObjects;
-        if ([panel runModal] != NSModalResponseOK || panel.URL == nil) return std::optional<std::string>{};
-        return std::optional<std::string>{Utf8(panel.URL.path)};
-    });
-}
-
-} // namespace
 
 unsigned MacOSThreading::HardwareConcurrency() const
 {
@@ -173,158 +85,6 @@ Result<void> MacOSThreading::SetCurrentThreadPriority(int priority)
         "pthread_set_qos_class_self_np failed: " + std::string(std::strerror(rc))));
 }
 
-std::vector<MonitorInfo> MacOSMonitor::Enumerate() const
-{
-    uint32_t count = 0;
-    if (CGGetActiveDisplayList(0, nullptr, &count) != kCGErrorSuccess || count == 0) return {};
-    std::vector<CGDirectDisplayID> ids(count);
-    if (CGGetActiveDisplayList(count, ids.data(), &count) != kCGErrorSuccess) return {};
-    ids.resize(count);
-    std::vector<MonitorInfo> out;
-    const CGDirectDisplayID primary = CGMainDisplayID();
-    int ordinal = 0;
-    for (CGDirectDisplayID id : ids) {
-        const CGRect bounds = CGDisplayBounds(id);
-        MonitorInfo info;
-        info.id = DisplayUuid(id);   // the stable key (a CoreGraphics UUID) — what saved settings and capture resolve by
-        // What a person reads in a picker: not the UUID. NSScreen::localizedName would be the OS's own
-        // wording, but AppKit screens may only be read on the main thread and this is called from engine
-        // threads (a main-thread hop from here can deadlock against a busy interface), so the label is
-        // built from CoreGraphics data that is safe anywhere: "Built-in · 3024×1964" / "Display 2 · 1920×1080".
-        ++ordinal;
-        info.name = std::format("{} · {}×{}",
-                                CGDisplayIsBuiltin(id) ? std::string("Built-in")
-                                                       : std::format("Display {}", ordinal),
-                                static_cast<int>(CGDisplayPixelsWide(id)),
-                                static_cast<int>(CGDisplayPixelsHigh(id)));
-        info.x = static_cast<int>(bounds.origin.x);
-        info.y = static_cast<int>(bounds.origin.y);
-        info.widthPx = static_cast<int>(CGDisplayPixelsWide(id));
-        info.heightPx = static_cast<int>(CGDisplayPixelsHigh(id));
-        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(id);
-        if (mode) {
-            info.refreshRateHz = static_cast<int>(std::lround(CGDisplayModeGetRefreshRate(mode)));
-            CGDisplayModeRelease(mode);
-        }
-        info.orientation = static_cast<int>(std::lround(CGDisplayRotation(id))) % 360;
-        info.primary = id == primary;
-        info.connected = true;
-        info.hdrSupported = false;
-        const CGSize physical = CGDisplayScreenSize(id);
-        if (physical.width > 0)
-            info.dpi = static_cast<int>(std::lround(25.4 * info.widthPx / physical.width));
-        out.push_back(std::move(info));
-    }
-    return out;
-}
-
-Result<MonitorInfo> MacOSMonitor::Primary() const
-{
-    auto displays = Enumerate();
-    for (const auto& display : displays) if (display.primary) return display;
-    if (!displays.empty()) return displays.front();
-    return Error::Make(Err::NotFound, "Monitor", "no active displays");
-}
-
-std::string MacOSMonitor::DefaultMonitorId() const
-{
-    const auto primary = Primary();
-    return primary.ok() ? primary.value().id : std::string{};
-}
-
-std::string MacOSNetwork::Hostname() const
-{
-    std::array<char, 256> value{};
-    return gethostname(value.data(), value.size() - 1) == 0 ? value.data() : std::string{};
-}
-
-std::vector<NetworkAdapterInfo> MacOSNetwork::Adapters() const
-{
-    ifaddrs* list = nullptr;
-    if (getifaddrs(&list) != 0) return {};
-    std::map<std::string, NetworkAdapterInfo> entries;
-    for (ifaddrs* item = list; item; item = item->ifa_next) {
-        if (!item->ifa_name) continue;
-        auto& info = entries[item->ifa_name];
-        info.name = item->ifa_name;
-        info.isUp = (item->ifa_flags & IFF_UP) != 0;
-        info.isLoopback = (item->ifa_flags & IFF_LOOPBACK) != 0;
-        if (!item->ifa_addr) continue;
-        if (item->ifa_addr->sa_family == AF_INET || item->ifa_addr->sa_family == AF_INET6) {
-            const std::string ip = Address(item->ifa_addr);
-            if (!ip.empty()) (item->ifa_addr->sa_family == AF_INET ? info.ipv4 : info.ipv6).push_back(ip);
-        } else if (item->ifa_addr->sa_family == AF_LINK) {
-            const auto* link = reinterpret_cast<const sockaddr_dl*>(item->ifa_addr);
-            const auto* bytes = reinterpret_cast<const unsigned char*>(LLADDR(link));
-            if (link->sdl_alen == 6)
-                info.mac = std::format("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
-        }
-    }
-    freeifaddrs(list);
-    std::vector<NetworkAdapterInfo> out;
-    for (auto& [name, adapter] : entries) { (void)name; out.push_back(std::move(adapter)); }
-    return out;
-}
-
-Result<std::string> MacOSNetwork::IpAddress() const
-{
-    for (const auto& adapter : Adapters())
-        if (adapter.isUp && !adapter.isLoopback && !adapter.ipv4.empty()) return adapter.ipv4.front();
-    return Error::Make(Err::NotFound, "Network", "no active non-loopback IPv4 address");
-}
-
-Result<std::string> MacOSNetwork::Gateway() const
-{
-    QProcess route;
-    route.start("/sbin/route", {"-n", "get", "default"});
-    if (!route.waitForStarted(500) || !route.waitForFinished(1500)) {
-        route.kill();
-        return Error::Make(Err::Timeout, "Network", "default route query timed out");
-    }
-    const QString output = QString::fromLocal8Bit(route.readAllStandardOutput());
-    const QRegularExpression pattern(QStringLiteral("(?m)^\\s*gateway:\\s*(\\S+)"));
-    const auto match = pattern.match(output);
-    if (route.exitCode() == 0 && match.hasMatch()) return match.captured(1).toStdString();
-    return Error::Make(Err::NotFound, "Network", "no default gateway");
-}
-
-Result<bool> MacOSNetwork::InternetAvailable() const { return Gateway().ok(); }
-
-std::vector<std::string> MacOSNetwork::DnsServers() const
-{
-    QFile file("/etc/resolv.conf");
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return {};
-    std::vector<std::string> out;
-    while (!file.atEnd()) {
-        const QByteArray line = file.readLine().trimmed();
-        if (line.startsWith("nameserver ")) out.push_back(line.mid(11).trimmed().toStdString());
-    }
-    return out;
-}
-
-std::string MacOSNetwork::Proxy() const
-{
-    const auto env = QProcessEnvironment::systemEnvironment();
-    for (const char* key : {"https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"}) {
-        const QString value = env.value(QString::fromLatin1(key));
-        if (!value.isEmpty()) return value.toStdString();
-    }
-    return {};
-}
-
-INetwork::FirewallAccess MacOSNetwork::ProbeInboundAccess(const std::string&, const std::string&) const
-{
-    return FirewallAccess::Unavailable;
-}
-
-INetwork::FirewallRequestOutcome MacOSNetwork::RequestInboundAccess(
-    const std::string&, const std::string&, const std::string&, std::string* diag)
-{
-    if (diag) *diag = "inbound firewall rules are managed by macOS or device management";
-    return FirewallRequestOutcome::Unavailable;
-}
-
 PowerInfo MacOSPower::Current() const
 {
     PowerInfo result;
@@ -358,21 +118,12 @@ PowerInfo MacOSPower::Current() const
 
 EnvironmentInfo MacOSEnvironment::Current() const
 {
+    // Only what Qt cannot say: total RAM, the CPU model and the kernel build. QtEnvironment fills the OS name
+    // and version, architecture, user, host, locale, time zone and core count on every OS.
     EnvironmentInfo info;
-    info.osName = "macOS " + QSysInfo::productVersion().toStdString();
-    info.osVersion = QSysInfo::kernelVersion().toStdString();
     info.arch = CompileArch();
-    info.username = qEnvironmentVariable("USER").toStdString();
-    if (info.username.empty()) {
-        if (const passwd* user = getpwuid(getuid()); user && user->pw_name)
-            info.username = user->pw_name;
-    }
-    info.hostname = MacOSNetwork{}.Hostname();
-    const QLocale locale = QLocale::system();
-    info.locale = locale.name().toStdString();
-    info.timezone = QTimeZone::systemTimeZoneId().toStdString();
-    const int cores = QThread::idealThreadCount();
-    info.coreCount = cores > 0 ? static_cast<unsigned>(cores) : 1u;
+    if (const passwd* user = getpwuid(getuid()); user && user->pw_name)
+        info.username = user->pw_name;   // QtEnvironment prefers $USER; this answers when it is unset
     size_t size = sizeof(info.totalRamBytes);
     (void)sysctlbyname("hw.memsize", &info.totalRamBytes, &size, nullptr, 0);
     std::array<char, 128> cpu{};
@@ -382,125 +133,6 @@ EnvironmentInfo MacOSEnvironment::Current() const
     utsname system{};
     if (uname(&system) == 0) info.buildNumber = system.version;
     return info;
-}
-
-std::vector<InputDeviceInfo> MacOSInput::Enumerate() const
-{
-    IOHIDManagerRef manager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
-    if (!manager) return {};
-    IOHIDManagerSetDeviceMatching(manager, nullptr);
-    if (IOHIDManagerOpen(manager, kIOHIDOptionsTypeNone) != kIOReturnSuccess) {
-        CFRelease(manager);
-        return {};
-    }
-    CFSetRef devices = IOHIDManagerCopyDevices(manager);
-    std::vector<InputDeviceInfo> out;
-    if (devices) {
-        const CFIndex count = CFSetGetCount(devices);
-        std::vector<const void*> values(static_cast<size_t>(count));
-        CFSetGetValues(devices, values.data());
-        for (const void* raw : values) {
-            auto device = static_cast<IOHIDDeviceRef>(const_cast<void*>(raw));
-            auto number = [device](CFStringRef key) {
-                int value = 0;
-                CFTypeRef rawValue = IOHIDDeviceGetProperty(device, key);
-                if (rawValue && CFGetTypeID(rawValue) == CFNumberGetTypeID())
-                    CFNumberGetValue(static_cast<CFNumberRef>(rawValue), kCFNumberIntType, &value);
-                return value;
-            };
-            const int page = number(CFSTR(kIOHIDPrimaryUsagePageKey));
-            const int usage = number(CFSTR(kIOHIDPrimaryUsageKey));
-            InputDeviceKind kind = InputDeviceKind::Other;
-            if (page == kHIDPage_GenericDesktop && usage == kHIDUsage_GD_Keyboard) kind = InputDeviceKind::Keyboard;
-            else if (page == kHIDPage_GenericDesktop && (usage == kHIDUsage_GD_Mouse || usage == kHIDUsage_GD_Pointer)) kind = InputDeviceKind::Mouse;
-            else if (page == kHIDPage_GenericDesktop && usage == kHIDUsage_GD_Joystick) kind = InputDeviceKind::Gamepad;
-            CFStringRef product = static_cast<CFStringRef>(IOHIDDeviceGetProperty(device, CFSTR(kIOHIDProductKey)));
-            uint64_t id = 0;
-            const io_service_t service = IOHIDDeviceGetService(device);
-            if (service) (void)IORegistryEntryGetRegistryEntryID(service, &id);
-            out.push_back({std::format("hid:{:x}", id), Utf8((NSString*)product), kind, {}});
-        }
-        CFRelease(devices);
-    }
-    (void)IOHIDManagerClose(manager, kIOHIDOptionsTypeNone);
-    CFRelease(manager);
-    return out;
-}
-
-bool MacOSInput::HasKeyboard() const
-{
-    const auto devices = Enumerate();
-    return std::any_of(devices.begin(), devices.end(), [](const auto& d) { return d.kind == InputDeviceKind::Keyboard; });
-}
-
-bool MacOSInput::HasPointer() const
-{
-    const auto devices = Enumerate();
-    return std::any_of(devices.begin(), devices.end(), [](const auto& d) {
-        return d.kind == InputDeviceKind::Mouse || d.kind == InputDeviceKind::Touch || d.kind == InputDeviceKind::Pen;
-    });
-}
-
-Result<std::optional<std::string>> MacOSDialogs::OpenFileDialog(
-    std::string_view title, const std::vector<std::string>& filters)
-{
-    return OpenPanel(title, filters, false);
-}
-
-Result<std::optional<std::string>> MacOSDialogs::SelectFolderDialog(std::string_view title)
-{
-    return OpenPanel(title, {}, true);
-}
-
-Result<std::optional<std::string>> MacOSDialogs::SaveFileDialog(
-    std::string_view title, std::string_view defaultName)
-{
-    return OnMainThread([&]() -> Result<std::optional<std::string>> {
-        NSSavePanel* panel = [NSSavePanel savePanel];
-        panel.title = Ns(title);
-        panel.nameFieldStringValue = Ns(defaultName);
-        if ([panel runModal] != NSModalResponseOK || panel.URL == nil) return std::optional<std::string>{};
-        return std::optional<std::string>{Utf8(panel.URL.path)};
-    });
-}
-
-Result<void> MacOSDialogs::MessageDialog(std::string_view title, std::string_view message)
-{
-    return OnMainThread([&]() -> Result<void> {
-        NSAlert* alert = [NSAlert new];
-        alert.messageText = Ns(title);
-        alert.informativeText = Ns(message);
-        [alert addButtonWithTitle:@"OK"];
-        (void)[alert runModal];
-        [alert release];
-        return Ok();
-    });
-}
-
-Result<bool> MacOSDialogs::QuestionDialog(std::string_view title, std::string_view message)
-{
-    return OnMainThread([&]() -> Result<bool> {
-        NSAlert* alert = [NSAlert new];
-        alert.messageText = Ns(title);
-        alert.informativeText = Ns(message);
-        [alert addButtonWithTitle:@"Yes"];
-        [alert addButtonWithTitle:@"No"];
-        const bool answer = [alert runModal] == NSAlertFirstButtonReturn;
-        [alert release];
-        return answer;
-    });
-}
-
-Result<void> MacOSNotifications::Show(std::string_view title, std::string_view body)
-{
-    return OnMainThread([&]() -> Result<void> {
-        NSUserNotification* notification = [NSUserNotification new];
-        notification.title = Ns(title);
-        notification.informativeText = Ns(body);
-        [[NSUserNotificationCenter defaultUserNotificationCenter] deliverNotification:notification];
-        [notification release];
-        return Ok();
-    });
 }
 
 std::string MacOSPlatform::OsVersion() const { return QSysInfo::productVersion().toStdString(); }
@@ -524,8 +156,8 @@ PlatformCapabilities MacOSPlatform::Capabilities() const
         && (mediaBackend.isEmpty() || mediaBackend == QStringLiteral("ffmpeg"));
     c.displayEnumeration = true;
     c.batteryTelemetry = true;
-    c.desktopNotifications = true;
-    c.nativeDialogs = true;
+    c.desktopNotifications = notifications_.Supported();
+    c.nativeDialogs = dialogs_.Supported();
     c.clipboardImages = true;
     // Qt Multimedia supplies audio I/O and camera preview. Application stream
     // taps and screen capture remain separate platform capabilities.
@@ -553,7 +185,8 @@ Snapshot MacOSPlatform::Sample()
 {
     Snapshot sample;
     const EnvironmentInfo env = environment_.Current();
-    const PowerInfo power = power_.Current();
+    // Battery only with the operator's grant (Settings > Privacy & Sensors): off means IOKit is not asked.
+    const PowerInfo power = platform::SensorsPolicy::Instance().Battery() ? power_.Current() : PowerInfo{};
     sample.totalRamBytes = env.totalRamBytes;
     sample.coreCount = env.coreCount;
     const QStorageInfo root = QStorageInfo::root();
@@ -595,6 +228,21 @@ Snapshot MacOSPlatform::Sample()
     sample.batteryPercent = power.hasBattery ? power.batteryPercent : -1;
     sample.onBattery = power.onBattery;
     sample.batteryCharging = power.charging;
+    // GPU engine load from hwinfo (IOKit performance statistics / IOReport / SMC), and a battery the IOKit
+    // read missed. Only gaps are filled; without the vendor tree the probe is a no-op.
+    // VRAM through Metal, like DXGI on Windows and sysfs on Linux. The total is the device's
+    // recommendedMaxWorkingSetSize: what the GPU may use without paging, the right figure on both Apple
+    // Silicon (unified memory, no dedicated VRAM) and Intel Macs. The used figure is this process's
+    // allocations on that device only — macOS gives no system-wide GPU memory use without private APIs.
+    // The device is made once; currentAllocatedSize is cheap to read each sample.
+    static id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
+    if (gpu) {
+        @autoreleasepool {
+            sample.gpuVramTotalBytes = static_cast<uint64_t>(gpu.recommendedMaxWorkingSetSize);
+            sample.gpuVramUsedBytes = static_cast<uint64_t>(gpu.currentAllocatedSize);
+        }
+    }
+    sensors_.Fill(sample);
     return sample;
 }
 

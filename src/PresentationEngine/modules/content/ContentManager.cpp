@@ -7,12 +7,12 @@
 #include "core/events/Events.hpp"
 #include "core/logging/Logger.hpp"
 #include "core/resources/ResourceManager.hpp"
-#include "core/task_scheduler/TaskScheduler.hpp"
 #include "core/threading/ThreadPool.hpp"
 #include "platform/IPlatform.hpp"
 #include "platform/PlatformAccessor.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <chrono>
 #include <format>
 #include "core/common/Common.hpp"
@@ -77,21 +77,12 @@ Result<void> ContentManager::Initialize() {
 
 Result<void> ContentManager::Start() {
     if (!initialized_.load()) return Error::Make(Err::InvalidState, "CAMS", "not initialized");
-    if (started_.load()) return Ok();   // idempotent: one heartbeat only
-    started_.store(true);
-    // Schedule the watcher heartbeat (no module owns a thread).
-    auto& sched = TaskScheduler::Instance();
-    auto r = sched.ScheduleEvery([this]() { PollWatch(); }, std::chrono::seconds(1));
-    if (r.ok()) heartbeatTask_ = r.value();
+    started_.store(true);   // no timer to start: the library folder is watched by the OS (WatchRoot)
     return Ok();
 }
 
 Result<void> ContentManager::Stop() {
     started_.store(false);
-    if (heartbeatTask_ != 0) {
-        (void)TaskScheduler::Instance().Cancel(heartbeatTask_);
-        heartbeatTask_ = 0;
-    }
     StopWatch();
     return Ok();
 }Result<void> ContentManager::Shutdown() {
@@ -195,8 +186,13 @@ Result<void> ContentManager::MountDisk(std::string name, std::string hostDir) {
         if (auto r = fs.CreateDirectories(hostDir); !r.ok()) return r;
     }
     auto vfs = std::make_shared<DiskVfs>(name, std::move(hostDir));
-    std::lock_guard<std::mutex> lock(mountMutex_);
-    mounts_[std::move(name)] = std::move(vfs);
+    {
+        std::lock_guard<std::mutex> lock(mountMutex_);
+        mounts_[name] = std::move(vfs);
+    }
+    // The folder this mount points at is the one to follow: a file another program writes there becomes an
+    // asset without a poll loop. A watch that cannot start (no platform, a test) leaves the mount usable.
+    (void)WatchRoot(name, "");
     return Ok();
 }
 
@@ -287,7 +283,7 @@ Result<Uuid> ContentManager::ImportFile(std::string hostPath, const ImportOption
         a.meta.modifiedMs = now;
         a.meta.state = AssetState::Imported;
         if (auto r = lib->Write(a.meta.path, a.bytes); !r.ok()) return r.error();
-        if (auto r = db_.Upsert(a.meta); !r.ok()) return r.error();
+        if (auto r = RecordWrittenFile(a.meta); !r.ok()) return r.error();
         indexer_.Index(a.meta);
         if (opts.generateThumbnail) thumbnails_.GeneratePlaceholder(a.meta);
         if (firstUuid == Uuid{}) firstUuid = a.meta.uuid;
@@ -329,7 +325,7 @@ Result<Uuid> ContentManager::CreateText(std::string name, AssetType type, std::s
     meta.state = AssetState::Imported;
 
     if (auto r = lib->Write(meta.path, bytes); !r.ok()) return r.error();
-    if (auto r = db_.Upsert(meta); !r.ok()) return r.error();
+    if (auto r = RecordWrittenFile(meta); !r.ok()) return r.error();
     indexer_.Index(meta);
     thumbnails_.GeneratePlaceholder(meta);
     (void)EventBus::Instance().Publish(events::ContentAssetAdded{meta.uuid.ToString(), meta.name});
@@ -559,7 +555,7 @@ Result<Uuid> ContentManager::Duplicate(const Uuid& uuid) {
     copy.modifiedMs = NowMs();
     copy.state = AssetState::Imported;
     if (auto r = vfs->Write(copy.path, bytes.value()); !r.ok()) return r.error();
-    if (auto r = db_.Upsert(copy); !r.ok()) return r.error();
+    if (auto r = RecordWrittenFile(copy); !r.ok()) return r.error();
     indexer_.Index(copy);
     thumbnails_.GeneratePlaceholder(copy);
     (void)EventBus::Instance().Publish(events::ContentAssetAdded{copy.uuid.ToString(), copy.name});
@@ -660,88 +656,184 @@ Result<void> ContentManager::WatchRoot(std::string_view mountName, std::string_v
     auto vfs = FindMount(mountName);
     if (!vfs) return Error::Make(Err::Content_VfsPathNotMounted, "CAMS",
                                  "no such mount: " + std::string(mountName));
-    std::string prefix = std::string(mountName) + ":/";
-    std::string mountStr(mountName);
-    watcher_.SetCallback([this, prefix, vfs, mountStr](const WatchChange& c) {
-        auto registerFromVfs = [this, vfs, &prefix, &mountStr](const std::string& rel) {
-            // Read bytes through the VFS (never the host FS) and register a
-            // metadata record for a file that appeared in a watched root.
-            auto bytes = vfs->Read(rel);
-            if (!bytes.ok()) return;
-            auto existing = db_.FindByPath(prefix + rel);
-            if (existing) return;
-            auto dot = rel.find_last_of('.');
-            std::string ext = dot == std::string::npos ? "" : rel.substr(dot + 1);
-            AssetMetadata meta;
-            meta.uuid = Uuid::Generate();
-            meta.name = rel.substr(rel.find_last_of('/') + 1);
-            meta.type = TypeForExtension(ext);
-            meta.vfs = mountStr;
-            meta.path = rel;
-            meta.sizeBytes = bytes.value().size();
-            meta.hash = AssetLoader::Hash(bytes.value().data(), bytes.value().size());
-            meta.checksum = std::format("{:08x}",
-                                        Crc32(bytes.value().data(), bytes.value().size()));
-            int64_t now = NowMs();
-            meta.createdMs = now;
-            meta.modifiedMs = now;
-            meta.state = AssetState::Discovered;
-            if (auto r = db_.Upsert(meta); r.ok()) {
-                indexer_.Index(meta);
-                (void)EventBus::Instance().Publish(events::ContentAssetAdded{
-                    meta.uuid.ToString(), meta.name});
-            }
-        };
-        switch (c.kind) {
-            case WatchChange::Kind::Added:
-                registerFromVfs(c.path);
-                break;
-            case WatchChange::Kind::Removed:
-                if (auto existing = db_.FindByPath(prefix + c.path); existing) {
-                    (void)db_.Remove(existing->uuid);
-                    indexer_.Remove(existing->uuid);
-                    (void)EventBus::Instance().Publish(
-                        events::ContentAssetRemoved{existing->uuid.ToString()});
-                }
-                break;
-            case WatchChange::Kind::Moved:
-                if (auto existing = db_.FindByPath(prefix + c.path); existing) {
-                    // The file was renamed; update the record to the new path.
-                    auto updated = *existing;
-                    updated.path = c.toPath;
-                    if (auto r = db_.Upsert(updated); r.ok()) indexer_.Index(updated);
-                }
-                registerFromVfs(c.toPath);
-                break;
-            case WatchChange::Kind::Changed:
-                if (auto existing = db_.FindByPath(prefix + c.path); existing) {
-                    (void)EventBus::Instance().Publish(events::ContentAssetChanged{
-                        existing->uuid.ToString(), existing->name});
-                }
-                break;
-        }
+    // Only a disk mount can change behind the manager's back: a memory mount changes only through this
+    // class (which registers the asset itself) and a zip is read-only.
+    auto* disk = dynamic_cast<DiskVfs*>(vfs.get());
+    if (!disk)
+        return Error::Make(Err::Unsupported, "CAMS",
+                           std::string("mount '") + std::string(mountName) + "' is a " + vfs->Kind() +
+                               " mount: only a disk mount can be watched");
+    if (!platform::PlatformAccessor::Installed())
+        return Error::Make(Err::Unsupported, "CAMS", "no platform installed: cannot watch a folder");
+    const std::string hostDir = dir.empty() ? disk->Root() : disk->ToHostPath(dir);
+    auto& fs = platform::PlatformAccessor::Get().Filesystem();
+    if (!fs.IsDirectory(hostDir))
+        return Error::Make(Err::NotFound, "CAMS",
+                           "no such folder in mount '" + std::string(mountName) + "': " + std::string(dir));
+    StopWatch();   // one root at a time: the same contract the single activeWatchDir_ always had
+    const std::string mountStr(mountName);
+    const std::string relBase(dir);
+    // The baseline, taken BEFORE the watch starts (a file added in between is then seen as added).
+    std::vector<std::string> baseline;
+    if (auto listed = vfs->List(relBase); listed.ok()) baseline = std::move(listed.value());
+    std::sort(baseline.begin(), baseline.end());
+    // The PAL's 250 ms poll reports the watched folder, so OnRootChanged compares the whole root. A backend
+    // that names the changed file still works: the callback receives whatever path the PAL reports.
+    auto watched = fs.Watch(hostDir, [this, mountStr, relBase, hostDir](std::string_view changed) {
+        OnRootChanged(mountStr, relBase, hostDir, std::string(changed));
     });
-    std::string relDir(dir);   // mount-relative dir; the list callback uses this
-    auto r = watcher_.AddRoot(prefix + std::string(dir),
-                              [vfs, relDir](std::string_view) -> std::optional<std::vector<std::string>> {
-                                  auto list = vfs->List(relDir);
-                                  if (!list.ok()) return std::nullopt;
-                                  return list.value();
-                              });
-    if (r.ok()) {
+    if (!watched.ok()) return watched.error();
+    {
         std::lock_guard<std::mutex> lock(mutex_);
-        activeWatchDir_ = prefix + std::string(dir);
+        watchToken_ = watched.value();
+        activeWatchDir_ = std::string(mountName) + ":/" + std::string(dir);
+        watchHostDir_ = hostDir;
+        watchMount_ = mountStr;
+        watchRelBase_ = relBase;
+        watchListing_ = std::move(baseline);
     }
-    return r;
+    Logger::Instance().Info("CAMS: watching " + hostDir + " for library changes", "CAMS");
+    return Ok();
 }
 
 void ContentManager::StopWatch() {
-    watcher_.RemoveRoot(activeWatchDir_);
+    platform::IFilesystem::WatchToken token = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        token = watchToken_;
+        watchToken_ = 0;
+        activeWatchDir_.clear();
+        watchHostDir_.clear();
+        watchMount_.clear();
+        watchRelBase_.clear();
+        watchListing_.clear();
+    }
+    if (token != 0 && platform::PlatformAccessor::Installed()) {
+        // Outside the lock, and after the token is dropped: a late event finds no token and does nothing.
+        (void)platform::PlatformAccessor::Get().Filesystem().CancelWatch(token);
+    }
 }
 
-void ContentManager::PollWatch() {
-    if (!started_.load()) return;
-    (void)watcher_.Poll();
+// Runs on the watch thread (the PAL's 250 ms poll).
+void ContentManager::OnRootChanged(std::string mountName, std::string relBase, std::string hostDir,
+                                   std::string changed) {
+    if (changed.empty() || changed == hostDir) {
+        ReconcileRoot(mountName, relBase);
+        return;
+    }
+    std::string rel = changed;
+    if (rel.rfind(hostDir, 0) == 0) rel = rel.substr(hostDir.size());
+    while (!rel.empty() && (rel.front() == '/' || rel.front() == '\\')) rel.erase(rel.begin());
+    std::replace(rel.begin(), rel.end(), '\\', '/');
+    if (!relBase.empty()) rel = relBase + "/" + rel;
+    if (rel.empty()) return;
+
+    auto vfs = FindMount(mountName);
+    if (!vfs) return;
+    std::optional<AssetMetadata> existing = FindInMount(mountName, rel);
+    auto here = vfs->Exists(rel);
+    const bool exists = here.ok() && here.value();
+    if (!exists) {
+        if (!existing) return;
+        (void)db_.Remove(existing->uuid);
+        indexer_.Remove(existing->uuid);
+        (void)EventBus::Instance().Publish(events::ContentAssetRemoved{existing->uuid.ToString()});
+        return;
+    }
+    if (existing) {
+        (void)EventBus::Instance().Publish(
+            events::ContentAssetChanged{existing->uuid.ToString(), existing->name});
+        return;
+    }
+    RegisterDiscovered(mountName, rel);
+}
+
+void ContentManager::ReconcileRoot(const std::string& mountName, const std::string& relBase) {
+    auto vfs = FindMount(mountName);
+    if (!vfs) return;
+    auto list = vfs->List(relBase);
+    if (!list.ok()) return;
+    std::vector<std::string> present = list.value();
+    std::sort(present.begin(), present.end());
+    // WHAT CHANGED since the last look, not "what the library lacks": the root's listing is one level deep,
+    // and a file that was already there when the watch began (an export written into the library, a file
+    // imported by hand) is not news. Judging the whole library against the listing removed every asset in a
+    // subfolder and adopted every unregistered file the first time anything moved.
+    std::vector<std::string> before;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (watchMount_ != mountName || watchRelBase_ != relBase) return;   // the watch moved on
+        before = watchListing_;
+        watchListing_ = present;
+    }
+    std::vector<std::string> removed;
+    std::vector<std::string> added;
+    std::set_difference(before.begin(), before.end(), present.begin(), present.end(),
+                        std::back_inserter(removed));
+    std::set_difference(present.begin(), present.end(), before.begin(), before.end(),
+                        std::back_inserter(added));
+    for (const auto& rel : removed) {
+        const auto existing = FindInMount(mountName, rel);
+        if (!existing) continue;
+        (void)db_.Remove(existing->uuid);
+        indexer_.Remove(existing->uuid);
+        (void)EventBus::Instance().Publish(events::ContentAssetRemoved{existing->uuid.ToString()});
+    }
+    for (const auto& rel : added)
+        if (!FindInMount(mountName, rel)) RegisterDiscovered(mountName, rel);
+}
+
+// A file that appeared in a watched root becomes an asset: read through the VFS (never the host FS), one row.
+// THE DATABASE IS KEYED BY THE PATH INSIDE A MOUNT ("songs/grace.txt"), never "lib:/songs/grace.txt": the watcher used to
+// ask with the prefix, matched nothing, listed a changed file again and never dropped a deleted one.
+std::optional<AssetMetadata> ContentManager::FindInMount(const std::string& mountName, const std::string& rel) const {
+    auto found = db_.FindByPath(rel);
+    if (found && found->vfs != mountName) return std::nullopt;
+    return found;
+}
+
+// ONE RECORD PER FILE. The library folder is watched, so the watcher can find a file this class has just written (an
+// import, a new text, a copy) before it is recorded, and both recorded it: the same file listed twice. A record the watcher
+// made (Discovered) is taken over under its own id; the lock makes look-up and write one step against the watch thread.
+Result<void> ContentManager::RecordWrittenFile(AssetMetadata& meta) {
+    std::lock_guard<std::mutex> lock(registerMutex_);
+    if (auto existing = FindInMount(meta.vfs, meta.path); existing && existing->state == AssetState::Discovered)
+        meta.uuid = existing->uuid;
+    if (auto r = db_.Upsert(meta); !r.ok()) return r.error();
+    return Ok();
+}
+
+void ContentManager::RegisterDiscovered(const std::string& mountName, const std::string& rel) {
+    auto vfs = FindMount(mountName);
+    if (!vfs) return;
+    auto bytes = vfs->Read(rel);
+    if (!bytes.ok()) return;
+    if (FindInMount(mountName, rel)) return;
+    auto dot = rel.find_last_of('.');
+    std::string ext = dot == std::string::npos ? "" : rel.substr(dot + 1);
+    AssetMetadata meta;
+    meta.uuid = Uuid::Generate();
+    meta.name = rel.substr(rel.find_last_of('/') + 1);
+    meta.type = TypeForExtension(ext);
+    meta.vfs = mountName;
+    meta.path = rel;
+    meta.sizeBytes = bytes.value().size();
+    meta.hash = AssetLoader::Hash(bytes.value().data(), bytes.value().size());
+    meta.checksum = std::format("{:08x}", Crc32(bytes.value().data(), bytes.value().size()));
+    int64_t now = NowMs();
+    meta.createdMs = now;
+    meta.modifiedMs = now;
+    meta.state = AssetState::Discovered;
+    bool recorded = false;
+    {
+        // Looked up again under the lock: an import that wrote this file may have recorded it since the check above.
+        std::lock_guard<std::mutex> lock(registerMutex_);
+        if (!FindInMount(mountName, rel)) recorded = db_.Upsert(meta).ok();
+    }
+    if (recorded) {
+        indexer_.Index(meta);
+        (void)EventBus::Instance().Publish(events::ContentAssetAdded{meta.uuid.ToString(), meta.name});
+    }
 }
 
 // ---------------------------------------------------------------------------

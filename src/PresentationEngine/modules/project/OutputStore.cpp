@@ -88,6 +88,8 @@ json::Value OutputStore::OutputToJson(const StoredOutput& o) {
         obj["showOverlay"] = json::Value::Bool(true);
     if (o.showMedia)
         obj["showMedia"] = json::Value::Bool(true);
+    if (!o.showDynamic)
+        obj["showDynamic"] = json::Value::Bool(false);             // absent = on
     obj["onAirOnly"] = json::Value::Bool(o.onAirOnly);
     obj["content"] = json::Value(std::move(c));
     obj["category"] = json::Value::String(o.category);
@@ -137,6 +139,7 @@ Result<StoredOutput> OutputStore::OutputFromJson(const json::Value& v) {
     // with no wire to the Overlays/Media card paints neither (see the header).
     out.showOverlay = flag("showOverlay", false);
     out.showMedia = flag("showMedia", false);
+    out.showDynamic = flag("showDynamic", true);
     out.onAirOnly = flag("onAirOnly", false);
     out.category = str("category");
     if (const json::Value* c = v.Find("content"); c && c->asObject()) {

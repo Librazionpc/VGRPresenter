@@ -410,6 +410,8 @@ Result<void> PresentationEngine::SetActiveOutputStyle(const OutputStyleSpec& sty
             || activeStyle_.showCategoryTemplates != style.showCategoryTemplates
             || activeStyle_.gateVideoBuses != style.gateVideoBuses
             || activeStyle_.allowedVideoBuses != style.allowedVideoBuses
+            || activeStyle_.showInput != style.showInput
+            || activeStyle_.showDynamic != style.showDynamic
             || activeStyle_.templateBus != style.templateBus
             || activeStyle_.templateBusBlocks != style.templateBusBlocks
             || activeStyle_.templateBusBackground != style.templateBusBackground

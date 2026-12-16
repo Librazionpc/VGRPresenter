@@ -4,20 +4,17 @@
 #include "../PlatformServices.hpp"
 #include "../common/Timer.hpp"
 #include "LinuxThreading.hpp"
-#include "LinuxProcess.hpp"
-#include "LinuxMonitor.hpp"
-#include "platform/qt/QtMediaDevices.hpp"
-#include "LinuxVideo.hpp"
-#include "LinuxNetwork.hpp"
+#include "LinuxFirewall.hpp"
 #include "LinuxPower.hpp"
+#include "LinuxEnvironment.hpp"
+#include "platform/qt/QtProcess.hpp"
+#include "platform/qt/QtMonitor.hpp"
+#include "platform/qt/QtMediaDevices.hpp"
 #include "platform/qt/QtClipboard.hpp"
 #include "platform/qt/QtComposed.hpp"
-#include "LinuxEnvironment.hpp"
-#include "LinuxInput.hpp"
-#include "LinuxDialogs.hpp"
 #include "platform/qt/QtDialogs.hpp"
-#include "LinuxNotifications.hpp"
-#include "../common/PosixSocket.hpp"
+#include "platform/sensors/HwinfoProbe.hpp"
+#include "platform/common/Socket.hpp"
 
 #include <optional>
 #include <string>
@@ -42,9 +39,9 @@ public:
     std::vector<OsEvent> PollChanges() override;
 
 private:
-    // THE PLATFORM SERVICES (docs/platform/qt_first_platform.md): Qt serves
-    // all five — ONE implementation on every OS. The native threading adapter
-    // remains only for what Qt has no API for (naming, affinity, priority).
+    // THE PLATFORM SERVICES (docs/platform/qt_first_platform.md): the SAME Qt classes as Windows and macOS
+    // for every service Qt can answer. What is left native is what Qt has no API for: thread naming /
+    // affinity / priority, the battery (/sys), the CPU model / GPU / RAM, and whether a firewall is running.
     PlatformPaths paths_;
     LinuxThreading nativeThreading_;
     PlatformThreading threading_{nativeThreading_};
@@ -52,24 +49,21 @@ private:
     PlatformLibrary library_;
     PlatformLocale locale_;
     TimerImpl timer_;
-    LinuxProcess process_;
-    LinuxMonitor monitor_;
+    QtProcess process_;       // child processes through QProcess
+    QtMonitor monitor_;       // QScreen, keyed by the connector ("eDP-1")
     QtAudioDevices audio_;
-    LinuxVideo video_;
-    LinuxNetwork nativeNetwork_;
-    QtNetwork network_{nativeNetwork_};
+    QtVideoDevices video_;    // cameras and screen capture through Qt Multimedia
+    LinuxFirewall firewall_;  // is ufw / firewalld running? (the one network question Qt cannot answer)
+    QtNetwork network_{&firewall_};
     LinuxPower power_;
-    QtClipboard clipboard_;   // QClipboard on the GUI thread (was xclip / wl-paste command lines)
+    HwinfoProbe sensors_;     // GPU load (and any battery the /sys read missed); a stub without hwinfo
+    QtClipboard clipboard_;   // QClipboard on the GUI thread
     LinuxEnvironment nativeEnvironment_;
     QtEnvironment environment_{nativeEnvironment_};
-    LinuxInput nativeInput_;
-    QtInput input_{nativeInput_};
-    // File pickers: Qt's platform-theme dialogs first (nothing to install), zenity/kdialog as the fallback.
-    LinuxDialogs nativeDialogs_;
-    QtDialogs dialogs_{&nativeDialogs_, [this] { return nativeDialogs_.Supported(); }};
-    LinuxNotifications nativeNotifications_;
-    QtNotifications notifications_{nativeNotifications_};
-    PosixSocketFactory sockets_;
+    QtInput input_;           // keyboards, mice, touch and pens from QInputDevice
+    QtDialogs dialogs_;       // the desktop's own pickers through Qt's platform theme (portal / GTK / KDE)
+    QtNotifications notifications_;   // the tray icon's message (freedesktop notifications)
+    SocketFactory sockets_;   // the same BSD-socket class on every OS (common/Socket.hpp)
 
     std::string lastMonitorIds_;              // for hot-plug change detection
     std::optional<PowerInfo> lastPower_;      // for power-change events

@@ -1,7 +1,7 @@
 import QtQuick
 import VGRPresenterUI
 
-// THE TWO GATES EVERY OUTPUT PICTURE PASSES — ONE RULE, shared by the monitor tile (OutputMonitorTile)
+// THE GATES EVERY OUTPUT PICTURE PASSES — ONE RULE, shared by the monitor tile (OutputMonitorTile)
 // and the output window (OutputWindow), exactly as EmptyFrameState holds what an empty frame is.
 //
 // A file reaches an output only when BOTH hold: the output is switched on, and the board's own M switch
@@ -32,6 +32,20 @@ QtObject {
     // An output nobody can name is not one whose overlays we can switch off: hide nothing.
     property bool overlaysOn: true
 
+    // The Dynamic shows card's wire to this output (the engine's own frames follow the same switch).
+    property bool dynamicOn: true
+    // (the last answer, so the same picture comes back as the same object)
+    readonly property var held: ({ from: null, to: null })
+    function admit(composed) {
+        if (root.dynamicOn || !composed || composed.showCategory !== "Dynamic shows")
+            return composed
+        if (root.held.from !== composed) {
+            root.held.from = composed
+            root.held.to = Object.assign({}, composed, { blocks: [], blockCount: 0, title: "", body: "" })
+        }
+        return root.held.to
+    }
+
     function refresh() {
         const name = String(root.outputName)
         // A SWITCHED-OFF OUTPUT RECEIVES NOTHING: the Media layer is only half the answer, the row being
@@ -40,6 +54,9 @@ QtObject {
         const media = root.outputEnabled && name !== ""
                       && RoutingService.mediaRouteStateForName(name) === "ok"
         const overlays = name === "" || RoutingService.outputShowsOverlaysForName(name)
+        const dynamic = name === "" || RoutingService.outputShowsDynamicForName(name)
+        if (dynamic !== root.dynamicOn)
+            root.dynamicOn = dynamic
         if (media !== root.mediaOpen)
             root.mediaOpen = media
         if (overlays !== root.overlaysOn)

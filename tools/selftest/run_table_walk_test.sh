@@ -76,14 +76,16 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 BUILD="${SELFTEST_BUILD_DIR:-$ROOT/build}"
 APP="appVGRPresenterUI.exe"
 LOG="$BUILD/table_walk_test.log"
-WAIT_SECS="${1:-120}"
+# Ends as soon as the scenario says done; the limit only has to outlast a COLD open of the Table (85 s measured
+# right after a build, when the file cache is empty) plus the walk itself (~60 s).
+WAIT_SECS="${1:-300}"
 QUERY="${2:-47-1100X}"
 if [ -d /c/msys64/ucrt64/bin ]; then
     MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 else
     MINGW_BIN="${MINGW_BIN:-C:/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-C:/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-C:/Qt/6.12.1/mingw_64/bin}"
 fi
 
 . "$HERE/../agent_env.sh"
@@ -373,6 +375,8 @@ while IFS= read -r line; do
     else
         while IFS= read -r tl; do
             [ -n "$tl" ] || continue
+            # a switched-off or sound-only output draws no walk by design (Main.qml marks it off=yes)
+            case "$tl" in *" off=yes"*) continue ;; esac
             TILE_READS=$((TILE_READS + 1))
             # the one field with spaces in it: cut between its own quotes
             TILE_TEXT=""

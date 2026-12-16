@@ -14,7 +14,7 @@
 // been captured parked in, among others,
 //
 //   TelemetryService::poll -> WindowsPlatform::Sample -> GetIfTable2 (kernel)
-//   EngineBridge::pumpMeterSnapshot -> WindowsAudio::InputLevels (mutex)
+//   EngineBridge::pumpMeterSnapshot -> IAudio::InputLevels (mutex)
 //   SettingsService::setValue -> AppSettings::Set -> ApplyToEngine ->
 //       AdaptiveRuntime::ApplyOptimization (mutex)
 //   EngineBridge::write -> Logger::Log
@@ -104,7 +104,7 @@ const HARD = [
   // ---- The platform layer: unbounded OS waits ------------------------------
   [/\bbps::platform::/, "PAL call"],
   [/\bPlatformAccessor\b/, "PAL accessor"],
-  [/\b(WindowsPlatform|WindowsAudio|WindowsVideo|WindowsDisplay)\b/, "Windows PAL"],
+  [/\b(WindowsPlatform|WindowsDisplay|QtVideoDevices|QtAudioDevices)\b/, "Windows PAL"],
   [/\b(WaitForSingleObject|WaitForMultipleObjects|MsgWaitForMultipleObjects)\s*\(/, "Win32 wait"],
   [/\b(SleepEx|Sleep|msleep|usleep|std::this_thread::sleep_for)\s*\(/, "sleep"],
   [/\b(ReadFile|WriteFile|DeviceIoControl|GetIfTable2?|GetSystemTimes|Thread32Next|NsiAllocateAndGetTable)\s*\(/, "OS enumeration"],
@@ -138,14 +138,12 @@ const SOFT = [
   //     Each used to reach the PAL or the disk on the caller's thread; none does
   //     now, and the exemptions are the PROOF of the work, not a substitute for
   //     it:
-  //       - `previewFailure` asked the video PAL why a tap died, and
-  //         `WindowsVideo::PreviewFailure` took the tap table's mutex — the same
-  //         one a capture worker holds while it opens, closes or publishes a
-  //         frame. It now `try_lock`s that table and, when a worker holds it,
-  //         repeats the last answer read for that tap, keyed by a table
-  //         GENERATION bumped on every tap add/erase (the audio meter's reader
-  //         contract, §3.1 of docs/gui_thread_audit.md). No wait, and no stale
-  //         answer: an answer from another generation is dropped.
+  //       - `previewFailure` asked the video PAL why a tap died, and the old
+  //         Windows adapter's `PreviewFailure` took the tap table's mutex — the
+  //         same one a capture worker held while it opened, closed or published
+  //         a frame. The Qt adapter (`QtVideoDevices`, every OS since the Qt 6.12
+  //         migration) holds that mutex for bookkeeping only: the frame copy and
+  //         the JPEG encode run outside it, so the read never waits on a frame.
   //       - `inputSourceReachable` asked the filesystem whether a "media" label
   //         (a file path) still exists — on a share that has gone away, the whole
   //         SMB timeout, per card, per binding evaluation. That question is now

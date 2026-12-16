@@ -79,6 +79,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+; NDI ON EVERY NETWORK (on by default): Windows' own "allow this app?" question usually ends with the app allowed on
+; PRIVATE networks only. A WiFi Windows has not seen before (another router, or the same router's other band: 2.4 ↔
+; 5 GHz) comes up PUBLIC, and there the firewall silently blocks the NDI outputs — no other computer finds them, and
+; restarting the app changes nothing. This adds one inbound rule for the app on every network type (one admin prompt);
+; the uninstaller takes it away.
+Name: "ndifirewall"; Description: "Let NDI outputs reach other computers on any network (asks for administrator permission once)"; GroupDescription: "Network:"
 ; CLEAN REINSTALL (off by default): an old settings / kernel / library / cache folder left by an earlier
 ; build can make an installed app behave differently from a fresh one, in ways nobody can explain
 ; (a control that works on one laptop and does nothing on another). Ticking this ERASES everything the
@@ -98,6 +104,9 @@ Name: "freshstart"; Description: "Clean reinstall: erase ALL old VGRPresenter ap
 ; and the user's data (which never lives here) are untouched.
 [InstallDelete]
 Type: files;          Name: "{app}\*.dll"
+; The flag that turns full debug logging on: a build made with --quiet does not ship it, so an older debug install's
+; copy has to go. (This section runs before [Files], so a debug build puts it straight back.)
+Type: files;          Name: "{app}\assets\debug-logging.flag"
 Type: filesandordirs; Name: "{app}\qml"
 Type: filesandordirs; Name: "{app}\qmltooling"
 Type: filesandordirs; Name: "{app}\platforms"
@@ -150,7 +159,15 @@ Root: HKCU; Subkey: "Software\Classes\VGRPresenter.Show\DefaultIcon"; ValueType:
 Root: HKCU; Subkey: "Software\Classes\VGRPresenter.Show\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\appVGRPresenterUI.exe"" ""%1"""
 
 [Run]
+; (delete first, so a reinstall never leaves two copies of the rule)
+Filename: "{cmd}"; Parameters: "/c netsh advfirewall firewall delete rule name=""VGR Presenter (NDI)"" & netsh advfirewall firewall add rule name=""VGR Presenter (NDI)"" dir=in action=allow program=""{app}\appVGRPresenterUI.exe"" enable=yes profile=any"; Verb: "runas"; Flags: shellexec runhidden waituntilterminated; StatusMsg: "Letting NDI outputs through the Windows firewall..."; Tasks: ndifirewall
+; The first start used to build the Bibles' and The Table's caches while the operator waited: build them now, from the
+; data on THIS computer (fresh or upgraded). No window; the app gives up on its own after 3 minutes.
+Filename: "{app}\appVGRPresenterUI.exe"; Parameters: "--prepare"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; StatusMsg: "Preparing the libraries for the first start..."
 Filename: "{app}\appVGRPresenterUI.exe"; Description: "{cm:LaunchProgram,VGRPresenter}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{cmd}"; Parameters: "/c netsh advfirewall firewall delete rule name=""VGR Presenter (NDI)"""; Verb: "runas"; Flags: shellexec runhidden waituntilterminated; RunOnceId: "RemoveNdiFirewallRule"; Tasks: ndifirewall
 
 [UninstallDelete]
 ; Nothing: the install dir is removed by the uninstaller; user data lives in

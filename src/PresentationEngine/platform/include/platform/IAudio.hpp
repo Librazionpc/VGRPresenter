@@ -65,6 +65,11 @@ public:
         uint8_t channelCount = 0;    // 0 = no tap / no data yet ("no signal")
         uint32_t sampleRateHz = 0;
         uint64_t framesCaptured = 0; // monotonic sample frames since Start
+        // DROPPED / STARVED, monotonic since Start: frames the capture side had no room for (nobody read the ring in time)
+        // and frames a reader asked for that were not there yet (the sound had a hole). Both stay 0 on a healthy tap; a
+        // stress run reads their deltas to say whether an audio bus skipped.
+        uint64_t framesDropped = 0;
+        uint64_t framesStarved = 0;
         ChannelLayout layout = ChannelLayout::None;
         float peaks[kMaxInputMeterChannels] = {};
         float rms[kMaxInputMeterChannels] = {};

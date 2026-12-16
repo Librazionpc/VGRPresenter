@@ -90,71 +90,17 @@ QtObject {
         ? "image://videopreview/" + encodeURIComponent(root.videoLabel) + "?n=" + LiveOutputService.inputRev
         : ""
 
-    // ---- the light ---------------------------------------------------------
+    // ---- the light: SourceHealth decides, this only says what it is about ----
     readonly property string status: {
         Deps.on(root.rev)
-        void root.tick
-        Deps.on(LiveOutputService.inputRev)
-        if (root.sourceMode) {
-            const audio = root.sourceKind === "audio"
-            const label = audio
-                ? (root.sourceRowData.sublabel !== undefined
-                   ? String(root.sourceRowData.sublabel).trim() : "")
-                : root.videoLabel
-            const kind = audio ? "audio" : root.videoKind
-            if (label === "")
-                return "none"
-            if (!LiveOutputService.inputAvailable(label, kind))
-                return "offline"
-            return LiveOutputService.inputDelivery(label, kind) === "starved" ? "starved" : "connected"
-        }
-        if (root.busRow < 0)
-            return "none"
-        const audio = root.bus.routedAudioInputs !== undefined ? root.bus.routedAudioInputs : []
-        const video = root.bus.routedVideoSources !== undefined ? root.bus.routedVideoSources : []
-        // Only the kinds this bus's own type carries count as a connection.
-        const routedVideo = root.busType !== "audio" ? video.length : 0
-        const routedAudio = root.busType !== "video" ? audio : []
-        if (routedVideo === 0 && routedAudio.length === 0)
-            return "none"
-
-        let starved = false
-        if (routedVideo > 0) {
-            if (LiveOutputService.inputAvailable(root.videoLabel, root.videoKind)) {
-                if (LiveOutputService.inputDelivery(root.videoLabel, root.videoKind) === "starved")
-                    starved = true
-                else
-                    return "connected"
-            }
-        }
-        for (const r of routedAudio) {
-            const data = AudioInputListModel.getInput(r)
-            if (!data || data.sublabel === undefined)
-                continue
-            const label = String(data.sublabel)
-            if (LiveOutputService.inputAvailable(label, "audio")) {
-                if (LiveOutputService.inputDelivery(label, "audio") === "starved")
-                    starved = true
-                else
-                    return "connected"
-            }
-        }
-        if (starved)
-            return "starved"
-        return "offline"
+        Deps.on(root.tick)
+        Deps.on(SourceHealth.rev)
+        if (root.sourceMode)
+            return SourceHealth.sourceRow(root.sourceKind, root.sourceRow)
+        return root.busRow < 0 ? "none" : SourceHealth.bus(root.bus)
     }
-    readonly property color statusColor: root.status === "connected" ? Theme.success
-        : (root.status === "offline" || root.status === "starved") ? Theme.warning
-        : Theme.dangerLight
-    readonly property string statusText: root.sourceMode
-        ? (root.status === "connected" ? qsTr("device ready")
-           : root.status === "offline" ? qsTr("device not available")
-           : root.status === "starved" ? qsTr("source is not delivering")
-           : qsTr("no device"))
-        : root.status === "connected" ? qsTr("Bus connected")
-          : root.status === "offline" ? qsTr("Bus connected · source not available")
-          : root.status === "starved" ? qsTr("Bus connected · source is not delivering")
-          : qsTr("Bus not connected")
+    readonly property color statusColor: SourceHealth.color(root.status)
+    readonly property string statusText: SourceHealth.text(root.status, !root.sourceMode)
 
     // The row a STABLE bus id names, or -1 — what a canvas item carries in its
     // meta (ids survive renames and row moves; rows do not).

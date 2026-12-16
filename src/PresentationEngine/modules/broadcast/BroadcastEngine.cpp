@@ -534,6 +534,23 @@ std::vector<std::string> BroadcastEngine::ReceiverIds() const {
     return out;
 }
 
+Result<BroadcastReceiverId> BroadcastEngine::StartNdiAudioReceiver(std::string_view sourceName,
+                                                                  IBroadcastProvider::AudioSink sink) {
+    auto p = Find("ndi");
+    if (!p)
+        return Error::Make(Err::Broadcast_ProviderNotFound, kModule, "no NDI provider registered");
+    auto probe = p->Probe();   // OUTSIDE every lock — opens the SDK
+    if (!probe.ok() || probe.value() != ProviderState::Available)
+        return Error::Make(Err::Broadcast_ProviderNotFound, kModule, "the NDI runtime is not available");
+    return p->StartAudioReceiver(sourceName, std::move(sink));   // SDK call, lock-free
+}
+
+Result<void> BroadcastEngine::StopNdiAudioReceiver(std::string_view receiverId) {
+    auto p = Find("ndi");
+    if (!p) return Ok();
+    return p->StopAudioReceiver(receiverId);   // joins the receiver's thread, lock-free
+}
+
 // --- SDI -----------------------------------------------------------------------
 
 Result<std::vector<SdiDeviceInfo>> BroadcastEngine::EnumerateSdiDevices() {

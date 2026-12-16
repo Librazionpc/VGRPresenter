@@ -21,6 +21,9 @@ Rectangle {
     property string activeTab: "show"
     // Whether the Edit tab has anything to open (ViewTabs greys it when not).
     property bool editAvailable: true
+    // Only the title / menu row is shown (Settings is open): no Search, view tabs, Settings or GO LIVE. The height
+    // stays, so the page underneath does not move.
+    property bool menuOnly: false
     signal tabSelected(string tab)
     // The gear — the entry point to the Settings dialog (Main.qml owns the
     // dialog itself and shows it on this signal).
@@ -36,6 +39,7 @@ Rectangle {
         width: root.width
         height: root.tabRowHeight
         color: Theme.workspacePaneBg
+        visible: !root.menuOnly
     }
 
     Item {
@@ -60,6 +64,7 @@ Rectangle {
     Item {
         id: goLiveButton
         objectName: "selfTestGoLive"
+        visible: !root.menuOnly
         anchors.right: parent.right
         anchors.rightMargin: 12
         y: root.titleRowHeight + (root.tabRowHeight - height) / 2
@@ -132,6 +137,7 @@ Rectangle {
 
     ViewTabs {
         id: viewTabs
+        visible: !root.menuOnly
         // Second row, centred under the title bar (and vertically in the row).
         anchors.horizontalCenter: parent.horizontalCenter
         y: root.titleRowHeight + (root.tabRowHeight - height) / 2
@@ -153,6 +159,8 @@ Rectangle {
 
     Item {
         id: searchButton
+        objectName: "selfTestHeaderSearch"
+        visible: !root.menuOnly
         x: 12
         y: root.titleRowHeight + (root.tabRowHeight - height) / 2
         width: Math.max(searchLabel.implicitWidth, pillSearch.width) + 12
@@ -257,6 +265,7 @@ Rectangle {
     Item {
         id: settingsButton
         objectName: "selfTestSettingsTile"
+        visible: !root.menuOnly
         anchors.right: goLiveButton.left
         anchors.rightMargin: 18
         y: root.titleRowHeight + (root.tabRowHeight - height) / 2

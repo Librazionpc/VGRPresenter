@@ -18,6 +18,7 @@
 #include "services/ListVariableService.h"
 #include "services/QmlStrings.h"
 
+#include <algorithm>
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
@@ -239,6 +240,23 @@ void SettingsService::load()
         platform.Filesystem().Join(dataDir_, "settings.json"), baseline);
     if (auto loaded = settings_->Load(); !loaded.ok())
         report(tr("Your settings could not be read (%1). The defaults are in use.").arg(qstr(loaded.error().message)), QStringLiteral("warning"));
+    // Microphone and camera are off on a fresh install (Settings > Privacy & Sensors). A setup that already
+    // routes one from before that page existed keeps working: the grant is switched on once, and said so.
+    // Before ApplyToEngine below, so the first device open already sees it.
+    {
+        const std::vector<std::string> granted = settings_->SeedSensorGrantsOnce();
+        const bool mic = std::find(granted.begin(), granted.end(), "microphone") != granted.end();
+        const bool cam = std::find(granted.begin(), granted.end(), "camera") != granted.end();
+        if (mic || cam) {
+            const QString what = mic && cam ? tr("Microphone and camera access are")
+                               : mic        ? tr("Microphone access is")
+                                            : tr("Camera access is");
+            EventBus::instance().notify(
+                tr("%1 on, because your setup already uses them. You can change this in Settings › Privacy & Sensors.")
+                    .arg(what),
+                QStringLiteral("info"), tr("Privacy & Sensors"), QStringLiteral("privacy.grantsSeeded"));
+        }
+    }
 
     // The slides' {variable_<id>} tokens must draw from the stored list from the
     // first composition, before any Functions screen has been opened.
@@ -608,7 +626,7 @@ void SettingsService::applyEngineSettingsAsync()
                 QMetaObject::invokeMethod(this, [this, render] {
                     rendererInUse_ = render.active;
                     rendererOnGpu_ = render.active != QLatin1String("software") && render.active != QLatin1String("null")
-                                    && !render.active.isEmpty();   // "directx11" or "rhi": any GPU backend
+                                    && !render.active.isEmpty();   // "rhi": the GPU backend
                     if (render.wantGpu && !rendererOnGpu_)
                         report(tr("Hardware rendering is on, but no usable GPU was found — frames are drawn in software."),
                                QStringLiteral("warning"));

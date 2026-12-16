@@ -2052,13 +2052,16 @@ Rectangle {
             }
         }
         objectName: "selfTestCanvas"
-        x: root.slidePanelWidth + (root.centerRegionWidth - width * scale) / 2
-        y: (root.height - height * scale) / 2 + 72
+        // The stage is drawn as a 16:9 picture (StageGrid.aspect) like the screen it stands for: x by the fit scale,
+        // y by the same times StageGrid.yRatio (~0.991). Everything inside stays in stage units.
+        readonly property real pictureScaleX: root.canvasZoom * root.canvasFitScale
+        readonly property real pictureScaleY: root.canvasZoom * root.canvasFitScale * StageGrid.yRatio
+        x: root.slidePanelWidth + (root.centerRegionWidth - width * pictureScaleX) / 2
+        y: (root.height - height * pictureScaleY) / 2 + 72
         height: StageGrid.h
         width: StageGrid.w
         clip: true
-        transformOrigin: Item.TopLeft
-        scale: root.canvasZoom * root.canvasFitScale
+        transform: Scale { origin.x: 0; origin.y: 0; xScale: mCanvas.pictureScaleX; yScale: mCanvas.pictureScaleY }
         enabled: root.hasActiveSlide
         color: "#141519"
 
@@ -3029,8 +3032,8 @@ Rectangle {
     Rectangle {
         x: mCanvas.x
         y: mCanvas.y
-        width: mCanvas.width * mCanvas.scale
-        height: mCanvas.height * mCanvas.scale
+        width: mCanvas.width * mCanvas.pictureScaleX
+        height: mCanvas.height * mCanvas.pictureScaleY
         visible: !root.hasActiveSlide
         color: Qt.alpha(Theme.panelBg, 0.69)
 

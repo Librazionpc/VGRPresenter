@@ -12,6 +12,7 @@ public:
     int64_t NowNs() const override;
     int64_t WallClockMs() const override;
     void SleepMicros(int64_t micros) const override;
+    void RequestFineTimers(bool on) const override;
     ClockParts UtcNow() const override;
     ClockParts LocalNow() const override;
 };

@@ -73,6 +73,9 @@ public:
     Q_INVOKABLE void setEffectValue(const QString &key, qreal value);
     Q_INVOKABLE void setEqBand(int slot, qreal gainDb);
 
+    // The effect rack as it starts: everything off, the gain at 0 dB.
+    static QList<AudioEffect> startingEffects();
+
     // Everything as one value, so a cancelled dialog can put it back.
     Q_INVOKABLE QVariantMap snapshot() const;
     Q_INVOKABLE void restore(const QVariantMap &saved);
@@ -99,10 +102,11 @@ private:
         QList<qreal> gains{1.0, 1.0};
         QList<qreal> trims{1.0, 1.0};
         QList<AudioEffect> effects;
+        // The speakers treat a file on air their own way (its per-source settings, MixService): it has to be mixed.
+        bool mediaShaped = false;
     };
 
     explicit SpeakerService(QObject *parent = nullptr);
-    static QList<AudioEffect> startingEffects();
     void edited();
     void write();
 

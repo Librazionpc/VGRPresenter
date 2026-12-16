@@ -23,6 +23,17 @@ Item {
 
     // ---- what is selected ----------------------------------------------------
     property string selection: "all"   // "all" | "unlabeled" | a category's id
+    // The shipped Buses category sits under All / Unlabeled as a fixed row (null where the library has none), and the
+    // list below holds the rest.
+    readonly property var busesCategory: {
+        const list = service ? service.categories : []
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i].id === "buses")
+                return list[i]
+        }
+        return null
+    }
+    readonly property var listedCategories: (service ? service.categories : []).filter((c) => c.id !== "buses")
     readonly property bool categorySelected: selection !== "all" && selection !== "unlabeled"
 
     // ---- WHERE THE GRID WAS LEFT (user call: "make the app remember its state and
@@ -320,6 +331,22 @@ Item {
                 selected: root.selection === "unlabeled"
                 onClicked: root.selection = "unlabeled"
             }
+            // The Buses templates ship with the app and stay: a fixed row like Unlabeled, not one of the user's
+            // categories (the template library only; the overlay library has none).
+            SidebarRow {
+                objectName: "selfTestDesignRow_buses"
+                visible: root.busesCategory !== null
+                width: parent.width
+                icon: root.busesCategory ? root.busesCategory.icon : "layers"
+                label: root.busesCategory ? root.busesCategory.name : ""
+                count: root.busesCategory ? String(root.busesCategory.count) : ""
+                selected: root.busesCategory !== null && root.selection === root.busesCategory.id
+                onClicked: if (root.busesCategory) root.selection = root.busesCategory.id
+                onContextMenuRequested: (source, mx, my) => {
+                    if (root.busesCategory)
+                        root.openCategoryContextMenu(root.busesCategory, false, source, mx, my)
+                }
+            }
         }
 
         Text {
@@ -348,7 +375,7 @@ Item {
                 spacing: 2
 
                 Repeater {
-                    model: service.categories
+                    model: root.listedCategories
                     delegate: SidebarRow {
                         required property var modelData
                         objectName: "selfTestDesignRow_" + modelData.name

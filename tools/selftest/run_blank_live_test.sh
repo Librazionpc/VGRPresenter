@@ -84,10 +84,10 @@ ENGINE_LOG="$BUILD/logs/engine.log"
 WAIT_SECS="${1:-45}"
 if [ -d /c/msys64/ucrt64/bin ]; then
     MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 else
     MINGW_BIN="${MINGW_BIN:-C:/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-C:/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-C:/Qt/6.12.1/mingw_64/bin}"
 fi
 
 . "$HERE/../agent_env.sh"
@@ -266,8 +266,13 @@ while IFS= read -r line; do
     [ -z "$line" ] && continue
     d="$(printf '%s\n' "$line" | sed -n "s/.*backdrop layer \([0-9][0-9]*\) of \([0-9][0-9]*\) blocks.*/\1/p")"
     t="$(printf '%s\n' "$line" | sed -n "s/.*backdrop layer \([0-9][0-9]*\) of \([0-9][0-9]*\) blocks.*/\2/p")"
+    # "stage covered" is gone from the engine's line since the 2026-12-06 rule change (SceneBuilder::
+    # PlanBlockLayers: "THE DESIGN IS FINAL" — a block goes under the video only when its design says
+    # "underVideo": true, never because it covers the stage), so there is no slab-over-feed case left to
+    # judge: an older engine's line still carries it, a current one reads as "n/a" and only d/t are checked.
     c="$(printf '%s\n' "$line" | sed -n "s/.*stage covered: \(yes\|no\).*/\1/p")"
-    if [ -z "$d" ] || [ -z "$t" ] || [ -z "$c" ]; then
+    [ -z "$c" ] && c="n/a"
+    if [ -z "$d" ] || [ -z "$t" ] || [ "$d" -gt "$t" ]; then
         echo "== unparseable backdrop layer line: $line"
         echo "BLANK_LIVE: FAIL nopremise"
         exit 13
@@ -307,7 +312,9 @@ fi
 # feed — nothing buried, nothing to demote. Said out loud rather than passed
 # over in silence, so a machine whose active design cannot exercise the burying
 # case is visible in the verdict.
-if [ "$COVERING" = "0" ]; then
+if [ "$COVERED" = "n/a" ]; then
+    echo "NOTE: the engine no longer reports stage coverage (a block goes under the video only by its own underVideo flag)"
+elif [ "$COVERING" = "0" ]; then
     echo "NOTE: no content-phase design's paint reaches the stage, so this run did not exercise the slab-over-feed case"
 fi
 

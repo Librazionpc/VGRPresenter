@@ -7,7 +7,6 @@
 #include "modules/recording/QtRecordingContainer.hpp"
 #include "modules/recording/RecordingEngine.hpp"
 #include "modules/recording/RecordingPlugin.hpp"
-#include "modules/recording/WaveAudioContainer.hpp"
 
 #include <QAudioBuffer>
 #include <QAudioBufferOutput>
@@ -22,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <chrono>
 #include <filesystem>
@@ -827,22 +827,11 @@ void TestRecordingRealEncode() {
     }
 
     // ---- AUDIO PRESETS: audio-only files (WAV, M4A, MP3, FLAC) ---------------------------
-    // The portable WAV writer takes its rate from the output mix: run the mix for this part if nothing else has.
-    auto& playout = bps::audio::AudioEngine::Instance();
-    bool startedPlayout = false;
-    if (playout.MixFormat().rateHz == 0 && playout.Initialize().ok() && playout.Start().ok())
-        startedPlayout = true;
-    for (int wait = 0; wait < 40 && playout.MixFormat().rateHz == 0; ++wait)
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    const uint32_t mixRate = playout.MixFormat().rateHz;
+    // Every audio format, WAV included, is Qt's container (there is no hand-written WAV writer any more).
     for (const rk::ContainerKind audioKind : {rk::ContainerKind::WAV, rk::ContainerKind::M4A, rk::ContainerKind::MP3,
                                               rk::ContainerKind::FLAC}) {
         const std::string ext = rk::ToString(audioKind);
-        if (audioKind == rk::ContainerKind::WAV && mixRate == 0) {
-            std::printf("[real-encode] wav skipped: the output mix is not running\n");
-            continue;
-        }
-        if (audioKind != rk::ContainerKind::WAV && !can(audioKind)) {
+        if (!can(audioKind)) {
             std::printf("[real-encode] %s skipped: this machine has no encoder for it\n", ext.c_str());
             continue;
         }
@@ -857,20 +846,14 @@ void TestRecordingRealEncode() {
         p.audioBitrateKbps = 128;
         p.audioChannels = 2;
         const std::string path = (dir / ("tone." + ext)).string();
-        std::shared_ptr<rk::IRecordingContainer> container =
-            audioKind == rk::ContainerKind::WAV ? std::shared_ptr<rk::IRecordingContainer>(std::make_shared<rk::WaveAudioContainer>())
-                                                : rk::MakeQtRecordingContainer(audioKind);
+        std::shared_ptr<rk::IRecordingContainer> container = rk::MakeQtRecordingContainer(audioKind);
         auto opened = container->Open(p, path);
         CHECK(opened.ok());
         if (!opened.ok()) {
             std::printf("[real-encode] %s OPEN FAILED: %s\n", ext.c_str(), opened.error().message.c_str());
             continue;
         }
-        // THE WAV WRITER IS THE MIX'S, NOT THE TEST'S. Its Open takes the rate from the running output mix and it
-        // refuses a block at any other rate ("the mix changed rate during the recording"), so on a 44.1 kHz mix
-        // 48 kHz blocks failed every WAV check while the Qt-encoded files (which accept the test's rate) passed.
-        // Feed it the rate it opened with.
-        const uint32_t rate = audioKind == rk::ContainerKind::WAV ? mixRate : kRate;
+        const uint32_t rate = kRate;
         const size_t toneFrames = rate / 100;
         std::vector<float> tone(toneFrames * 2);
         double phase = 0.0;
@@ -909,8 +892,12 @@ void TestRecordingRealEncode() {
         CHECK(info.seconds > 2.5 && info.seconds < 3.6);
         CHECK(info.audioPeak > 0.1 && info.audioPeak < 0.5);
         if (audioKind == rk::ContainerKind::WAV) {
-            // Exactly the PCM that went in, behind a 44-byte header.
-            CHECK(size == 44u + static_cast<uint64_t>(300) * toneFrames * 4u);
+            // Qt writes uncompressed PCM: a RIFF/WAVE file at least as big as the samples that went in
+            // (16-bit stereo; Qt's header may be longer than the classic 44 bytes).
+            const std::vector<uint8_t> bytes = ReadAll(path);
+            CHECK(bytes.size() >= 12 && std::memcmp(bytes.data(), "RIFF", 4) == 0
+                  && std::memcmp(bytes.data() + 8, "WAVE", 4) == 0);
+            CHECK(size >= static_cast<uint64_t>(300) * toneFrames * 4u);
         }
         if (audioKind == rk::ContainerKind::M4A) {
             std::vector<std::string> boxes;
@@ -921,8 +908,4 @@ void TestRecordingRealEncode() {
         fs::remove(path, ec);
     }
     fs::remove_all(dir, ec);
-    if (startedPlayout) {
-        (void)playout.Stop();
-        (void)playout.Shutdown();
-    }
 }

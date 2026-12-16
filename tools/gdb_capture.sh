@@ -21,7 +21,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 GDB="${GDB_BIN:-/c/msys64/ucrt64/bin/gdb.exe}"
 MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 APP="appVGRPresenterUI.exe"
 
 [ -x "$GDB" ] || GDB="$(command -v gdb 2>/dev/null || echo "$GDB")"

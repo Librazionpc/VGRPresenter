@@ -126,9 +126,9 @@ never beside their `.cpp` (DoD §folder): `core/include/core/`,
 - **Backends**: the OS-generic services are implemented once, with Qt, in `platform/qt/`
   (`QtFilesystem`, `QtPaths`, `QtLocale`, `QtLibrary`, `QtThreading`) — there is no
   per-OS paths/locale/library class any more. `platform/common/` keeps only the Qt-free
-  pieces (`TimerImpl` on `std::chrono`, `PosixSocket`); the Linux backend
-  (`platform/linux/`) reads `/proc`, `/sys`, ALSA PCM streams, `getifaddrs`,
-  `/proc/bus/input/devices`, clipboard tools and desktop tools (zenity/notify-send).
+  pieces (`TimerImpl` on `std::chrono`, `Socket`); the Linux backend
+  (`platform/linux/`) reads `/proc` and `/sys` (CPU, GPU, RAM, battery, counters) and
+  asks ufw / firewalld whether a firewall runs; everything else is the shared Qt classes.
   The **Windows backend (`platform/windows/`) covers every device and display
   subsystem** (Win32, Winsock, Common Item Dialog, …); macOS has no backend — a port
   is the device adapters only, since Qt already serves everything generic.
@@ -175,7 +175,7 @@ Every manager — core or planned — implements the same interface (see
 | Managers | Logger, Configuration, Memory, Plugin, Module | `core/` |
 | Managers (v1) | Display, Renderer, Assets, Drivers, Database | `core/display`, `core/rendering`, `core/assets`, `core/drivers`, `core/database` |
 | Feature modules | Presentation (reference module), Songs, Media | `modules/presentation/`, `modules/songs/`, `modules/media/` |
-| Content & Assets (Phase 3) | CAMS: ContentManager facade, AssetDatabase, AssetRegistry, AssetCache, AssetLoader, ImportManager (IImporter), ExportManager (IExporter), AssetIndexer, AssetWatcher, AssetValidator, AssetSerializer, AssetCompressor, ThumbnailManager, VFS (Disk/Memory/Zip) | `modules/content/`, `modules/include/modules/content/` |
+| Content & Assets (Phase 3) | CAMS: ContentManager facade, AssetDatabase, AssetRegistry, AssetCache, AssetLoader, ImportManager (IImporter), ExportManager (IExporter), AssetIndexer, AssetValidator, AssetSerializer, AssetCompressor, ThumbnailManager, VFS (Disk/Memory/Zip) | `modules/content/`, `modules/include/modules/content/` |
 | Notifications (Phase 4) | NotificationService facade (Factory → Rules → Queue → Manager → Providers), NotificationManager, NotificationQueue, NotificationScheduler, NotificationHistory, NotificationRules, NotificationFactory, Console/Center/StatusBar providers | `modules/notification/`, `modules/include/modules/notification/` |
 | Project & Data (Phase 4) | DataManager facade + ProjectManager, ProjectRegistry, WorkspaceManager, DocumentManager (IDocumentHandler), UndoRedoManager, HistoryManager, SessionManager, SnapshotManager, RecoveryManager, BackupManager, PackageManager, DependencyManager, ReferenceManager, RecentManager, FavoritesManager, TemplateManager, ProfileManager | `modules/project/`, `modules/include/modules/project/` |
 | Adaptive Runtime (Phase 5) | AdaptiveRuntime facade (heartbeat: Collect → Analyze → Optimize) + HardwareProfiler, CapabilityDetector, PerformanceProfiler, FeatureManager (ModuleContract), UserModeManager, ResourceBudgetManager, RuntimeOptimizer (the question-set brain), Power/Thermal/MemoryPressure/GPU managers, UsageLearningEngine, SmartCacheManager, StartupOptimizer, RecommendationEngine | `modules/adaptive/`, `modules/include/modules/adaptive/` |
@@ -200,8 +200,9 @@ phase **no module accesses files directly** — everything goes through the
   registered, never coded into CAMS), `ExportManager` (IExporter registry),
   `AssetValidator`, `AssetSerializer` (JSON, schema version + migration),
   `AssetCompressor` (stored/RLE).
-- **Discovery**: `AssetWatcher` (TaskScheduler heartbeat poll → `content.asset_*`
-  events + DB sync), `AssetIndexer` (inverted index: exact/partial/fuzzy + filters).
+- **Discovery**: the PAL's file watch (`IFilesystem::Watch`, a 250 ms stamp poll) handled by
+  `ContentManager::WatchRoot` → `content.asset_*` events + DB sync; `AssetIndexer`
+  (inverted index: exact/partial/fuzzy + filters).
 - **Transport**: Virtual File System — `DiskVfs` (PAL IFilesystem), `MemoryVfs`,
   `ZipVfs`/`ZipWriter` (stored-entry ZIP read/write; deflate/zstd future).
 

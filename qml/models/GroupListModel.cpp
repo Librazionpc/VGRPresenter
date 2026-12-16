@@ -1,6 +1,7 @@
 #include "GroupListModel.h"
 
 #include "models/OutputListModel.h"
+#include "services/DesignLibraryService.h"
 #include "services/EngineBridge.h"
 #include "modules/project/GroupStore.hpp"
 
@@ -241,6 +242,8 @@ void GroupListModel::setTemplate(int index, const QString &templateId)
         return;
     const QString trimmed = templateId.trimmed();
     if (m_groups[index].templateId == trimmed)
+        return;
+    if (!TemplateLibraryService::instance().accept(trimmed, QStringLiteral("shows")))
         return;
     m_groups[index].templateId = trimmed;
     const QModelIndex changed = this->index(index);

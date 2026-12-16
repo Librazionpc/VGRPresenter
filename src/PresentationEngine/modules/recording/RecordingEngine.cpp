@@ -6,7 +6,6 @@
 #include "core/threading/QtThread.hpp"
 #include "modules/audio/AudioEngine.hpp"
 #include "modules/production/ProductionEngine.hpp"
-#include "modules/recording/WaveAudioContainer.hpp"
 #include "modules/recording/QtRecordingContainer.hpp"   // every OS: files written through Qt Multimedia
 #include "modules/rendering/RenderEngine.hpp"
 #include "modules/rendering/RenderOutputs.hpp"
@@ -186,12 +185,9 @@ Result<void> RecordingEngine::Initialize() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (initialized_.load()) return Ok();   // lost the race; other caller finished
 
-    containers_.emplace(ContainerName(ContainerKind::WAV),
-                        []() -> std::shared_ptr<IRecordingContainer> {
-                            return std::make_shared<WaveAudioContainer>();
-                        });
-    // Everything else the Qt backend can encode on this machine: MP4 / MKV / MOV / WebM video, and the
-    // compressed audio formats. The list a preset can pick from is the list that works here.
+    // Every container is Qt's (one encoder path on every OS, WAV included): MP4 / MKV / MOV / WebM video and
+    // WAV / M4A / MP3 / FLAC audio, as far as the Qt backend can encode them on this machine. The list a
+    // preset can pick from is the list that works here; with no Qt media backend there is no recording.
     for (const ContainerKind kind : qtContainers) {
         containers_.emplace(ContainerName(kind), [kind]() -> std::shared_ptr<IRecordingContainer> {
             return MakeQtRecordingContainer(kind);

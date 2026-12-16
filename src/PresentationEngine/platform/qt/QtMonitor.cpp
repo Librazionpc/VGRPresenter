@@ -1,6 +1,7 @@
 #include "platform/qt/QtMonitor.hpp"
 
 #include "core/logging/Logger.hpp"
+#include "platform/qt/QtScreens.hpp"
 
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -28,8 +29,10 @@ struct QtMonitor::State {
 namespace {
 MonitorInfo Describe(const QScreen* screen, const QScreen* primary) {
     MonitorInfo m;
-    m.id = screen->name().toStdString();   // "\\.\DISPLAY1" on Windows, "eDP-1" on Linux
-    m.name = m.id;
+    // The output windows' own key for this display (QtScreens.hpp): the model name on Windows ("DELL
+    // P2422H", + its serial or place when two share it), the connector on Linux ("eDP-1").
+    m.id = qtscreens::Key(screen).toStdString();
+    m.name = qtscreens::ModelName(screen).toStdString();
     // Qt keeps a screen's ORIGIN in device pixels and scales only its size, so the real pixel
     // rectangle is the origin as given and the size multiplied back by the device pixel ratio.
     const QRect g = screen->geometry();
@@ -91,12 +94,16 @@ private:
 };
 } // namespace
 
-QtMonitor::QtMonitor(const IMonitor* native) : native_(native), state_(std::make_shared<State>()) {}
+QtMonitor::QtMonitor() : state_(std::make_shared<State>()) {
+    // The platform is built on the interface thread once the application exists (Kernel boot), so the
+    // watcher starts — and publishes — right here: the very first Enumerate() already answers.
+    EnsureWatcher();
+}
 
 QtMonitor::~QtMonitor() = default;
 
 // Starts the watcher once a QGuiApplication exists. Never blocks: from another thread the creation
-// is queued to the interface thread and this call answers from the native adapter meanwhile.
+// is queued to the interface thread and this call answers with the last snapshot meanwhile.
 void QtMonitor::EnsureWatcher() const {
     auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance());
     if (!app || QCoreApplication::closingDown())
@@ -122,12 +129,12 @@ bool QtMonitor::WatchingScreens() const {
 
 std::vector<MonitorInfo> QtMonitor::Enumerate() const {
     EnsureWatcher();
+    std::vector<MonitorInfo> screens;
     {
         std::lock_guard<std::mutex> lock(state_->mutex);
-        if (state_->published)
-            return state_->screens;
+        screens = state_->screens;
     }
-    return native_ ? native_->Enumerate() : std::vector<MonitorInfo>{};
+    return screens;   // empty until the watcher has published (no QGuiApplication yet: a headless run)
 }
 
 Result<MonitorInfo> QtMonitor::Primary() const {
@@ -135,7 +142,12 @@ Result<MonitorInfo> QtMonitor::Primary() const {
     for (const MonitorInfo& m : monitors)
         if (m.primary) return m;
     if (!monitors.empty()) return monitors.front();
-    return Error::Make(Err::NotFound, "Monitor", "no monitors connected");
+    // An empty list has two causes and they are not the same answer: a headless session (a CI run, an SSH box,
+    // no compositor) has no display at all, while a watcher that has not published yet will answer on the next
+    // call. Callers that need to tell them apart ask WatchingScreens().
+    if (!WatchingScreens())
+        return Error::Make(Err::NotFound, "Monitor", "the display list is not ready yet");
+    return Error::Make(Err::NotFound, "Monitor", "no display is connected (headless session)");
 }
 
 std::string QtMonitor::DefaultMonitorId() const {

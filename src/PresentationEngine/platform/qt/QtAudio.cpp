@@ -1,4 +1,5 @@
 #include "platform/qt/QtMediaDevices.hpp"
+#include "platform/sensors/SensorsPolicy.hpp"
 
 #include <QAudioDevice>
 #include <QAudioBuffer>
@@ -73,6 +74,8 @@ struct CaptureTap {
     std::atomic<uint64_t> written{0};
     std::atomic<uint64_t> read{0};
     std::atomic<uint64_t> frames{0};
+    std::atomic<uint64_t> dropped{0};   // frames the ring had no room for
+    std::atomic<uint64_t> starved{0};   // frames a reader asked for that were not there yet
     std::atomic<uint8_t> meterChannels{0};
     std::array<std::atomic<float>, kMaxChannels> peaks{};
     std::array<std::atomic<float>, kMaxChannels> rms{};
@@ -147,6 +150,8 @@ void CaptureSamples(const std::shared_ptr<CaptureTap>& tap, QSpan<const Sample> 
     if (toWrite != 0) {
         tap->written.store(write + toWrite, std::memory_order_release);
     }
+    if (toWrite < frameCount)
+        tap->dropped.fetch_add(frameCount - toWrite, std::memory_order_relaxed);
     for (size_t channel = 0; channel < channels; ++channel) {
         tap->peaks[channel].store(peak[channel], std::memory_order_relaxed);
         tap->rms[channel].store(frameCount == 0 ? 0.0f : static_cast<float>(
@@ -181,6 +186,11 @@ struct QtAudioDevices::State {
         Result<void> StartInput(uint32_t id, const QAudioDevice& device, QAudioFormat format,
                                 const std::shared_ptr<CaptureTap>& tap)
         {
+            // Settings > Privacy & Sensors: a microphone is opened only with the operator's grant. Nothing is
+            // created, so the OS never sees this app take the input.
+            if (!SensorsPolicy::Instance().Microphone())
+                return Error::Make(Err::Unsupported, "Audio",
+                                   "the microphone is switched off in Settings > Privacy & Sensors");
             if (inputs_.contains(id)) return Ok();
             if (!device.isFormatSupported(format))
                 return Error::Make(Err::Unsupported, "Audio",
@@ -556,6 +566,8 @@ IAudio::InputMeterLevels QtAudioDevices::InputLevels(uint32_t deviceId)
     levels.channelCount = tap->meterChannels.load(std::memory_order_acquire);
     levels.sampleRateHz = tap->rate.load(std::memory_order_acquire);
     levels.framesCaptured = tap->frames.load(std::memory_order_relaxed);
+    levels.framesDropped = tap->dropped.load(std::memory_order_relaxed);
+    levels.framesStarved = tap->starved.load(std::memory_order_relaxed);
     levels.layout = InputMeterLevels::LayoutFor(levels.channelCount);
     for (size_t i = 0; i < levels.channelCount; ++i) {
         levels.peaks[i] = tap->peaks[i].load(std::memory_order_relaxed);
@@ -611,6 +623,8 @@ size_t QtAudioDevices::ReadTapAudio(uint32_t deviceId, float* dst, size_t frames
                     dst + frame * channels);
     }
     tap->read.store(read + count, std::memory_order_release);
+    if (count < frames)
+        tap->starved.fetch_add(frames - count, std::memory_order_relaxed);
     return count;
 }
 

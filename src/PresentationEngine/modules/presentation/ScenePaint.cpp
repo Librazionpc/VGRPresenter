@@ -825,8 +825,10 @@ void ForgetSceneState(rendering::RenderEngine& engine, const std::string& sceneI
 }
 
 void AddCompositorLayers(rendering::RenderEngine& engine, const std::string& sceneId,
-                         const rendering::Size& size, bool showOverlay, bool showMedia) {
-    const auto taken = presentation::CompositorState::Instance().GetTakenInput();
+                         const rendering::Size& size, bool showOverlay, bool showMedia, bool showInput) {
+    // Not wired to this output: the same as no input taken, which also clears a picture already on the scene.
+    const auto taken = showInput ? presentation::CompositorState::Instance().GetTakenInput()
+                                 : presentation::CompositorState::TakenInput{};
     rendering::SharedRgbaImage takenImg;
     int takenW = 0, takenH = 0;
     uint64_t takenSeq = 0;

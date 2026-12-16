@@ -67,6 +67,7 @@ struct OutputItem
     QString videoMode = QStringLiteral("direct");
     bool showOverlay = false;
     bool showMedia = false;
+    bool showDynamic = true;   // the Dynamic shows card's wire (on unless cut)
     QString mediaFit = QStringLiteral("contain");
     QString audioDevice;
     // REC / STREAM rows: the stable id of the recording / streaming preset this
@@ -118,6 +119,7 @@ public:
         MediaGateRole,
         PausedRole,
         DraftRole,
+        DynamicGateRole,
     };
     Q_ENUM(Role)
 
@@ -211,6 +213,7 @@ public:
     void presetChanged(const QString &presetId);
     Q_INVOKABLE void setShowOverlay(int index, bool on);
     Q_INVOKABLE void setShowMedia(int index, bool on);
+    Q_INVOKABLE void setShowDynamic(int index, bool on);
     void setRoutedVideoBuses(const QVector<int> &busNumberByRow,
                              const QVector<QVector<int>> &wiredByRow);
 
@@ -234,6 +237,7 @@ signals:
     // Emitted after the roster is persisted and the engine's output styles
     // are pushed, so live output feeds can safely resolve newly added rows.
     void outputRosterChanged();
+    void videoGateChanged();
     // An NDI output was switched on or off. The NDI sender for that name is rebuilt on EVERY
     // such change (LiveOutputService::restartNdiOutput), so a sender that has stopped being
     // discovered or has stopped carrying frames is replaced by a fresh one when the output is
@@ -278,6 +282,18 @@ public:
 
     Q_INVOKABLE bool hasOwnPass(int row) const;
 
+    // WHAT VIDEO EACH OUTPUT MAY SHOW — the board's video wires (see videoInputAllowed). Bindings re-ask on the
+    // revision.
+    Q_PROPERTY(int videoGateRevision READ videoGateRevision NOTIFY videoGateChanged)
+    int videoGateRevision() const { return videoGateRevision_; }
+    bool videoInputAllowed(int row, const QString &label) const;
+    Q_INVOKABLE bool videoInputAllowedForName(const QString &name, const QString &label) const;
+    Q_INVOKABLE QVariantList videoBusesForName(const QString &name) const;
+    // The style the reading walk measures its lines against: the selected output's, else the first styled one.
+    QString referenceStyleId() const;
+    // The styles the switched-on outputs draw with.
+    QStringList styleIdsInUse() const;
+
     int routedVideoBus(int row) const;
 
     QString frameBufferFor(int row) const;
@@ -316,6 +332,12 @@ private:
     static QPointer<StyleListModel> s_adoptedStyleRoster;
     QMetaObject::Connection styleRosterConn_;
     bool styleRosterConnected_ = false;
+    int videoGateRevision_ = 0;
+    bool videoGateConnected_ = false;
+    void connectVideoGate();
+    void videoGateMoved();
+    // There is always a selected output: `preferred` when it can be, else the first that can.
+    void ensureActive(int preferred);
     // styleId -> the layout line. Building it bakes the style's whole spec (templates and all), and getOutput() is read for
     // every output on every poll tick — uncached it froze the interface thread for seconds. Dropped on any roster change.
     mutable QHash<QString, QString> styleLayoutCache_;

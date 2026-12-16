@@ -4,19 +4,16 @@
 #include "platform/PlatformServices.hpp"
 #include "platform/common/Timer.hpp"
 #include "platform/windows/WindowsThreading.hpp"
-#include "platform/windows/WindowsProcess.hpp"
-#include "platform/windows/WindowsMonitor.hpp"
-#include "platform/windows/WindowsAudio.hpp"
-#include "platform/windows/WindowsVideo.hpp"
-#include "platform/windows/WindowsNetwork.hpp"
+#include "platform/qt/QtProcess.hpp"
+#include "platform/qt/QtMonitor.hpp"
+#include "platform/qt/QtMediaDevices.hpp"   // audio AND video are Qt Multimedia's on every OS
+#include "platform/windows/WindowsFirewall.hpp"
 #include "platform/windows/WindowsPower.hpp"
 #include "platform/qt/QtClipboard.hpp"
 #include "platform/qt/QtComposed.hpp"
 #include "platform/windows/WindowsEnvironment.hpp"
-#include "platform/windows/WindowsSocket.hpp"
-#include "platform/windows/WindowsInput.hpp"
-#include "platform/windows/WindowsDialogs.hpp"
-#include "platform/windows/WindowsNotifications.hpp"
+#include "platform/common/Socket.hpp"
+#include "platform/qt/QtDialogs.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -60,22 +57,29 @@ private:
     PlatformLibrary library_;
     PlatformLocale locale_;
     TimerImpl timer_;
-    WindowsProcess process_;
-    WindowsMonitor monitor_;
-    WindowsAudio audio_;
-    WindowsVideo video_;
-    WindowsNetwork nativeNetwork_;
-    QtNetwork network_{nativeNetwork_};
+    QtProcess process_;   // child processes through QProcess (the same class on every OS)
+    // DISPLAYS ARE QT'S (QScreen), keyed exactly like the HDMI output windows. No Win32 display list.
+    QtMonitor monitor_;
+    // AUDIO IS QT'S, as on macOS and Linux: one adapter (capture, file decoding, stream taps, playback, output
+    // metering) for every OS. The native WASAPI / Media Foundation adapter was removed.
+    QtAudioDevices audio_;
+    // VIDEO IS QT'S TOO (docs/platform/qt612_migration.md, wave 1): cameras (QCamera), displays (QScreenCapture)
+    // and single windows (QWindowCapture), the same class as Linux and macOS. The Media Foundation / GDI
+    // adapter (WindowsVideo) was removed.
+    QtVideoDevices video_;
+    WindowsFirewall firewall_;   // the NDI firewall rule: the only network question Qt cannot answer
+    QtNetwork network_{&firewall_};
     WindowsPower power_;
     QtClipboard clipboard_;   // QClipboard (same class on every OS)
     WindowsEnvironment nativeEnvironment_;
     QtEnvironment environment_{nativeEnvironment_};
-    WindowsInput nativeInput_;
-    QtInput input_{nativeInput_};
-    WindowsDialogs dialogs_;
-    WindowsNotifications nativeNotifications_;
-    QtNotifications notifications_{nativeNotifications_};
-    WindowsSocketFactory sockets_;
+    QtInput input_;   // keyboards, mice, touch and pens from QInputDevice (no Windows lister)
+    // File pickers and message boxes from Qt's platform theme: on Windows that IS the system's own dialog
+    // (IFileDialog), the same one the COM adapter used to open by hand.
+    QtDialogs dialogs_;
+    // Desktop notifications are Qt's alone (the tray icon's message, the same class on every OS).
+    QtNotifications notifications_;
+    SocketFactory sockets_;   // the same BSD-socket class on every OS (common/Socket.hpp)
 
     std::string lastMonitorIds_;
     std::optional<PowerInfo> lastPower_;

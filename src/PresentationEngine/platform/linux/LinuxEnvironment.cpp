@@ -5,10 +5,8 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <thread>
 
 namespace bps::platform {
 
@@ -18,18 +16,6 @@ std::string FirstLine(std::string_view path) {
     std::string line;
     if (!std::getline(in, line)) return {};
     return line;
-}
-
-std::string PrettyOsName() {
-    std::ifstream os("/etc/os-release");
-    std::string line;
-    while (std::getline(os, line)) {
-        if (line.rfind("PRETTY_NAME=", 0) != 0) continue;
-        std::string v = line.substr(12);
-        if (v.size() >= 2 && v.front() == '"' && v.back() == '"') v = v.substr(1, v.size() - 2);
-        return v;
-    }
-    return "Linux";
 }
 
 std::string CpuModel() {
@@ -74,27 +60,6 @@ std::string GpuName() {
     return {};
 }
 
-std::string LangToTag(const char* lang) {
-    if (!lang || !*lang) return {};
-    std::string l = lang;
-    size_t dot = l.find('.');
-    if (dot != std::string::npos) l = l.substr(0, dot);
-    if (l.size() >= 5 && l[2] == '_') l[2] = '-';
-    return l;
-}
-
-std::string Timezone() {
-    std::error_code ec;
-    auto target = std::filesystem::read_symlink("/etc/localtime", ec);
-    if (!ec) {
-        std::string t = target.string();
-        size_t pos = t.find("zoneinfo/");
-        if (pos != std::string::npos) return t.substr(pos + 9);
-    }
-    if (const char* tz = std::getenv("TZ"); tz) return tz;
-    return {};
-}
-
 uint64_t TotalRamBytes() {
     std::ifstream meminfo("/proc/meminfo");
     std::string line;
@@ -105,31 +70,20 @@ uint64_t TotalRamBytes() {
 }
 } // namespace
 
+// Only what Qt cannot say: the CPU model, the GPU, total RAM and the kernel build. QtEnvironment fills the OS
+// name and version, architecture, host, user, locale, time zone and core count on every OS.
 EnvironmentInfo LinuxEnvironment::Current() const {
     EnvironmentInfo info;
     struct utsname u {};
-    if (uname(&u) == 0) {
-        info.osVersion = u.release;
-        info.arch = CanonicalArch(u.machine);   // "aarch64" -> "arm64", "armv7l" -> "arm", ...
+    if (uname(&u) == 0)
         info.buildNumber = u.version;
-    }
-    info.osName = PrettyOsName();
+    info.arch = CompileArch();
     info.cpuModel = CpuModel();
-    info.gpuName = GpuName();
+    info.gpuName = GpuName();   // until Qt's renderer names the one that draws (QtEnvironment::SetRendererGpuName)
+    if (!info.gpuName.empty()) info.gpuNames.push_back(info.gpuName);
     info.totalRamBytes = TotalRamBytes();
-    info.coreCount = std::thread::hardware_concurrency();
-
-    char host[256] = {0};
-    if (gethostname(host, sizeof(host) - 1) == 0) info.hostname = host;
-
-    if (const char* user = std::getenv("USER"); user) {
-        info.username = user;
-    } else if (struct passwd* pw = getpwuid(getuid()); pw) {
-        info.username = pw->pw_name;
-    }
-
-    info.locale = LangToTag(std::getenv("LANG"));
-    info.timezone = Timezone();
+    if (struct passwd* pw = getpwuid(getuid()); pw && pw->pw_name)
+        info.username = pw->pw_name;   // QtEnvironment prefers $USER; this answers when it is unset
     return info;
 }
 

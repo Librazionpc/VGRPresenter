@@ -22,7 +22,17 @@ Rectangle {
         outputEnabled: root.isEnabled
         blacked: root.blacked
         inputTaken: root.inputTaken
+        onDynamicOnChanged: Qt.callLater(root.refreshOnAirSlide)
     }
+    // THE ONE ANSWER TO "HOW LOUD IS THIS OUTPUT" — see OutputLevelSource; the two strips only read it.
+    OutputLevelSource {
+        id: levelSrc
+        outputName: String(root.name)
+        outputEnabled: root.isEnabled
+        mediaGateOpen: root.mediaGateOpen
+        inputTaken: root.inputTaken
+    }
+    readonly property var levelSource: levelSrc
     readonly property bool mediaGateOpen: gate.mediaOpen
     readonly property bool overlaysOn: gate.overlaysOn
 
@@ -42,7 +52,30 @@ Rectangle {
     property var onAirSlide: ({})
     property bool onAirSlideBusy: false
     property bool onAirSlidePending: false
+    // THE WALL'S TILES TAKE TURNS. One pick reached every tile in the same event-loop turn, and each laid its preview
+    // out again (4-190 ms apiece, the first time a size is seen): four of them back to back froze the interface for a
+    // second or two while stressed. A tile with a slot above 0 (MonitorWall sets it from the tile's place on the wall)
+    // now waits slot * staggerStepMs and then reads the LATEST state, so the interface answers between tiles and a burst
+    // of events still costs one refresh. Slot 0 and a tile that has not composed yet (it would show nothing) go at once.
+    property int staggerSlot: 0
+    readonly property int staggerStepMs: 45
+    Timer {
+        id: staggerTimer
+        repeat: false
+        interval: root.staggerSlot * root.staggerStepMs
+        onTriggered: root.refreshOnAirSlideNow()
+    }
     function refreshOnAirSlide() {
+        if (!root.isEnabled)
+            return
+        if (root.staggerSlot > 0 && root.slideMemo.key !== "") {
+            if (!staggerTimer.running)
+                staggerTimer.start()
+            return
+        }
+        root.refreshOnAirSlideNow()
+    }
+    function refreshOnAirSlideNow() {
         // AN OUTPUT THAT IS OFF IS PAUSED: its tile is off the wall and composes nothing (onIsEnabledChanged
         // catches it up the moment it is switched back on).
         if (!root.isEnabled)
@@ -82,9 +115,14 @@ Rectangle {
               + "|" + LiveOutputService.onAirRev + "|" + LiveOutputService.live
               + "|" + LiveOutputService.mediaOnAir + "|" + LiveOutputService.mediaRev
               + "|" + LiveOutputService.inputLabel + "|" + LiveOutputService.readingStageSerial
+        // WHILE THE ENGINE'S FRAME DRAWS THIS TILE (frameDrawsTile) the composition's FACTS are all it needs: the blocks carry the
+        // passage and are never laid out here, so they are not converted either. Anything not live still wants the blocks.
+        const factsOnly = root.wantsFactsOnly
         const memo = root.slideMemo
-        if (key !== "" && key === memo.key) {
-            root.onAirSlide = memo.value
+        if (key !== "" && key === memo.key && factsOnly === memo.factsOnly) {
+            const held = gate.admit(memo.value)
+            if (root.onAirSlide !== held)
+                root.onAirSlide = held
             return
         }
         // A WALKING PICTURE IS COMPOSED ONCE PER STYLE, FOR EVERY SURFACE OF IT (see composedForStyle): the key is
@@ -99,21 +137,36 @@ Rectangle {
         const tCompose = EngineBridge.perfProbe ? EngineBridge.perfNow() : 0
         // A plain slide too: every tile (and output window) of one style shares ONE composition of the picture — the
         // tiles used to compose it once each, the interface thread's top cost on air with several outputs.
-        const composed = walking
-            ? LiveOutputService.composedForStyle(root.styleId, key.slice(("walk|" + root.styleId + "|" + root.stylePulse + "|").length))
-            : LiveOutputService.composedForStyle(root.styleId, key.slice(("slide|" + root.styleId + "|" + root.stylePulse + "|").length))
+        const pictureKey = walking
+            ? key.slice(("walk|" + root.styleId + "|" + root.stylePulse + "|").length)
+            : key.slice(("slide|" + root.styleId + "|" + root.stylePulse + "|").length)
+        let composed = factsOnly
+            ? LiveOutputService.composedFactsForStyle(root.styleId, pictureKey)
+            : LiveOutputService.composedForStyle(root.styleId, pictureKey)
         if (EngineBridge.perfProbe)
             EngineBridge.perfNote("tile.composedForStyle[" + root.styleId + "]", EngineBridge.perfNow() - tCompose)
         const tAssign = EngineBridge.perfProbe ? EngineBridge.perfNow() : 0
         memo.key = key
         memo.value = composed
-        root.onAirSlide = composed
+        memo.factsOnly = factsOnly
+        // Same composition (identity) = nothing to announce: a write of the same object still ran onOnAirSlideChanged
+        // (the backdrop plan, the marked-block clones, then DesignPreview laying the slide out again) for no change.
+        const admitted = gate.admit(composed)
+        if (root.onAirSlide !== admitted)
+            root.onAirSlide = admitted
         if (EngineBridge.perfProbe)
             EngineBridge.perfNote("tile.assignOnAirSlide[" + root.styleId + "]", EngineBridge.perfNow() - tAssign)
     }
     // A plain object mutated in place: its IDENTITY never changes, so writing it
     // cannot re-enter the binding above (a property write there would).
-    readonly property var slideMemo: ({ key: "", value: {} })
+    readonly property var slideMemo: ({ key: "", value: {}, factsOnly: false })
+    readonly property bool wantsFactsOnly: LiveOutputService.live && root.hasFrame && !root.mediaOnAir && !root.blacked
+                                           && !root.drawsReading
+    // A READING PASSAGE THAT SCROLLS IS DRAWN BY THE TILE ITSELF, as the centre page and the HDMI window draw it: the
+    // engine's frames arrive 7-15 times a second on the software renderer, so a tile showing them moved in jumps, and
+    // its highlight was the engine's drawing, not the page's. With a camera on the output the engine's frame stays.
+    readonly property bool drawsReading: LiveOutputService.live && LiveOutputService.onAirReading
+                                         && LiveOutputService.scrollMode && !root.inputTaken
     onStylePulseChanged: root.refreshOnAirSlide()
     onStyleIdChanged: root.refreshOnAirSlide()
     Connections {
@@ -157,12 +210,16 @@ Rectangle {
         function onOnAirChanged() { root.refreshOnAirSlide() }
         function onLiveChanged() { root.refreshOnAirSlide() }
     }
+    // The first engine frame (or its loss) moves what the tile draws from: composition or frame.
+    onHasFrameChanged: root.refreshOnAirSlide()
+    onMediaOnAirChanged: root.refreshOnAirSlide()
+    onDrawsReadingChanged: root.refreshOnAirSlide()
     property string lastInputKey: ""
     property string lastMediaKey: ""
     Component.onCompleted: root.refreshOnAirSlide()
     readonly property bool hasSlidePreview: onAirSlide.valid === true
-                                            && onAirSlide.blocks
-                                            && onAirSlide.blocks.length > 0
+                                            && ((onAirSlide.blocks && onAirSlide.blocks.length > 0)
+                                                || (onAirSlide.factsOnly === true && onAirSlide.blockCount > 0))
     readonly property int readingDrawnLines: contentPreview.readingDrawnLines
     readonly property int readingExpectedLines: contentPreview.readingExpectedLines
     readonly property string readingDrawnAt: String(root.objectName) + "@"
@@ -170,39 +227,57 @@ Rectangle {
                                             + "x" + Number(contentPreview.readingDrawnBoxH).toFixed(0)
 
     // ---- What the feed does NOT bury: the backdrop pass ------------------
-    readonly property var backdropMemo: ({ key: "", value: [] })
+    readonly property var backdropMemo: ({ key: "", value: [], src: null })
     property var backdropIndexes: []
     function refreshBackdropIndexes() {
         const bs = root.onAirSlide && root.onAirSlide.blocks ? root.onAirSlide.blocks : []
         if (bs.length === 0 || typeof EngineBridge === "undefined") {
-            root.backdropIndexes = []
+            if (root.backdropIndexes.length !== 0)
+                root.backdropIndexes = []
             return
         }
+        if (root.backdropMemo.src === bs)
+            return   // the very array already planned: its geometry cannot have changed
+        root.backdropMemo.src = bs
+        // The plan reads ONE thing of a block — its meta's underVideo flag (SceneBuilder::PlanBlockLayers) — so that is
+        // all the key holds and all the engine is handed. Handing it the blocks whole converted every passage's text
+        // (and every font field) across the QML/C++ boundary for each composition: ~6 ms per tile per press.
         let key = ""
-        for (let i = 0; i < bs.length; ++i) {
-            const b = bs[i]
-            key += b.kind + "," + b.x + "," + b.y + "," + b.width + "," + b.height + ";"
-        }
+        for (let i = 0; i < bs.length; ++i)
+            key += String(bs[i].meta ? bs[i].meta.underVideo : "") + ";"
         const memo = root.backdropMemo
         if (key === memo.key) {
-            root.backdropIndexes = memo.value
+            if (root.backdropIndexes !== memo.value)
+                root.backdropIndexes = memo.value
             return
         }
-        const plan = EngineBridge.backdropBlockIndexes(bs)
+        const plan = EngineBridge.backdropBlockIndexes(bs.map((b) => ({ meta: b.meta })))
         memo.key = key
         memo.value = plan
         root.backdropIndexes = plan
     }
     onOnAirSlideChanged: {
+        const t0 = EngineBridge.perfProbe ? EngineBridge.perfNow() : 0
         root.refreshBackdropIndexes()
         root.refreshMarkedBlocks()
+        if (EngineBridge.perfProbe)
+            EngineBridge.perfNote("tile.onAirSlideChanged", EngineBridge.perfNow() - t0)
     }
     property var markedBlocks: []
+    // What markedBlocks was last built from (identity): the same blocks under the same plan give the same answer, and a
+    // NEW array of cloned blocks makes DesignPreview lay the whole slide out again.
+    readonly property var markedMemo: ({ blocks: null, under: null })
     function refreshMarkedBlocks() {
         const bs = root.onAirSlide && root.onAirSlide.blocks ? root.onAirSlide.blocks : []
         const under = root.backdropIndexes
+        const mm = root.markedMemo
+        if (mm.blocks === bs && mm.under === under)
+            return
+        mm.blocks = bs
+        mm.under = under
         if (under.length === 0) {
-            root.markedBlocks = bs
+            if (root.markedBlocks !== bs)
+                root.markedBlocks = bs
             return
         }
         const out = []
@@ -216,7 +291,12 @@ Rectangle {
 
     // ---- Taken input layer (the Media pane's click-to-preview) ----------
     readonly property bool blacked: LiveOutputService.blackedOut
-    readonly property bool inputTaken: !root.blacked && LiveOutputService.inputLabel !== ""
+    // A camera / screen put on air shows here only when it is wired to this output (see videoInputAllowed).
+    readonly property bool inputAllowed: {
+        Deps.on(OutputListModel.videoGateRevision)
+        return OutputListModel.videoInputAllowedForName(String(root.name), LiveOutputService.inputLabel)
+    }
+    readonly property bool inputTaken: !root.blacked && LiveOutputService.inputLabel !== "" && root.inputAllowed
     // While live and a CAMERA is taken, the ENGINE has already composed this output's picture (the video
     // AND its slide: exactly what NDI sends). The tile shows that frame, loaded off the interface thread,
     // instead of decoding the camera's JPEG here for every frame and drawing the slide over it a second
@@ -290,6 +370,19 @@ Rectangle {
     // nothing composed on a style that paints nothing. The rule itself lives in EmptyFrameState so this
     // tile and the output window cannot answer differently.
     readonly property bool frameClear: frameState.frameClear
+    // WHILE LIVE, THE ENGINE'S OWN FRAME IS THE TILE. The engine already composes every output's picture (exactly what
+    // NDI and the screen send), and the tile only has to show it: laying the slide out a second time here, per tile and
+    // per style, on the interface thread, was the whole of the freezes in a stress run with a camera, a file and a
+    // recording on air (with the tiles composing nothing the same run had no freeze at all, worst stall 0.6 s). The tile
+    // still COMPOSES — the composition's facts (transparent, priority, colours) decide the empty states — it just does
+    // not lay the blocks out while a frame is drawing them. Not for a FILE on air (the shared surface draws it and the
+    // slide composes over it here, before and after GO LIVE alike), and not while the frame is clear.
+    readonly property bool frameDrawsTile: LiveOutputService.live && root.hasFrame && !root.mediaOnAir
+                                           && !root.blacked && !root.drawsReading
+                                           // A TRANSPARENT OUTPUT TOO, once something is composed on it: its frame keeps its alpha, so
+                                           // the checkerboard shows through. Laying its text out here was the last per-pick layout.
+                                           && (!root.frameClear
+                                               || (root.onAirSlide.frameTransparent === true && root.hasSlidePreview))
 
     // Set by a host that gives this tile more height than 16:9 (see MonitorWall's
     // solo page): the picture keeps its 16:9 frame and is LETTERBOXED inside the
@@ -350,6 +443,10 @@ Rectangle {
         }
 
         DesignPreview {
+            allowedVideoBuses: {
+                Deps.on(OutputListModel.videoGateRevision)
+                return OutputListModel.videoBusesForName(String(root.name))
+            }
             objectName: "selfTestTileBackdropPreview"
             anchors.fill: parent
             // A CLEAR FRAME IS NOT "NOTHING TO SHOW" WHEN THERE IS A SLIDE. framePriority only says the
@@ -361,7 +458,7 @@ Rectangle {
             showCheckerboard: false
             background: "transparent"
             backgroundImage: ""
-            blocks: root.backdropBlocks
+            blocks: (root.blacked || root.frameDrawsTile) ? [] : root.backdropBlocks
             paintOnly: true
         }
 
@@ -426,11 +523,15 @@ Rectangle {
         }
 
         DesignPreview {
+            allowedVideoBuses: {
+                Deps.on(OutputListModel.videoGateRevision)
+                return OutputListModel.videoBusesForName(String(root.name))
+            }
             id: contentPreview
             objectName: "selfTestTileDesignPreview"
             anchors.fill: parent
             // (the same rule as the backdrop layer: a clear engine frame must not hide the composition)
-            visible: !root.blacked && root.hasSlidePreview
+            visible: !root.blacked && root.hasSlidePreview && !root.frameDrawsTile
                      && (!root.framePriority || root.frameClear) && !root.engineComposed
             // Only Scroll mode draws the passage flow. In Slide mode the selected
             // page stays intact even if an earlier scroll left flow data on it.
@@ -445,7 +546,10 @@ Rectangle {
             // While the file is the picture the style background is drawn by the backdrop layer UNDER it.
             backgroundImage: (root.mediaOnAir || root.onAirSlide.frameTransparent === true)
                 ? "" : (root.onAirSlide.styleImagePainted === true ? root.onAirSlide.styleImage : "")
-            blocks: root.markedBlocks
+            // (nothing to lay out while the engine's frame draws the tile: no delegates are made for a hidden preview)
+            // A BLACKED TILE DRAWS NO SLIDE, so it lays none out: these layers are invisible then, and were still given the
+            // passage, so every pick made under blackout laid it out again in every tile.
+            blocks: (root.frameDrawsTile || root.blacked) ? [] : root.markedBlocks
             // MEDIA IS THE PICTURE. The file draws UNDER the slide's text (the backdrop layer above draws
             // the slide's background behind it), so while a file is on air this layer must not paint the
             // slide's own background back over it — an opaque one there is exactly a black tile with the
@@ -467,9 +571,9 @@ Rectangle {
             // every output from the moment the session goes live, and for one that composes nothing it is
             // an empty frame whose alpha the image path flattens — so GO LIVE turned this tile from the
             // transparency checkerboard into a black rectangle that said the opposite.
-            visible: !root.blacked && root.hasFrame && !root.frameClear
+            visible: !root.blacked && root.hasFrame && (!root.frameClear || root.frameDrawsTile)
                      && (root.engineComposed
-                         || ((root.framePriority || !root.hasSlidePreview)
+                         || ((root.framePriority || !root.hasSlidePreview || root.frameDrawsTile)
                              && !root.inputTaken
                              && !root.mediaOnAir))
             source: root.frameSource
@@ -521,75 +625,9 @@ Rectangle {
         height: previewPane.height - 14
         visible: root.isEnabled
 
-        readonly property string mediaMeterLabel: LiveOutputService.mediaMeterLabel
-        readonly property real mediaLevel: {
-            // A FILE THAT CANNOT REACH THIS OUTPUT HAS NO LEVEL ON ITS METER (see mediaGateOpen).
-            if (!LiveOutputService.mediaOnAir || !root.mediaGateOpen)
-                return 0
-            // A PAUSED FILE HAS NO LEVEL: its meter tap is a decoder of its own and keeps running while
-            // the player is paused, so the strip would go on dancing to a sound nobody can hear.
-            if (LiveOutputService.mediaState !== "playing")
-                return 0
-            const list = EngineBridge.inputLevels
-            for (let i = 0; i < list.length; ++i) {
-                const snap = list[i]
-                if (!snap || String(snap.label || "") !== bar.mediaMeterLabel)
-                    continue
-                if (!snap.peaks || snap.peaks.length < 1)
-                    continue
-                const channels = Math.min(Number(snap.channelCount) || snap.peaks.length,
-                                          snap.peaks.length)
-                const ch = channels <= 1 ? 0 : Math.min(bar.channelIndex, channels - 1)
-                return Math.max(0, Math.min(1, Number(snap.peaks[ch]) || 0))
-            }
-            return 0
-        }
-
-        readonly property real rawLevel: {
-            // NOTHING IS REACHING THIS OUTPUT: no strip at all, whatever is playing elsewhere.
-            if (!root.mediaGateOpen)
-                return 0
-            // A file on air owns the strip (see mediaLevel).
-            if (bar.mediaLevel > 0)
-                return bar.mediaLevel
-            if (!LiveOutputService.live)
-                return bar.mediaLevel
-            const list = EngineBridge.inputLevels
-            // ONLY WHAT THE OPERATOR SELECTED IN THE MEDIA TAB (a metered card, or a monitored
-            // bus's audio). Any microphone with an open tap used to animate the live output —
-            // including one that the Audio & Video page opened for its own level bar.
-            const selected = LiveOutputService.monitoredAudio
-            let loudest = 0
-            for (let i = 0; i < list.length; ++i) {
-                const snap = list[i]
-                if (!snap || snap.peaks === undefined || snap.peaks.length < 1)
-                    continue
-                if (String(snap.label || "").trim() === "")
-                    continue
-                if (selected.indexOf(String(snap.label).trim()) < 0)
-                    continue
-                const channelCount = Number(snap.channelCount) || snap.peaks.length
-                const sourceChannel = channelCount === 1 ? 0 : bar.channelIndex
-                const gainChannel = channelCount === 1 ? 0 : bar.channelIndex
-                if (sourceChannel >= snap.peaks.length)
-                    continue
-                const label = String(snap.label || "").trim()
-                for (let row = 0; row < AudioInputListModel.rowCount(); ++row) {
-                    const input = AudioInputListModel.getInput(row)
-                    if (!input || String(input.sublabel || "").trim() !== label
-                        || input.muted || Number(input.level) <= 0)
-                        continue
-                    const gain = AudioInputListModel.channelGain(row, gainChannel)
-                    if (Db.isChannelOff(gain))
-                        continue
-                    const v = Math.max(0, Math.min(1, snap.peaks[sourceChannel]))
-                              * gain * Math.max(0, Math.min(1, Number(input.level) / 100))
-                    if (v > loudest) loudest = v
-                    break
-                }
-            }
-            return loudest
-        }
+        // THE LEVEL COMES FROM THE ONE SHARED SOURCE (OutputLevelSource, held by the tile): every tile kind reads the same
+        // rule, the strip only animates it.
+        readonly property real rawLevel: root.levelSource.levels[bar.channelIndex === 0 ? 0 : 1]
 
         property real smoothed: 0
         property real peakValue: 0

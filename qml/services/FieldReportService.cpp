@@ -3,6 +3,8 @@
 #include "models/OutputListModel.h"
 #include "modules/import/Archive.hpp"
 #include "platform/PlatformAccessor.hpp"
+#include "platform/sensors/SensorsPolicy.hpp"
+#include "services/CrashHandler.h"
 #include "services/DataRoot.h"
 #include "services/EngineWorker.h"
 #include "services/LiveOutputService.h"
@@ -305,6 +307,10 @@ void FieldReportService::onLagTick()
 
 void FieldReportService::onSampleTick()
 {
+    // Settings > Privacy & Sensors: with problem report data off, no row is counted or written — the local
+    // files stop growing. "Export report" still works on what is already there.
+    if (!bps::platform::SensorsPolicy::Instance().ProblemReports())
+        return;
     Row row;
     row.epochMs = QDateTime::currentMSecsSinceEpoch();
     row.uptimeS = uptime_.elapsed() / 1000.0;
@@ -634,10 +640,16 @@ void FieldReportService::exportReport(const QString &note)
             add(QStringLiteral("logs/") + name, data);
             engineLogText.append(QString::fromUtf8(data));
         }
-        // Crash and hang records: every text record, and the newest two dumps when they are a sendable size.
+        // Crash and hang records: every text record (the crash logs and the debugger's all-thread stacks of a hang,
+        // hang-*-gdb.txt / -lldb.txt, written without argument values), and the newest two dumps when sendable.
         const QDir crashes(dataroot::appDataRoot() + QStringLiteral("/crashes"));
         for (const QString &name : crashes.entryList({QStringLiteral("*.log")}, QDir::Files, QDir::Time))
             add(QStringLiteral("crashes/") + name, readFileCapped(crashes.filePath(name), 4 << 20));
+        for (const QString &name : crashes.entryList({QStringLiteral("hang-*.txt")}, QDir::Files, QDir::Time)) {
+            const QByteArray capture = readFileCapped(crashes.filePath(name), 4 << 20);
+            if (capture.startsWith(kHangCaptureMarker))   // written without argument values; an older one is left out
+                add(QStringLiteral("crashes/") + name, capture);
+        }
         int dumps = 0;
         for (const QFileInfo &dump : crashes.entryInfoList({QStringLiteral("*.dmp")}, QDir::Files, QDir::Time)) {
             if (dumps >= 2)

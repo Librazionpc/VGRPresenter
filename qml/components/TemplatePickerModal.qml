@@ -60,20 +60,6 @@ Item {
         fullscreen: qsTr("Fullscreen")
     })
 
-    property var favoriteKeys: ["lowerThird", "sidebar"]
-    function isFavorite(key) {
-        return root.favoriteKeys.indexOf(key) >= 0
-    }
-    function toggleFavorite(key) {
-        const i = root.favoriteKeys.indexOf(key)
-        if (i >= 0) {
-            const next = root.favoriteKeys.slice()
-            next.splice(i, 1)
-            root.favoriteKeys = next
-        } else {
-            root.favoriteKeys = root.favoriteKeys.concat([key])
-        }
-    }
 
     property string searchQuery: ""
     property string categoryFilter: ""
@@ -119,12 +105,10 @@ Item {
         property string note: ""
         property color fallbackColor: Theme.accentLight
         property bool selected: false
-        property bool favorite: false
         property bool editable: false
         signal picked()
         signal chosen()
         signal editPicked()
-        signal starPicked()
 
         readonly property var design: TemplateLibraryService.design(tile.templateKey)
         readonly property bool hasRealPreview: tile.design.blocks !== undefined && tile.design.blocks.length > 0
@@ -195,36 +179,12 @@ Item {
 
         HoverHandler { id: tileHover; cursorShape: Qt.PointingHandCursor }
         TapHandler {
-            enabled: !editArea.containsMouse && !starArea.containsMouse
+            enabled: !editArea.containsMouse
             onTapped: tile.picked()
             onDoubleTapped: tile.chosen()
         }
 
-        // The star (top left of the picture) and the pencil (top right), over the picture like the Styles picker's pencil.
-        Rectangle {
-            anchors.left: stage.left
-            anchors.top: stage.top
-            anchors.margins: 6
-            width: 26
-            height: 26
-            radius: Theme.radiusMd
-            color: starArea.containsMouse ? Theme.hoverBg : Qt.alpha(Theme.windowBg, 0.75)
-            border.width: 1
-            border.color: Theme.borderSubtle
-            Text {
-                anchors.centerIn: parent
-                text: tile.favorite ? "★" : "☆"
-                color: tile.favorite ? Theme.warning : Theme.textSecondary
-                font.pixelSize: 14
-            }
-            MouseArea {
-                id: starArea
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: tile.starPicked()
-            }
-        }
+        // The pencil (top right of the picture), like the Styles picker's pencil.
         Rectangle {
             objectName: tile.objectName === "" ? "" : tile.objectName + "_edit"
             visible: tile.editable
@@ -327,7 +287,6 @@ Item {
                         note: String(cell.modelData.categoryName ?? "")
                         fallbackColor: cell.modelData.color || Theme.accentLight
                         selected: root.selectedKey === cell.modelData.key
-                        favorite: root.favoriteKeys.indexOf(cell.modelData.key) >= 0
                         editable: root.canEdit
                         onPicked: root.selectedKey = cell.modelData.key
                         onChosen: {
@@ -335,7 +294,6 @@ Item {
                             root.accept()
                         }
                         onEditPicked: root.editRequested(String(cell.modelData.key))
-                        onStarPicked: root.toggleFavorite(cell.modelData.key)
                     }
                 }
             }

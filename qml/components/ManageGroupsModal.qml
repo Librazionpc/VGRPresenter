@@ -42,16 +42,9 @@ ModalCard {
         return key
     }
     function openTemplatePicker(rowIndex) {
-        const categoryNames = {}
-        for (const c of TemplateLibraryService.categories)
-            categoryNames[c.id] = c.name
-        groupTemplatePicker.templates = TemplateLibraryService.designs().map((t) => ({
-            key: t.id, name: t.name, color: t.color,
-            category: t.category,
-            categoryName: t.category ? (categoryNames[t.category] ?? t.category) : qsTr("Unlabeled")
-        }))
+        groupTemplatePicker.templates = TemplateLibraryService.choices("shows")
         root.templatePickerRow = rowIndex
-        groupTemplatePicker.selectedKey = String(GroupListModel.getGroup(rowIndex).templateId ?? "")
+        groupTemplatePicker.selectedKey = TemplateLibraryService.usable(String(GroupListModel.getGroup(rowIndex).templateId ?? ""), "shows")
         groupTemplatePicker.open = true
     }
 
@@ -219,7 +212,7 @@ ModalCard {
                     width: root.templateCellWidth
                     height: root.innerHeight
 
-                    readonly property string current: String(row.templateId ?? "")
+                    readonly property string current: TemplateLibraryService.usable(String(row.templateId ?? ""), "shows")
 
                     Text {
                         id: templateCaption

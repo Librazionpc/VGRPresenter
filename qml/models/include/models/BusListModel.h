@@ -7,6 +7,9 @@
 #include <QVariantMap>
 #include <QVariantList>
 #include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 #include <qqml.h>
 
 #include "modules/production/ProductionTypes.hpp"
@@ -121,6 +124,12 @@ private:
         BusItem item;
         QStringList audioSources;
         QStringList videoSources;
+        // Its own and its sources' sound settings (MixService), and what other destinations had set for it: they
+        // went with the node, so an undo puts them back.
+        bps::production::NodeInfo sound;
+        std::vector<std::pair<std::string, bps::production::SendSettings>> heardOn;   // destination node
+        std::vector<std::string> soundTo;     // where the sound plane was wired (speakers, outputs)
+        std::vector<std::string> pictureTo;   // and the picture plane
     };
     // One deep, like every undo an operator takes immediately: a second delete
     // replaces the offer, because the notice on screen is about that second bus.
@@ -143,6 +152,9 @@ public:
 
     Q_INVOKABLE void pruneOrphanSourceEdges();
     Q_INVOKABLE void trimExtraVideoProviders();
+    // How one source (a row of the inputs, or of the video sources) arrives on this bus: { gain (linear), left,
+    // right }, or empty when it arrives as it is. For the meters.
+    Q_INVOKABLE QVariantMap sourceSend(int busIndex, int row, bool video) const;
     static QString audioSourceNodeId(int rosterRow);
     static QString videoSourceNodeId(int rosterRow);
     // The same node, named from the roster row's stable id ("a1" -> "asrc:a1").

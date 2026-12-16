@@ -45,7 +45,7 @@
 | `IPlatform` | `IPlatform.hpp` | Facade: `Name/Info/OsName/OsVersion/Arch`, 18 subsystem accessors, `Sample()` telemetry, `PollChanges()` OS events |
 | `IFilesystem` | `IFilesystem.hpp` | Read/Write (text+binary), Append, Move/Rename/Copy, Remove/RemoveAll, CreateDirectory(s), Enumerate, recursive `FindFiles`, `Metadata` (size, mtime, permissions), `CreateTempFile`, symlinks, polling `Watch` |
 | `IPaths` | `IPaths.hpp` | Executable, CWD, Config, Cache, Plugin, Asset, Log, Temp, Downloads, Documents, Desktop, UserData, AppData |
-| `ITimer` | `ITimer.hpp` | Monotonic ns (`NowNs`), UTC epoch ms (`WallClockMs`), `UtcNow`/`LocalNow` clock parts, `SleepMicros`, `Stopwatch`, engine-time `EngineNow` |
+| `ITimer` | `ITimer.hpp` | Monotonic ns (`NowNs`), UTC epoch ms (`WallClockMs`), `UtcNow`/`LocalNow` clock parts, `SleepMicros`, `RequestFineTimers` (1 ms OS timers on Windows, no-op elsewhere), `Stopwatch`, engine-time `EngineNow` |
 | `IThreading` | `IThreading.hpp` | `HardwareConcurrency`, thread naming, OS thread id, CPU affinity, `SetCurrentThreadPriority` (nice / `SetThreadPriority`) |
 | `IProcess` | `IProcess.hpp` | Start/Wait/ExitCode/Kill/Terminate/IsRunning, `Restart`, `CurrentProcessId`, environment get/set |
 | `ILibrary` | `ILibrary.hpp` | Load/Unload/Reload/Symbol, `IsLoaded`, `LastError` (dlopen / `LoadLibraryW` errors) |
@@ -54,10 +54,10 @@
 | `INetwork` | `INetwork.hpp` | Hostname, adapters (name/MAC/IPv4/IPv6/up/loopback), `IpAddress`, `Gateway`, `DnsServers`, `Proxy`, `InternetAvailable` |
 | `IPower` | `IPower.hpp` | `Current()` — battery percent, on-battery, charging |
 | `IClipboard` | `IClipboard.hpp` | `ReadText`/`WriteText`, `GetFiles`/`SetFiles` (file lists: `text/uri-list`, `CF_HDROP`) |
-| `IEnvironment` | `IEnvironment.hpp` | OS, version, arch, build number, CPU model, GPU name, RAM, cores, username, hostname, locale, timezone |
+| `IEnvironment` | `IEnvironment.hpp` | OS, version, arch, build number, CPU model, GPU name (Qt's `QRhiDriverInfo` once the main window draws) and every adapter's name, RAM, cores, username, hostname, locale, timezone |
 | `ILocale` | `ILocale.hpp` | Language, country, date/time/number formats, currency, RTL flag |
 | `ISocket` | `ISocket.hpp` | TCP transport: `ISocket` (Send/Receive/ReceiveTimeout), `ISocketListener` (poll-based Accept, `Port`), `ISocketFactory` (Connect/Listen) — the **only** socket API the core uses (`core/ipc`) |
-| `IInput` | `IInput.hpp` | Input device discovery (keyboard/mouse/touch/pen/gamepad) with ids, names, device paths; `HasKeyboard`/`HasPointer` |
+| `IInput` | `IInput.hpp` | Input device discovery (keyboard/mouse/touch/pen) with ids and names; `HasKeyboard`/`HasPointer` |
 | `IDialogs` | `IDialogs.hpp` | Open-file / save-file / folder pickers (cancel → `nullopt`), message + question boxes (modal) |
 | `INotifications` | `INotifications.hpp` | Desktop notifications (fire-and-forget, best-effort) |
 
@@ -98,22 +98,21 @@ tests and pre-Kernel code work without explicit setup.
   paths/locale/library classes are gone — see
   `docs/platform/qt_first_platform.md`.
 - **`platform/common/`** — OS-agnostic and Qt-free: `TimerImpl` (`std::chrono`)
-  and `PosixSocket`.
-- **`platform/linux/`** — Linux device adapters: pthread naming/affinity/priority,
-  fork/exec/waitpid, sysfs DRM monitors, ALSA PCM streams
-  (`/proc/asound/pcm`), getifaddrs + `/proc/net/route` + `/etc/resolv.conf`,
-  `/sys/class/power_supply`, (the clipboard is `QtClipboard`, not a command line;
-  `text/uri-list`), `/proc/bus/input/devices` (input), Qt platform-theme dialogs with zenity as fallback, notify-send
-  (dialogs/notifications), environment from `/proc`.
-- **`platform/windows/`** — the Win32 device and display adapters:
-  `SetThreadDescription` naming, `SetThreadPriority`,
-  `CreateProcessW`, `EnumDisplayMonitors`, winmm
-  waveIn/waveOut, iphlpapi, `GetSystemPowerStatus`, `CF_UNICODETEXT` +
-  `CF_HDROP`, Raw Input, Common Item Dialog + `MessageBoxW`, PowerShell
-  balloon, Winsock (`WindowsSocket`). Requires a Windows host to
+  and `Socket` (one BSD-socket class; Winsock behind `#ifdef _WIN32`).
+- **`platform/linux/`** — what Qt cannot say on Linux: pthread naming/affinity/priority,
+  `/sys/class/power_supply` (battery), the CPU model / GPU / RAM from `/proc` and `/sys`,
+  the live counters, and whether ufw / firewalld runs (`LinuxFirewall`). Displays, input,
+  network, processes, dialogs, notifications and audio / video are the shared Qt classes.
+- **`platform/windows/`** — what Qt cannot say on Windows:
+  `SetThreadDescription` naming, `SetThreadPriority` / affinity,
+  `GetSystemPowerStatus`, the CPU model / GPU (DXGI) / RAM, the PDH and
+  `GetIfTable2` counters, and the NDI firewall rule (`WindowsFirewall`: netsh + UAC).
+  Displays, input, network, processes, dialogs, notifications and audio / video
+  are the shared Qt classes; sockets are `common/Socket.cpp`. Requires a Windows host to
   compile-verify (developed on Linux/WSL — Conformance §15.1).
-- **`platform/macos/`** — deleted. Everything generic is Qt, so that directory
-  only held stubs; a macOS port is now the device adapters alone (DoD §24).
+- **`platform/macos/`** — `MacOSPlatform.mm`, what Qt cannot say on macOS: thread
+  naming and QoS priority, the battery (IOKit), the CPU model / RAM / kernel build
+  (sysctl, uname) and the live counters (mach). Everything else is the shared Qt classes.
 
 **Architecture coverage** (DoD §24 — every target, nobody left behind): the
 PAL is pointer-width and endianness agnostic, with **no host-architecture
@@ -206,7 +205,7 @@ to end. Suite: **1655 checks, 0 failures**, AddressSanitizer-clean.
 
 Already behind interfaces, ready to deepen without redesign:
 
-- **Input capture** — raw keyboard/mouse event streams and gamepad state
+- **Input capture** — raw keyboard/mouse event streams
   polling on top of `IInput` (evdev / Raw Input event APIs).
 - **Monitor depth** — orientation + HDR from DRM properties (Linux).
 - **Audio depth** — sample-rate enumeration for idle devices via libasound;

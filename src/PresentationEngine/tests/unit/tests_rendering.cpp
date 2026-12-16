@@ -58,6 +58,49 @@ void TestGlyphAtlasTextureIdentity() {
     CHECK(engine.DestroyScene("gaB").ok());
     CHECK(engine.DestroyScene("gaC").ok());
 }
+// A highlight must land on a line holding curly quotes or a dash: the lines are laid out in ASCII stand-ins, and a
+// search of the raw passage never found them.
+void TestReadingPointerOnFoldedLine() {
+    auto& engine = r::RenderEngine::Instance();
+    CHECK(engine.Initialize().ok());
+    CHECK(engine.SetBackend("software").ok());
+    r::FontManager probe;
+    probe.RegisterBuiltin();
+    if (!probe.HasSystemFont("Segoe UI")) return;   // Qt/system font backend unavailable
+
+    CHECK(engine.CreateScene("rpf", "rpf", r::Size(640, 120)).ok());
+    CHECK(engine.AddLayer("rpf", r::Layer("t", "Text", r::LayerKind::Text, 1)).ok());
+    auto t = std::make_shared<r::TextObject>("rpft", "Body", "o");
+    t->SetBounds(r::Rect(0, 0, 640, 120));
+    r::TextStyle ts;
+    ts.fontId = "Segoe UI";
+    ts.size = 32.0f;
+    ts.color = r::Color::White();
+    t->AddComponent(r::MakeTextStyle(ts));
+    t->SetText("He said it\xE2\x80\x99s over \xE2\x80\x94 now");   // U+2019, U+2014
+    CHECK(engine.AddObject("rpf", t, "t").ok());
+
+    const auto marked = [&](const std::string& words) {
+        auto pointer = std::make_shared<r::ReadingPointer>();
+        pointer->words = words;
+        pointer->color = r::Color::Green();
+        r::RenderOptions opts;
+        opts.readingPointer = pointer;
+        auto out = engine.Render("rpf", opts);
+        CHECK(out.ok());
+        size_t green = 0;
+        if (out.ok())
+            for (const uint32_t px : out.value().pixels) {
+                const r::Color c = r::Color::Unpack(px);
+                if (c.g > 0.3f && c.r < 0.2f && c.b < 0.2f) ++green;
+            }
+        return green;
+    };
+    CHECK(marked("over") > 100);                  // an ASCII word on a line that also holds curly punctuation
+    CHECK(marked("it\xE2\x80\x99s") > 100);       // the curly apostrophe is part of the words
+    CHECK(marked("elsewhere") == 0);              // words that are not there mark nothing
+    CHECK(engine.DestroyScene("rpf").ok());
+}
 void TestRenderTypes() {
     // Color pack/unpack round trip (0xAABBGGRR native little-endian).
     r::Color c(0.5f, 0.25f, 1.0f, 0.75f);
@@ -1547,7 +1590,7 @@ void TestRenderBackendPreference() {
     CHECK(config.Set("render.hardwareAcceleration", J::Value::Bool(true)).ok());
     CHECK(engine.Reload().ok());
     CHECK(engine.RequestedBackendName() == "gpu");   // the GPU was asked for
-    CHECK(engine.ActiveBackendName() == "directx11" || engine.ActiveBackendName() == "rhi" || engine.ActiveBackendName() == "software");
+    CHECK(engine.ActiveBackendName() == "rhi" || engine.ActiveBackendName() == "software");
     // The app's read of "what is drawing" is the backend that is really installed.
     CHECK(engine.Backend() != nullptr);
     if (engine.Backend() != nullptr)
@@ -2028,7 +2071,8 @@ void TestSoftwareFastPaths() {
 }
 
 // The GPU-vs-CPU frame comparison, run against whichever GPU backend `request` names: "gpu" = this OS's
-// own best (Direct3D 11 on Windows, the QRhi backend elsewhere), "directx11" / "rhi" = that backend only.
+// GPU path (the QRhi backend on every OS), "rhi" = that backend by name, "directx11" = the name of the deleted
+// hand-written Direct3D 11 backend, which an old config may still hold: it must land on QRhi too.
 static void GpuBackendMatchesSoftware(const std::string& request) {
     auto& engine = r::RenderEngine::Instance();
     CHECK(engine.Initialize().ok());
@@ -2112,12 +2156,7 @@ static void GpuBackendMatchesSoftware(const std::string& request) {
         CHECK(engine.SetBackend("software").ok());
         return;
     }
-    if (request == "rhi")
-        CHECK(active == "rhi");
-    else if (request == "directx11")
-        CHECK(active == "directx11");
-    else
-        CHECK(active == "directx11" || active == "rhi");   // "gpu": this OS's best
+    CHECK(active == "rhi");   // every GPU request ("gpu", "rhi", the old "directx11") is the QRhi backend
     CHECK(engine.BackendCaps().maxTextureSize >= 8192);
 
     auto gpuFrame = engine.Render(sceneId, opts);
@@ -2145,7 +2184,7 @@ static void GpuBackendMatchesSoftware(const std::string& request) {
     }
     const size_t total = soft.value().pixels.size();
     std::fprintf(stderr,
-                 "[d3d11] frame match: %zu/%zu pixels exact, %zu within +-3, worst channel delta %d\n",
+                 "[gpu] frame match: %zu/%zu pixels exact, %zu within +-3, worst channel delta %d\n",
                  exact, total, within3, worst);
     if (gpuFrame.value().pixels.size() == soft.value().pixels.size() && within3 != total) {
         int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1;
@@ -2168,11 +2207,11 @@ static void GpuBackendMatchesSoftware(const std::string& request) {
                 if (shown < 4) {
                     ++shown;
                     std::fprintf(stderr,
-                                 "[d3d11]   at (%d,%d): cpu=0x%08x gpu=0x%08x delta=%d\n", x, y, a,
+                                 "[gpu]   at (%d,%d): cpu=0x%08x gpu=0x%08x delta=%d\n", x, y, a,
                                  b, delta);
                 }
             }
-        std::fprintf(stderr, "[d3d11] mismatching pixels bounding box: (%d,%d)..(%d,%d)\n", x0, y0,
+        std::fprintf(stderr, "[gpu] mismatching pixels bounding box: (%d,%d)..(%d,%d)\n", x0, y0,
                      x1, y1);
     }
     // The frame is the same picture: every pixel within the blend/rounding
@@ -2189,9 +2228,13 @@ static void GpuBackendMatchesSoftware(const std::string& request) {
     (void)engine.DestroyScene(sceneId);
 }
 
-// "gpu" is the setting's own request: Direct3D 11 on Windows, the QRhi backend everywhere else, so this
-// one runs the engine's real GPU path on every OS (a machine with no device asserts the software fallback).
-void TestD3D11Backend() { GpuBackendMatchesSoftware("gpu"); }
+// "gpu" is the setting's own request: the QRhi backend on every OS since the Qt 6.12 migration, so this runs
+// the engine's real GPU path (a machine with no device asserts the software fallback). Then "directx11", the
+// deleted Direct3D 11 backend's name an old config may still carry: it must draw on QRhi, never fail.
+void TestGpuBackend() {
+    GpuBackendMatchesSoftware("gpu");
+    GpuBackendMatchesSoftware("directx11");
+}
 
 // The QRhi backend by name, on EVERY OS including Windows (where it drives Direct3D 11 through Qt): the
 // one frame the CPU rasterizer draws must come back from the shared shaders within the blend tolerance.
@@ -2200,7 +2243,7 @@ void TestRhiBackend() { GpuBackendMatchesSoftware("rhi"); }
 
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
-void TestD3D11StageFrame() {
+void TestGpuStageFrame() {
     auto& engine = r::RenderEngine::Instance();
     CHECK(engine.Initialize().ok());
     CHECK(engine.Start().ok());
@@ -2208,7 +2251,7 @@ void TestD3D11StageFrame() {
     // The style's backdrop: a real image on disk (the app's branded PNG, which
     // is what the GPU path uploads as one more bound texture).
     const std::filesystem::path img =
-        std::filesystem::temp_directory_path() / "bps_d3d11_stage_test.png";
+        std::filesystem::temp_directory_path() / "bps_gpu_stage_test.png";
     {
         r::RgbaImage px;
         px.width = 64;
@@ -2308,7 +2351,7 @@ void TestD3D11StageFrame() {
         const bool gpu = engine.BackendCaps().gpuAccelerated;
         if (!gpu) {
             CHECK(engine.BackendCaps().name == std::string("software"));
-            continue;   // no D3D11 device on this machine: nothing to compare
+            continue;   // no GPU device on this machine: nothing to compare
         }
         auto firstFrame = engine.Render(id, opts);
         CHECK(firstFrame.ok());
@@ -2333,7 +2376,7 @@ void TestD3D11StageFrame() {
         const auto compare = [&](const r::RgbaImage& reference, const r::RgbaImage& candidate,
                                  const char* label) {
             std::fprintf(stderr,
-                         "[d3d11] stage frame %dx%d %s: reference painted %lld px (%lld white), "
+                         "[gpu] stage frame %dx%d %s: reference painted %lld px (%lld white), "
                          "this frame %lld px (%lld white)\n",
                          c.w, c.h, label, countNonBlack(reference), countWhite(reference),
                          countNonBlack(candidate), countWhite(candidate));
@@ -2355,7 +2398,7 @@ void TestD3D11StageFrame() {
                 if (delta <= 4) ++within4;
                 worst = std::max(worst, delta);
             }
-            std::fprintf(stderr, "[d3d11] stage frame %dx%d %s: %zu/%zu pixels within +-4, worst %d\n",
+            std::fprintf(stderr, "[gpu] stage frame %dx%d %s: %zu/%zu pixels within +-4, worst %d\n",
                          c.w, c.h, label, within4, reference.pixels.size(), worst);
             CHECK(within4 == reference.pixels.size());
         };

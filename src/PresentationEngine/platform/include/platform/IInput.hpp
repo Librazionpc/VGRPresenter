@@ -6,7 +6,8 @@
 #include <vector>
 
 namespace bps::platform {
-enum class InputDeviceKind : int { Keyboard, Mouse, Touch, Pen, Gamepad, Other };
+// What QInputDevice can report. (No gamepads: a presentation app has no use for one, and Qt 6 lists none.)
+enum class InputDeviceKind : int { Keyboard, Mouse, Touch, Pen, Other };
 
 inline const char* ToString(InputDeviceKind k) {
     switch (k) {
@@ -14,17 +15,15 @@ inline const char* ToString(InputDeviceKind k) {
         case InputDeviceKind::Mouse:    return "Mouse";
         case InputDeviceKind::Touch:    return "Touch";
         case InputDeviceKind::Pen:      return "Pen";
-        case InputDeviceKind::Gamepad:  return "Gamepad";
         case InputDeviceKind::Other:    return "Other";
     }
     return "Other";
 }
 
 struct InputDeviceInfo {
-    std::string id;    // stable id (e.g. "input5", PnP id on Windows)
+    std::string id;    // "qt<systemId>", else the name
     std::string name;  // friendly name
     InputDeviceKind kind = InputDeviceKind::Other;
-    std::string path;  // device node / interface where known (e.g. /dev/input/event3)
 };
 
 class IInput {

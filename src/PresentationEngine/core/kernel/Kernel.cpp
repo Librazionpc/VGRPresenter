@@ -45,6 +45,7 @@
 
 #include "platform/OsTag.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -54,6 +55,9 @@
 
 namespace bps {
 namespace {
+// The kernel asked the platform for 1 ms OS timers (ITimer::RequestFineTimers) and still owes the release.
+std::atomic<bool> g_fineTimers{false};
+
 // Engine-wide defaults/schema seeded into the ConfigurationManager (03 §3).
 json::Value EngineDefaults() {
     json::Value::Object o;
@@ -220,6 +224,10 @@ Result<void> Kernel::Boot(const BootOptions& options) {
             // PAL (PluginManager, ModuleManager, DatabaseManager, ThreadPool...).
             platform::PlatformAccessor::Install(platform);
             ResourceManager::Instance().SetPlatform(platform);
+            // 1 ms OS timers for the engine's waits (the scheduler's timeline, pacing loops) — Windows' default tick
+            // is 15.6 ms; a no-op elsewhere. Released beside TaskScheduler.Shutdown().
+            if (!g_fineTimers.exchange(true))
+                platform->Timer().RequestFineTimers(true);
             auto info = platform->Info();
             logger.Info(std::format("Platform: {} {} / {} / {} cores / {} MiB RAM / host={}",
                                     info.osName, info.osVersion, info.arch, info.coreCount,
@@ -300,13 +308,23 @@ Result<void> Kernel::Boot(const BootOptions& options) {
     auto& content = content::ContentManager::Instance();
     if (BootStep("Content", [&] { return content.Initialize(); }))
         (void)services.Register<content::ContentManager>(&content);
-    // Scan any configured library root for unindexed files, then start the
-    // watcher heartbeat.
+    // Scan any configured library root for unindexed files, then start the watcher heartbeat.
+    //
+    // THERE IS NO DEFAULT ROOT, ON PURPOSE (docs/specs/13-cams.md). The root feeds CAMS's own asset registry,
+    // and no screen reads that registry: the media pane is MediaLibrary, with its own folder list. A default
+    // would scan a folder at boot and stat it every 250 ms into a list nobody sees, and it would read a folder
+    // the operator never pointed the app at — the opposite of Settings > Privacy & Sensors. The watch is
+    // opt-in: a machine that wants CAMS to see a shared asset folder sets cams.roots, and TestCamsContentManager
+    // covers the watch itself.
     {
         auto roots = config.GetString("cams.roots", "");
         if (!roots.empty()) {
             if (auto r = content.MountDisk("lib", roots); !r.ok())
                 Degrade("ContentManager mount", r.error());
+        } else {
+            // One line, so a diagnostic never has to guess why the CAMS watch is idle.
+            Logger::Instance().Info("CAMS: no cams.roots configured — no library mount, file watching idle",
+                                    "Kernel");
         }
         if (auto s = content.Start(); !s.ok())
             Degrade("ContentManager start", s.error());
@@ -752,6 +770,8 @@ Result<void> Kernel::ShutdownSystems() {
     // Resource -> Scheduler -> Threads -> Bus -> Services -> Config -> Logs.
     step("ResourceManager.Shutdown()", [&] { (void)ResourceManager::Instance().Shutdown(); });
     step("TaskScheduler.Shutdown()", [&] { (void)TaskScheduler::Instance().Shutdown(); });
+    if (g_fineTimers.exchange(false) && platform::PlatformAccessor::Installed())
+        platform::PlatformAccessor::Get().Timer().RequestFineTimers(false);   // pairs with the request at install
     step("ThreadPool.Shutdown()", [&] { (void)ThreadPool::Instance().Shutdown(); });
     step("ServiceManager.DestroyAll()", [&] { (void)ServiceManager::Instance().DestroyAll(); });
     logger.Info("Kernel shutdown complete", "Kernel");

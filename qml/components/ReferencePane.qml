@@ -2074,9 +2074,14 @@ Item {
                                             : LiveOutputService.stagedSlide
         // The pick's identity, the live/staged state and the design's background —
         // everything the blocks were copied from except WHICH PAGE is current.
+        // (the background is read from the slide itself, not as `next && next.background`: that pattern — a
+        // QVariantMap picked by `?:`, then tested with `&&` and read — crashes Qt 6.12.1's qmlcachegen in its AOT
+        // lookup validation, QQmlJSLookupSignaturesRecorder::cantDesync. A QVariantMap is never null, only empty.)
+        const background = LiveOutputService.live ? LiveOutputService.onAirSlide.background
+                                                  : LiveOutputService.stagedSlide.background
         const key = (LiveOutputService.live ? "live|" : "staged|")
             + root.lineStepOwnerRef + "|"
-            + (next && next.background !== undefined ? String(next.background) : "")
+            + (background !== undefined ? String(background) : "")
         if (key === root.liveFlowSlideKey && root.liveFlowSlide !== null)
             return              // the same pick and design: keep the blocks painted
         root.liveFlowSlideKey = key
@@ -6905,22 +6910,16 @@ Item {
         root.adapter.setTemplate(key)
     }
     function openTemplateMenu() {
-        const categoryNames = {}
-        for (const c of TemplateLibraryService.categories) categoryNames[c.id] = c.name
-        templatePicker.templates = TemplateLibraryService.designs().map((t) => ({
-            key: t.id, name: t.name, color: t.color,
-            category: t.category, categoryName: t.category ? (categoryNames[t.category] ?? t.category) : qsTr("Unlabeled")
-        }))
+        // This tab's own kind of template only.
+        templatePicker.templates = TemplateLibraryService.choices(root.adapter.contentType)
         templatePicker.selectedKey = root.templateId
         templatePicker.open = true
     }
     TemplatePickerModal {
         id: templatePicker
         z: 30000
-        contentType: root.sourceId
-        // "All" now that the list is the whole catalog, not just this tab's own content type - "Collections" (this tab's sidebar
-        // label) would misname it once designs from every category are in the list.
-        contentTypeLabel: qsTr("All")
+        contentType: root.adapter ? root.adapter.contentType : ""
+        contentTypeLabel: root.adapter ? root.adapter.tabLabel : ""
         canEdit: true
         onApplied: (tpl) => {
             templatePicker.open = false

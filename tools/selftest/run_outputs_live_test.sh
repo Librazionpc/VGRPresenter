@@ -56,10 +56,10 @@ WAIT_SECS="${1:-90}"
 
 if [ -d /c/msys64/ucrt64/bin ]; then
     MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 else
     MINGW_BIN="${MINGW_BIN:-C:/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-C:/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-C:/Qt/6.12.1/mingw_64/bin}"
 fi
 
 if [ ! -f "$BUILD/$APP" ]; then
@@ -203,6 +203,8 @@ tile_verdict() {
         n=$((n + 1))
         case "$entry" in
             *"<missing>"*) bad=$((bad + 1)); continue ;;
+            # A SWITCHED-OFF output's tile says "off" in every phase — that is its right state, not a stale one.
+            *":off"|*":off "*) continue ;;
         esac
         if [ "$must" != "-" ]; then
             printf '%s' "$entry" | grep -qF "$must" || bad=$((bad + 1))

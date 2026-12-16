@@ -118,6 +118,33 @@ ProcessingStage StageFromJson(const json::Value& v) {
 // The serialized doc also records the "next bus" counter the app model uses
 // for id generation, so ids stay stable across restarts.
 constexpr const char* kDocKey = "v1";
+json::Value SendToJson(const SendSettings& s) {
+    json::Value::Object o;
+    o["gainDb"] = JNum(s.gainDb);
+    o["mute"] = JNum(s.mute ? 1 : 0);
+    o["left"] = JNum(s.left ? 1 : 0);
+    o["right"] = JNum(s.right ? 1 : 0);
+    o["delayMs"] = JNum(s.delayMs);
+    o["ui"] = JStr(s.ui);
+    json::Value::Array stages;
+    for (const auto& stage : s.processing) stages.push_back(StageToJson(stage));
+    o["processing"] = json::Value(std::move(stages));
+    return json::Value(std::move(o));
+}
+
+SendSettings SendFromJson(const json::Value& v) {
+    SendSettings out;
+    if (auto* g = v.Find("gainDb")) out.gainDb = g->asNumber(0.0);
+    if (auto* m = v.Find("mute")) out.mute = m->asNumber(0.0) != 0.0;
+    if (auto* l = v.Find("left")) out.left = l->asNumber(1.0) != 0.0;
+    if (auto* r = v.Find("right")) out.right = r->asNumber(1.0) != 0.0;
+    if (auto* d = v.Find("delayMs")) out.delayMs = static_cast<int>(d->asNumber(0.0));
+    if (auto* u = v.Find("ui")) out.ui = std::string(u->asString());
+    if (auto* p = v.Find("processing"))
+        if (auto* arr = p->asArray())
+            for (const auto& stage : *arr) out.processing.push_back(StageFromJson(stage));
+    return out;
+}
 } // namespace
 
 std::string ProductionGraph::NextId(
@@ -286,6 +313,9 @@ Result<void> ProductionGraph::RemoveNode(std::string_view id) {
     reverse_.erase(std::string(id));
     outputs_.erase(std::string(id));
     nodes_.erase(it);
+    // A later node may be given the same id (bus numbers are reused): it must not inherit these.
+    for (auto &[other, node] : nodes_)
+        node.sends.erase(std::string(id));
     QueuePersist();
     return Ok();
 }
@@ -468,6 +498,18 @@ Result<void> ProductionGraph::SetMeta(std::string_view id, std::string_view key,
                                       std::string_view value) {
     if (auto r = EnsureNode(id); !r.ok()) return r;
     nodes_[std::string(id)].meta[std::string(key)] = std::string(value);
+    QueuePersist();
+    return Ok();
+}
+
+Result<void> ProductionGraph::SetSend(std::string_view id, std::string_view source,
+                                      const SendSettings &send) {
+    if (auto r = EnsureNode(id); !r.ok()) return r;
+    auto &sends = nodes_[std::string(id)].sends;
+    if (send.Neutral() && send.ui.empty())
+        sends.erase(std::string(source));
+    else
+        sends[std::string(source)] = send;
     QueuePersist();
     return Ok();
 }
@@ -1026,6 +1068,11 @@ Result<json::Value> ProductionGraph::Serialize() const {
             for (const auto& [k, v] : n.meta) m[k] = JStr(v);
             o["meta"] = json::Value(std::move(m));
         }
+        if (!n.sends.empty()) {
+            json::Value::Object sends;
+            for (const auto &[source, send] : n.sends) sends[source] = SendToJson(send);
+            o["sends"] = json::Value(std::move(sends));
+        }
         nodeArr.push_back(json::Value(std::move(o)));
     }
     root["nodes"] = json::Value(std::move(nodeArr));
@@ -1145,6 +1192,9 @@ Result<void> ProductionGraph::Restore(const json::Value& doc) {
         if (auto* v = nv.Find("meta"))
             if (auto* obj = v->asObject())
                 for (const auto& [k, mv] : *obj) n.meta[k] = std::string(mv.asString());
+        if (auto* v = nv.Find("sends"))
+            if (auto* obj = v->asObject())
+                for (const auto& [source, sv] : *obj) n.sends[source] = SendFromJson(sv);
         newNodes[n.id] = std::move(n);
     }
 

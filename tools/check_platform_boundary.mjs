@@ -41,7 +41,9 @@ const RULES = {
   'os-header': {
     // An operating system's own headers. Angle includes only: a quoted include
     // of a PAL header ("platform/windows/...") is the legal seam.
-    pattern: /#\s*include\s*<(?:windows|winsock2|ws2tcpip|shlobj|shellapi|d3d11|d3d12|dxgi|mfapi|mferror|mfidl|mfreadwrite|mftransform|audioclient|mmdeviceapi|endpointvolume|iphlpapi|netioapi|pdh|tlhelp32|psapi|setupapi|cfgmgr32|unistd|fcntl|dlfcn|pthread|signal|ifaddrs|sys\/[^>]+|X11\/[^>]+|linux\/[^>]+|CoreServices\/[^>]+|mach\/[^>]+|IOKit\/[^>]+)>/i,
+    // The `.h` is optional in the pattern: `<windows.h>` and `<unistd.h>` are how they are spelled (an
+    // earlier pattern wanted `>` straight after the name, so it matched only the `sys/...` forms).
+    pattern: /#\s*include\s*<(?:(?:windows|winsock2|ws2tcpip|shlobj|shellapi|d3d11|d3d12|dxgi|mfapi|mferror|mfidl|mfreadwrite|mftransform|audioclient|mmdeviceapi|mmsystem|endpointvolume|iphlpapi|netioapi|pdh|tlhelp32|psapi|setupapi|cfgmgr32|dbghelp|wincodec|unistd|fcntl|dlfcn|pthread|signal|spawn|execinfo|ifaddrs)(?:\.h)?|sys\/[^>]+|X11\/[^>]+|linux\/[^>]+|CoreServices\/[^>]+|mach\/[^>]+|IOKit\/[^>]+)>/i,
     label: 'OS header',
   },
   'qt-header': {

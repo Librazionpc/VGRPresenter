@@ -47,10 +47,10 @@ WAIT_SECS="${1:-150}"
 
 if [ -d /c/msys64/ucrt64/bin ]; then
     MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 else
     MINGW_BIN="${MINGW_BIN:-C:/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-C:/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-C:/Qt/6.12.1/mingw_64/bin}"
 fi
 
 if [ ! -f "$BUILD/$APP" ]; then
@@ -58,7 +58,10 @@ if [ ! -f "$BUILD/$APP" ]; then
     exit 2
 fi
 
-CRASH_LOG="${APPDATA:-$HOME/AppData/Roaming}/VGR/VGRPresenter/crashes/crash.log"
+# (a development build writes dev-profile/ beside build/, not %APPDATA% — profile_roaming.sh has the rule;
+# seeding the installed app's file left the record where the app under test never looked)
+. "$HERE/profile_roaming.sh"
+CRASH_LOG="$PROFILE_ROAMING/crashes/crash.log"
 SCRATCH="${TMPDIR:-/tmp}/vgr_forensics_selftest"
 rm -rf "$SCRATCH"
 mkdir -p "$SCRATCH/broken" "$SCRATCH/healthy"

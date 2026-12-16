@@ -13,17 +13,23 @@
 #include <cstdio>
 #include <utility>
 
+#include "modules/production/AudioMixer.hpp"
 #include "modules/production/ProductionEngine.hpp"
 
 #include <QJSEngine>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <set>
 
 // The one instance, for C++ AND QML — see the header for why this is eager.
 BusListModel *BusListModel::Instance()
 {
+    // Whichever object the QML engine made (it builds its own; create() is not used): C++ must write and read the
+    // one the screens show. Only before that exists is one made here.
+    if (s_instance)
+        return s_instance;
     static BusListModel s;
     return &s;
 }
@@ -182,6 +188,8 @@ BusListModel::BusListModel(QObject *parent)
     Q_ASSERT_X(!s_instance || s_instance == this, "BusListModel",
                "a second BusListModel was constructed — Instance() would "
                "silently rebind and every C++ reader would hold the wrong one");
+    if (s_instance && s_instance != this)
+        s_instance->deactivate();   // one made for C++ before the engine's: it stops writing
     s_instance = this;
     rebuildFromGraph();
 
@@ -297,6 +305,30 @@ QString BusListModel::videoSourceNodeId(int rosterRow)
     const QString id = roster->idForRow(rosterRow);
     return id.isEmpty() ? QString()
                         : QString::fromLatin1(kVideoSourcePrefix) + id;
+}
+
+QVariantMap BusListModel::sourceSend(int busIndex, int row, bool video) const
+{
+    if (busIndex < 0 || busIndex >= m_buses.size())
+        return {};
+    const std::string source = (video ? videoSourceNodeId(row) : audioSourceNodeId(row)).toStdString();
+    // The published graph is a shared copy under its own short lock: nothing here waits for the engine.
+    const auto snap = graph().PublishedSnapshot();
+    if (source.empty() || !snap)
+        return {};
+    const auto bus = snap->nodes.find(m_buses.at(busIndex).engineId.toStdString());
+    if (bus == snap->nodes.end())
+        return {};
+    const auto send = bus->second.sends.find(source);
+    if (send == bus->second.sends.end())
+        return {};
+    const bps::production::SendSettings &set = send->second;
+    const bool heard = !set.mute && (set.left || set.right);
+    return {
+        { QStringLiteral("gain"), heard ? std::pow(10.0, set.gainDb / 20.0) : 0.0 },
+        { QStringLiteral("left"), set.left },
+        { QStringLiteral("right"), set.right },
+    };
 }
 
 void BusListModel::cutAudioSourceEdges(const QString &stableId)
@@ -778,6 +810,20 @@ bool BusListModel::deleteBus(int index)
             back.videoSources.append(node);
     }
 
+    const std::string plane = back.item.engineId.toStdString();
+    if (const auto node = graph().GetNode(plane); node.ok())
+        back.sound = node.value();
+    back.soundTo = graph().Downstream(plane);
+    back.pictureTo = graph().Downstream(back.item.engineIdVideo.toStdString());
+    for (const std::string &id : graph().NodeIds()) {
+        const auto node = graph().GetNode(id);
+        if (!node.ok())
+            continue;
+        const auto send = node.value().sends.find(plane);
+        if (send != node.value().sends.end())
+            back.heardOn.emplace_back(id, send->second);
+    }
+
     const int before = m_buses.size();
     removeBus(index);
     if (m_buses.size() == before)
@@ -850,6 +896,29 @@ bool BusListModel::restoreRemovedBus()
                                                       bps::production::SignalType::Video));
     }
 
+    // ...and the wires out of it, to the speakers and the outputs that are still there.
+    const auto rewire = [](const std::string &from, const std::vector<std::string> &targets,
+                           bps::production::SignalType type) {
+        for (const std::string &to : targets)
+            if (graph().HasNode(to) && graph().CanConnect(from, to, type))
+                logIfFailed("Connect(out)", graph().Connect(from, to, type));
+    };
+    rewire(audio, back.soundTo, bps::production::SignalType::Audio);
+    rewire(video, back.pictureTo, bps::production::SignalType::Video);
+
+    for (const auto &[source, send] : back.sound.sends)
+        logIfFailed("SetSend", graph().SetSend(audio, source, send));
+    for (const char *key : { bps::production::kDelayMeta, "uiEffects" }) {
+        const auto value = back.sound.meta.find(key);
+        if (value != back.sound.meta.end())
+            logIfFailed("SetMeta(sound)", graph().SetMeta(audio, key, value->second));
+    }
+    for (const bps::production::ProcessingStage &stage : back.sound.processing)
+        logIfFailed("AddProcessing", graph().AddProcessing(audio, stage));
+    for (const auto &[destination, send] : back.heardOn)
+        if (graph().HasNode(destination))
+            logIfFailed("SetSend(heardOn)", graph().SetSend(destination, audio, send));
+
     const int row = std::clamp(back.row, 0, int(m_buses.size()));
     beginInsertRows(QModelIndex(), row, row);
     m_buses.insert(row, back.item);
@@ -875,6 +944,7 @@ int BusListModel::duplicateBus(int index)
         return -1;
 
     const BusItem src = m_buses.at(index);
+    const auto sound = graph().GetNode(src.engineId.toStdString());
     beginInsertRows(QModelIndex(), m_buses.size(), m_buses.size());
     // A copy lands wherever the original was: duplicating a card on the board
     // makes another card, duplicating a roster bus keeps it off the board.
@@ -887,6 +957,17 @@ int BusListModel::duplicateBus(int index)
             logIfFailed("SetMeta(templateId)",
                         graph().SetMeta(id.toStdString(), "templateId",
                                         src.templateId.toStdString()));
+    }
+    if (sound.ok()) {
+        GraphEdit edit;
+        const std::string plane = m_buses[row].engineId.toStdString();
+        for (const char *key : { bps::production::kDelayMeta, "uiEffects" }) {
+            const auto value = sound.value().meta.find(key);
+            if (value != sound.value().meta.end())
+                logIfFailed("SetMeta(sound)", graph().SetMeta(plane, key, value->second));
+        }
+        for (const bps::production::ProcessingStage &stage : sound.value().processing)
+            logIfFailed("AddProcessing", graph().AddProcessing(plane, stage));
     }
     endInsertRows();
     return row;
@@ -1226,6 +1307,10 @@ bool BusListModel::connectVideoRoute(int busIndex, int sourceIndex)
 
     pullRow(busIndex);
     emit dataChanged(changed, changed, { RoutedVideoSourcesRole });
+    // The node may be new: give it the row's sound settings (volume, mute, channels, what it plays) now, so the
+    // mix hears it by the same rules as a microphone from the first moment it is routed.
+    if (VideoSourceListModel *roster = VideoSourceListModel::Instance())
+        roster->pushAudioOffThread(sourceIndex);
     return true;
 }
 

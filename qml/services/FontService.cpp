@@ -75,7 +75,11 @@ QString FontService::monoFamily() const
 QString FontService::resolve(const QString &requested) const
 {
     const QString family = requested.trimmed();
-    if (family.isEmpty())
+    // QML hands a MISSING `meta.fontFamily` to this QString as the word "undefined" (and a null one as "null"), and no
+    // font has that name: the font database fell back to the UI face, so a design that names no face drew in Segoe UI
+    // on every tile and preview while the engine's outputs drew it in the slide serif (Cambria) — different glyph widths,
+    // so the surfaces' line breaks disagreed with the walk's table too. A missing face is the default content face.
+    if (family.isEmpty() || family == QLatin1String("undefined") || family == QLatin1String("null"))
         return defaultContentFamily();
     if (const auto it = cache_.constFind(family); it != cache_.constEnd())
         return it.value();

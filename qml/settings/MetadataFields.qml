@@ -321,7 +321,7 @@ QtObject {
             : m.textCase === "lower" ? Font.AllLowercase
             : m.textCase === "capitalize" ? Font.Capitalize : Font.MixedCase
         return Qt.font({
-            family: FontService.resolve(m.fontFamily),
+            family: FontService.resolve(m.fontFamily ?? ""),
             pixelSize: pixelSize,
             weight: weight,
             italic: m.italic === true,

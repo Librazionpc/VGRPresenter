@@ -97,6 +97,11 @@ private:
     // A design as the QML shape.
     static QVariantMap toMap(const bps::library::Design &design);
 
+protected:
+    const bps::library::DesignLibrary *library() const { return library_.get(); }
+
+private:
+
     std::unique_ptr<bps::library::DesignLibrary> library_;
     QString noun_;
     QString toastChannel_;
@@ -132,6 +137,19 @@ public:
     static TemplateLibraryService *create(QQmlEngine *engine, QJSEngine *jsEngine);
 
     Q_INVOKABLE bool metadataTokenResolves(const QString &contentType, const QString &token) const;
+
+    // WHAT EACH TEMPLATE IS MADE FOR - the engine's one rule (bps::library::DesignFamily), for every picker, saved
+    // choice and draw. `family`: "scripture", "table", "shows" (or "song"), "media".
+    // The templates a picker may offer there, as its rows: { key, name, color, category, categoryName }.
+    Q_INVOKABLE QVariantList choices(const QString &family) const;
+    // `id`, or "" when it names a template made for something else - a saved choice of the wrong kind counts as no
+    // choice. (An id that is no template at all is handed back as it came.)
+    Q_INVOKABLE QString usable(const QString &id, const QString &family) const;
+    // Before a choice is saved: false, with a notice saying why, when `id` is a template of the wrong kind.
+    Q_INVOKABLE bool accept(const QString &id, const QString &family);
+    // What a place with no pick of its own uses: `preferred` (the shipped default), or - when that was deleted or
+    // moved to another kind - the first template of this kind that shows the content.
+    QString defaultFor(const QString &family, const QString &preferred) const;
 
 private:
     TemplateLibraryService();

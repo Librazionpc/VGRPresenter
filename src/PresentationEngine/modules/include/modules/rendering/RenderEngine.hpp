@@ -76,6 +76,9 @@ struct ReadingPointer {
     std::string words;
     std::string after;
     Color color{1.0f, 0.76f, 0.03f};   // the mark's colour (the operator's choice); drawn half see-through
+    // The stretches the operator KEPT (dragged and let go): drawn like the pointer, each in its own colour, wherever
+    // their words show. Only the outer pointer carries them; theirs is empty.
+    std::vector<ReadingPointer> kept;
 };
 
 struct RenderOptions {
@@ -229,8 +232,7 @@ private:
     static std::string ConfiguredBackendName();
 
     IGraphicsBackend* backend_ = nullptr;
-    std::unique_ptr<IGraphicsBackend> d3d11Backend_;   // Windows' native GPU path
-    std::unique_ptr<IGraphicsBackend> rhiBackend_;     // the same GPU path on every OS (QRhi)
+    std::unique_ptr<IGraphicsBackend> rhiBackend_;     // the GPU path on every OS (QRhi)
     bool rhiTried_ = false;                            // one attempt per Initialize: a failed bring-up is not retried
     std::unique_ptr<NullGraphicsBackend> nullBackend_;
     std::unique_ptr<SoftwareGraphicsBackend> softwareBackend_;

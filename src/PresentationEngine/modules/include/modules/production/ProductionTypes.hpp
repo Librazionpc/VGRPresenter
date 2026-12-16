@@ -136,6 +136,24 @@ struct OutputConfig {
 };
 
 // Every node in the graph.
+// HOW ONE SOURCE ARRIVES AT ONE DESTINATION (a bus, the speakers, an extra speaker output): its own level, delay,
+// effects and sides there. The source itself is untouched everywhere else. Kept on the DESTINATION node.
+struct SendSettings {
+    double gainDb = 0.0;
+    bool mute = false;
+    bool left = true;            // plays on the left side of the destination
+    bool right = true;           // plays on the right side (one of the two = the source folded to that side)
+    int delayMs = 0;
+    std::vector<ProcessingStage> processing;
+    std::string ui;              // the edit card's own record of the effects (switched-off values too)
+
+    // Does nothing to the sound.
+    bool Neutral() const
+    {
+        return gainDb == 0.0 && !mute && left && right && delayMs == 0 && processing.empty();
+    }
+};
+
 struct NodeInfo {
     std::string id;
     NodeKind kind = NodeKind::Source;
@@ -153,6 +171,7 @@ struct NodeInfo {
     SignalInfo signal;
     std::string fallbackId;       // source fallback (user brief §18)
     std::map<std::string, std::string, std::less<>> meta;
+    std::map<std::string, SendSettings, std::less<>> sends;   // by source node id (see SendSettings)
 };
 
 // A named bus scene (user brief §5, §6): switching scenes re-activates the

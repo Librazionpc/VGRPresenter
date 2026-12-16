@@ -1,6 +1,8 @@
 import QtQuick
 import QtQuick.Controls
-import Qt.labs.platform as Platform
+// Qt Quick Dialogs: the system's own picker, and Qt's drawn one when the desktop has none (Linux without a
+// portal / GTK / KDE theme). Qt.labs.platform fell back to Qt Widgets there, which this app does not ship.
+import QtQuick.Dialogs as Dialogs
 import VGRPresenterUI
 
 Item {
@@ -86,12 +88,12 @@ Item {
         }
     }
 
-    Platform.FileDialog {
+    Dialogs.FileDialog {
         id: picker
         title: qsTr("Import")
-        fileMode: Platform.FileDialog.OpenFiles
+        fileMode: Dialogs.FileDialog.OpenFiles
         onAccepted: {
-            const urls = picker.files.map((u) => u.toString())
+            const urls = picker.selectedFiles.map((u) => u.toString())
             root.finish(ImportService.importFiles(root.pendingFormat, urls))
         }
     }

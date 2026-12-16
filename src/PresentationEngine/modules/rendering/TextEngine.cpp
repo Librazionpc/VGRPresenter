@@ -915,6 +915,8 @@ bool MeasureWithQtLayout(const std::string& source, const TextStyle& style,
 }
 } // namespace
 
+std::string TextLayout::FoldForAtlas(const std::string& text) { return FoldToAtlasAscii(text); }
+
 float TextLayout::MeasureLine(const std::string& text, const TextStyle& style,
                               const FontManager& fonts) {
     // Same fold as Measure/SplitLines — callers of this one-off measure must

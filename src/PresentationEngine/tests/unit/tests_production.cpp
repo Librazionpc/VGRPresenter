@@ -253,6 +253,116 @@ void TestProductionAudioEffects() {
         CHECK(chain.back().kind == pr::ProcessKind::Limiter);
     }
 
+    // EVERY LISTENER HEARS ALL OF IT. The program and an extra speaker output play on their own devices and each
+    // reads the mic: the tap is drained once, into a feed both read.
+    {
+        pr::ProductionGraph graph;
+        WireFx(graph);
+        pr::OutputConfig extra;
+        extra.caps.supportsVideo = false;
+        CHECK(graph.AddOutput("out:spk2", "Speaker 2", pr::SignalType::Audio, extra).ok());
+        CHECK(graph.Connect("fxbus", "out:spk2", pr::SignalType::Audio).ok());
+        SignalTapAudio taps(Sine(0.2f, 437));
+        pr::AudioMixer mixer;
+        mixer.Attach(&graph);
+        mixer.AttachTaps(&taps);
+        mixer.BindSourceDevice("fx", 7);
+        std::vector<float> program(480 * 2), second(480 * 2);
+        for (int chunk = 0; chunk < 40; ++chunk) {
+            CHECK(mixer.Render(program.data(), 480, 2, kRate));
+            CHECK(mixer.RenderOutput("out:spk2", second.data(), 480, 2, kRate));
+            const size_t at = static_cast<size_t>(chunk) * 480 + 100;
+            CHECK(Near(program[200], Sine(0.2f, 437)(at), 1e-4f));
+            CHECK(Near(second[200], Sine(0.2f, 437)(at), 1e-4f));
+        }
+    }
+
+    // EACH SOURCE ARRIVES AS ITS DESTINATION SETS IT: one on the left, the other on the right and 6 dB down.
+    {
+        pr::ProductionGraph graph;
+        WireFx(graph);
+        CHECK(graph.AddSource("fx2", "Second mic", pr::SignalType::Audio).ok());
+        CHECK(graph.Connect("fx2", "fxbus", pr::SignalType::Audio).ok());
+        pr::SendSettings left, right;
+        left.right = false;
+        right.left = false;
+        right.gainDb = -6.0;
+        CHECK(graph.SetSend("fxbus", "fx", left).ok());
+        CHECK(graph.SetSend("fxbus", "fx2", right).ok());
+        StubTapAudio taps;
+        pr::AudioMixer mixer;
+        mixer.Attach(&graph);
+        mixer.AttachTaps(&taps);
+        mixer.BindSourceDevice("fx", 7);
+        mixer.BindSourceDevice("fx2", 8);
+        std::vector<float> out(480 * 2);
+        CHECK(mixer.Render(out.data(), 480, 2, kRate));
+        CHECK(Near(out[0], 1.0f, 1e-4f));          // only the first mic on the left
+        CHECK(Near(out[1], Db(-6), 1e-4f));        // only the second on the right
+
+        // Its own delay holds one source back and not the other; muted, it is gone.
+        left.delayMs = 10;
+        right.mute = true;
+        CHECK(graph.SetSend("fxbus", "fx", left).ok());
+        CHECK(graph.SetSend("fxbus", "fx2", right).ok());
+        CHECK(mixer.Render(out.data(), 480, 2, kRate));
+        CHECK(out[0] == 0.0f && out[1] == 0.0f);   // 480 frames of delay
+        CHECK(mixer.Render(out.data(), 480, 2, kRate));
+        CHECK(Near(out[0], 1.0f, 1e-4f) && out[1] == 0.0f);
+
+        // They are saved with the graph.
+        const auto saved = graph.Serialize();
+        CHECK(saved.ok());
+        pr::ProductionGraph reopened;
+        CHECK(saved.ok() && reopened.Restore(saved.value()).ok());
+        const auto bus = reopened.GetNode("fxbus");
+        CHECK(bus.ok() && bus.value().sends.size() == 2);
+        if (bus.ok() && bus.value().sends.size() == 2) {
+            const pr::SendSettings &first = bus.value().sends.at("fx");
+            const pr::SendSettings &second = bus.value().sends.at("fx2");
+            CHECK(first.left && !first.right && first.delayMs == 10 && !first.mute);
+            CHECK(!second.left && second.right && second.mute && std::abs(second.gainDb + 6.0) < 1e-9);
+        }
+    }
+
+    // THE SPEAKERS SET EACH BUS THEIR OWN WAY, as it is played: the recording of them is not touched.
+    {
+        pr::ProductionGraph graph;
+        WireFx(graph);
+        pr::SendSettings rightOnly;
+        rightOnly.left = false;
+        CHECK(graph.SetSend(pr::kSpeakersOutputId, "fxbus", rightOnly).ok());
+        StubTapAudio taps;
+        pr::AudioMixer mixer;
+        mixer.Attach(&graph);
+        mixer.AttachTaps(&taps);
+        mixer.BindSourceDevice("fx", 7);
+        float tappedLeft = 0.0f;
+        (void)mixer.AddMixTap(pr::kSpeakersOutputId,
+            [&tappedLeft](const float *samples, uint32_t, uint32_t, uint32_t, uint64_t) { tappedLeft = samples[0]; });
+        std::vector<float> out(480 * 2);
+        CHECK(mixer.Render(out.data(), 480, 2, kRate));
+        CHECK(out[0] == 0.0f && Near(out[1], 1.0f, 1e-4f));
+        CHECK(Near(tappedLeft, 1.0f, 1e-4f));
+    }
+
+    // A file wired to a screen with sound plays on that screen's own device, as well as on the speakers.
+    {
+        pr::ProductionGraph graph;
+        WireFx(graph);
+        pr::OutputConfig screen;
+        CHECK(graph.AddOutput("out:hdmi2", "Hall screen", pr::SignalType::Video, screen).ok());
+        CHECK(graph.SetMeta("out:hdmi2", pr::kMediaOutputMeta, "1").ok());
+        pr::AudioMixer mixer;
+        mixer.Attach(&graph);
+        const std::vector<float> file(9600 * 2, 0.5f);
+        mixer.PushMedia(file.data(), 9600, kRate);
+        std::vector<float> out(480 * 2);
+        CHECK(mixer.RenderOutput("out:hdmi2", out.data(), 480, 2, kRate));
+        CHECK(Near(out[0], 0.5f, 1e-4f));
+        CHECK(mixer.Render(out.data(), 480, 2, kRate) == false);   // and the speakers were not told to take it
+    }
+
     // An input's Delay holds it back by that long.
     {
         pr::ProductionGraph graph;
@@ -878,6 +988,24 @@ void TestProductionEngine() {
 
 // ---------------------------------------------------------------------------
 void TestProductionAudioMixer() {
+    // ---- the Speakers' DELAY holds back a file on air too -------------------
+    {
+        pr::ProductionGraph room;
+        pr::OutputConfig out;
+        out.caps.supportsVideo = false;
+        CHECK(room.AddOutput(pr::kSpeakersOutputId, "Speakers", pr::SignalType::Audio, out).ok());
+        CHECK(room.SetMeta(pr::kSpeakersOutputId, pr::kDelayMeta, "10").ok());   // 480 frames at 48 kHz
+        pr::AudioMixer mixer;
+        mixer.Attach(&room);
+        mixer.SetMediaOnSpeakers(true);
+        const std::vector<float> file(9600 * 2, 0.5f);
+        mixer.PushMedia(file.data(), 9600, 48000);
+        std::vector<float> heard(960 * 2, -1.0f);
+        CHECK(mixer.Render(heard.data(), 960, 2, 48000));
+        CHECK(heard[0] == 0.0f && heard[479 * 2] == 0.0f);   // held back for the delay
+        CHECK(heard[480 * 2] > 0.4f && heard[959 * 2 + 1] > 0.4f);   // then the file
+    }
+
     pr::ProductionGraph graph;
     CHECK(graph.AddBus("bus1", "Main", pr::BusRole::Program, pr::SignalType::Audio).ok());
     CHECK(graph.AddSource("src1", "Mic", pr::SignalType::Audio).ok());

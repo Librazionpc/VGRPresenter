@@ -8,11 +8,12 @@ in the middle of a service.
 
 ## What's New
 
-- **Point the reader to their place.** With a Bible passage or a sermon from The Table on air, press **Pointer** at the
-  top of the centre preview. The word under your mouse lights up on the screens, and pressing and dragging lights up a
-  whole stretch, in both Slide and Scroll mode. Press the button again to remove it. The highlight hugs the letters, and
-  you can choose its colour beside the button while it is on, or under Settings · General → Pointer color. Before you
-  are on air you can try it too: the words light up on the centre preview only.
+- **Point the reader to their place.** With a Bible passage or a sermon from The Table in the centre preview,
+  double-click a word to highlight it. That switches **Pointer** on, and pressing and dragging then highlights a whole
+  stretch, in both Slide and Scroll mode. Just moving the mouse marks nothing. A highlight is kept: it shows on the
+  screens wherever those words appear, also after the app is restarted, and double-clicking it takes it off. The
+  highlight hugs the letters, and you can choose its colour beside the button while Pointer is on, or under
+  Settings · General → Pointer color.
 
 - **Highlights.** In Scripture and The Table, pick one or more verses or paragraphs and press **Highlight** above them.
   They are kept under **Highlights** in the list on the left; click one to open it again, or press ✕ to remove it. The
@@ -27,6 +28,15 @@ in the middle of a service.
   tile and in a short message telling you what to do; clicking the warning brings a closed, minimised or covered
   window back without going off air. The app cannot see the projector itself, so one that is switched off or on the
   wrong input may not be noticed.
+
+- **Mix each source on its own.** Editing the speakers or a sound bus now lists every source going into it, plus
+  **Overall** for the whole mix. Give each source its own volume, delay and effects, and send it to the left side, the
+  right side or both. These apply only there. The card also shows the source's own channels; a change to those changes
+  the source everywhere.
+- **Sound over HDMI.** If a screen or projector can play sound, route a source to that output and it is heard there.
+- **See what the app reads.** The new **Privacy & Sensors** page in Settings lists what the app reads from your computer,
+  with a switch for what you can turn off. Vendor graphics-card data, pasting pictures and shortcuts used while another
+  program is in front are off until you allow them. The microphone and camera are too, unless you already had one set up.
 
 - **The speakers have their own settings.** Choose where the sound comes out, and set its volume, delay, channels and
   effects.
@@ -48,6 +58,13 @@ in the middle of a service.
 
 ## Improvements
 
+- **Choose which outputs show dynamic shows.** In Settings · Routing each output can now show or leave out dynamic
+  shows (the **D** button on its card), so a feed such as a lower third can stay clear of them.
+- **Sound meters say Mono or Stereo,** on microphones and video sources, and every bus and video source card now has a meter.
+- **Settings has a simpler top bar.** While Settings is open only the menu row shows, so the buttons for the main screen
+  are out of the way.
+- **NDI comes back after a network drop.** You are told when the network drops, and the NDI outputs start again by
+  themselves when it returns.
 - **A stream output now streams.** Right-click its tile to start or stop. It sends that output's own picture, in its own
   style, and its sound to the server and stream key in its streaming preset (RTMP or secure RTMPS). If the connection
   drops it keeps trying to get back, and tells you.
@@ -101,6 +118,12 @@ in the middle of a service.
 
 ## Fixes
 
+- **Fast scrolling gets to the end.** In Scroll mode, holding an arrow key or spinning the wheel could stop a few lines
+  short of the last verse or paragraph, or leave its label behind.
+- **A dynamic show is still there when you come back.** After switching tabs while one was on air, the centre preview
+  showed the show's code instead of its picture.
+- **Each tab offers only its own templates.** Scripture, The Table, shows and buses list just the templates made for
+  them, including in a style's settings. A template of the wrong kind that was picked before is no longer used.
 - **Two HDMI outputs stay on their own screens.** One screen could be left without a picture: two identical
   monitors or projectors were treated as one, an output set to a larger resolution than its screen spilled over onto
   the next one, and a window that Windows moved after a cable or power blip stayed where it landed. An output also

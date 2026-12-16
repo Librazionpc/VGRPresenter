@@ -129,11 +129,12 @@ Rectangle {
         Behavior on opacity { NumberAnimation { duration: 100 } }
         Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
-        Text {
+        IconGlyph {
             anchors.centerIn: parent
+            name: "close"   // drawn, not the "✕" character: finding a font that has it cost the start ~0.4 s
             color: Theme.dangerLight
-            font.pixelSize: 12
-            text: "✕"
+            width: 10
+            height: 10
         }
 
         MouseArea {

@@ -28,6 +28,10 @@ void bakeWholeStyleTemplate(bp::OutputStyleSpec &spec)
     const QString key = QString::fromStdString(spec.templateKey);
     if (key.isEmpty() || key.startsWith(QLatin1String("tpl-")) == false)
         return;
+    // Over every kind of content only the family slots (below) may carry it, each checked for its own kind.
+    const QString kind = QString::fromStdString(spec.contentType);
+    if (kind.isEmpty() || TemplateLibraryService::instance().usable(key, kind).isEmpty())
+        return;
     const QVariantMap design = TemplateLibraryService::instance().design(key);
     const QVariantList blocks = design.value(QStringLiteral("blocks")).toList();
     if (blocks.isEmpty())
@@ -44,6 +48,11 @@ void bakeFamilyTemplates(bp::OutputStyleSpec &spec)
         const QString famKey = QString::fromStdString(spec.familyTemplateKeys[i]);
         if (famKey.isEmpty() || famKey.startsWith(QLatin1String("tpl-")) == false)
             continue;   // "" = none for this family; a preset key rides LayoutFor — no bake
+        if (TemplateLibraryService::instance()
+                .usable(famKey, QString::fromLatin1(FamilySlots::Rows()[i].tag)).isEmpty()) {
+            spec.familyTemplateKeys[i].clear();   // made for something else: as if nothing was picked
+            continue;
+        }
         const QVariantMap design = TemplateLibraryService::instance().design(famKey);
         const QVariantList blocks = design.value(QStringLiteral("blocks")).toList();
         if (blocks.isEmpty())
@@ -61,6 +70,9 @@ void bakeFamilyTemplates(bp::OutputStyleSpec &spec)
             for (size_t i = 0; i < 4; ++i) {
                 if (!spec.familyTemplateKeys[i].empty() || !spec.familyTemplateBlocks[i].empty())
                     continue;   // explicit pick (baked above) always wins
+                if (TemplateLibraryService::instance()
+                        .usable(wholeKey, QString::fromLatin1(FamilySlots::Rows()[i].tag)).isEmpty())
+                    continue;
                 spec.familyTemplateBlocks[i].reserve(wholeBlocks.size());
                 for (const QVariant &b : wholeBlocks)
                     spec.familyTemplateBlocks[i].push_back(ShowConverter::blockFromVariant(b.toMap()));
@@ -84,7 +96,8 @@ void bakeGroupTemplate(bp::OutputStyleSpec &spec, const QString &slideTag)
 {
     if (slideTag.isEmpty())
         return;
-    const QString key = GroupListModel::instance()->templateForTag(slideTag);
+    const QString key = TemplateLibraryService::instance().usable(
+        GroupListModel::instance()->templateForTag(slideTag), QStringLiteral("shows"));
     if (key.isEmpty())
         return;
     const QVariantMap design = TemplateLibraryService::instance().design(key);
@@ -142,6 +155,9 @@ bps::presentation::OutputStyleSpec specForStyleRow(int row, const StyleListModel
         categoryTemplate.templateKey = entry.value(QStringLiteral("templateKey")).toString().trimmed().toStdString();
         categoryTemplate.overrideEnabled = entry.value(QStringLiteral("overrideEnabled")).toBool();
         if (categoryTemplate.category.empty() || categoryTemplate.templateKey.empty())
+            continue;
+        if (TemplateLibraryService::instance()
+                .usable(QString::fromStdString(categoryTemplate.templateKey), QStringLiteral("shows")).isEmpty())
             continue;
         const QVariantMap design = TemplateLibraryService::instance().design(
             QString::fromStdString(categoryTemplate.templateKey));

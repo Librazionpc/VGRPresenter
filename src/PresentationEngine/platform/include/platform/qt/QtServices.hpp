@@ -12,9 +12,8 @@
 // docs/platform/qt_first_platform.md.
 //
 // STAGE 1 of the cage: paths, locale, libraries, threading (plus the Qt filesystem in
-// QtFilesystem.hpp). DISPLAYS are deliberately NOT here yet — QScreen may only be read on the
-// interface thread, and that hand-off is being designed together with the HDMI device-feed work
-// rather than bolted on now (the native monitor adapter stays in place).
+// QtFilesystem.hpp). DISPLAYS are NOT in this header: QScreen may only be read on the interface thread,
+// so they live in their own class (QtMonitor.hpp) with a snapshot the engine can read from any thread.
 
 #include "platform/ILibrary.hpp"
 #include "platform/ILocale.hpp"

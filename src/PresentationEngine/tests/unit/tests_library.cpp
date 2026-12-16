@@ -302,6 +302,56 @@ void TestOverlayLibrary() {
     (void)fs.RemoveAll(root);
 }
 
+// Which content a template may be used for: what it holds decides (placeholders, contentType, bus windows), the
+// category only when nothing does, and nothing crosses from one kind to another.
+void TestTemplateFamilies() {
+    const auto config = lib::TemplateLibraryConfig();
+    for (const auto& t : config.defaultDesigns) {
+        const std::string family = lib::DesignFamily(t);
+        CHECK(family == (t.category == "song" || t.category == "presentation" ? std::string("shows") : t.category));
+        int fits = 0;
+        for (const char* place : {"shows", "scripture", "table", "buses"})
+            fits += lib::DesignFitsFamily(t, place) ? 1 : 0;
+        CHECK(fits == 1);
+    }
+    lib::Design mine;
+    mine.category = "cat-mine";
+    bps::presentation::ContentBlock text;
+    text.kind = "text";
+    mine.blocks = { text };
+    CHECK(lib::DesignFamily(mine) == "shows");
+    CHECK(lib::DesignFitsFamily(mine, "media") && !lib::DesignFitsFamily(mine, "scripture"));
+    mine.blocks[0].text = "{scripture_text}";
+    CHECK(lib::DesignFamily(mine) == "scripture" && !lib::DesignFitsFamily(mine, "table"));
+    mine.blocks[0].text = "{table_text}";
+    CHECK(lib::DesignFamily(mine) == "table" && !lib::DesignFitsFamily(mine, "scripture"));
+    // An older The Table template still naming scripture placeholders stays The Table's: its category says so.
+    mine.category = "table";
+    mine.blocks[0].text = "{scripture_text}";
+    CHECK(lib::DesignFitsFamily(mine, "table") && !lib::DesignFitsFamily(mine, "scripture"));
+    // FILED IN THE WRONG CATEGORY: what the design holds still decides.
+    mine.category = "song";
+    CHECK(lib::DesignFamily(mine) == "scripture");
+    mine.category = "scripture";
+    mine.blocks[0].text = "{table_text}";
+    CHECK(lib::DesignFamily(mine) == "table");
+    mine.blocks[0].text.clear();
+    mine.contentType = "song";
+    CHECK(lib::DesignFamily(mine) == "shows");
+    mine.category = "song";
+    mine.contentType = "scripture";
+    CHECK(lib::DesignFamily(mine) == "scripture");
+    mine.category = "scripture";
+    mine.contentType = "table";
+    mine.blocks[0].text = "{scripture_text}";
+    CHECK(lib::DesignFamily(mine) == "table");
+    mine.category = "song";
+    mine.contentType.clear();
+    mine.blocks[0].text.clear();
+    mine.blocks[0].kind = "bus";
+    CHECK(lib::DesignFamily(mine) == "buses");
+}
+
 void TestTemplateLibrary() {
     auto& fs = bps::platform::PlatformAccessor::Get().Filesystem();
     const std::string root = "/tmp/bps_template_library";

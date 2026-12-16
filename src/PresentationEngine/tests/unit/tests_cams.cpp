@@ -353,32 +353,7 @@ void TestCamsIndexerSearch() {
     ix.Remove(a.uuid);
     CHECK(ix.IndexedCount() == 1);
 }
-void TestCamsWatcherValidator() {
-    // Watcher over a memory VFS
-    auto mem = std::make_shared<content::MemoryVfs>("w");
-    CHECK(mem->WriteText("one.txt", "1").ok());
-    content::AssetWatcher w;
-    std::vector<content::WatchChange> seen;
-    w.SetCallback([&](const content::WatchChange& c) { seen.push_back(c); });
-    CHECK(w.AddRoot("w:/", [&](std::string_view) -> std::optional<std::vector<std::string>> {
-        auto l = mem->List("");
-        if (!l.ok()) return std::nullopt;
-        return l.value();
-    }).ok());
-    CHECK(w.RootCount() == 1);
-    CHECK(w.Poll().empty());   // baseline: no changes
-    CHECK(mem->WriteText("two.txt", "2").ok());
-    auto changes = w.Poll();
-    CHECK(changes.size() == 1);
-    CHECK(changes[0].kind == content::WatchChange::Kind::Added);
-    CHECK(changes[0].path == "two.txt");
-    CHECK(mem->Remove("one.txt").ok());
-    auto removed = w.Poll();
-    bool sawRemoved = false;
-    for (const auto& c : removed) if (c.kind == content::WatchChange::Kind::Removed) sawRemoved = true;
-    CHECK(sawRemoved);
-    CHECK(seen.size() >= 1);   // callback fired
-
+void TestCamsValidator() {
     // Validator
     content::AssetValidator v;
     content::AssetMetadata good;
@@ -565,7 +540,12 @@ void TestCamsContentManager() {
     CHECK(cm.ReadText(dup.value()).ok());
 
     // Import a host file through the importer pipeline
-    const std::string host = dir + "/hostfile.json";
+    // Outside the library: its folder is watched from the moment it is mounted, so anything written in it is a
+    // library file in its own right, and a slow run picked up the host file and the exports as extra assets.
+    const std::string outside = "/tmp/bps_cams_outside";
+    fs::remove_all(outside, ec);
+    fs::create_directories(outside, ec);
+    const std::string host = outside + "/hostfile.json";
     {
         std::ofstream f(host);
         f << "{\"title\":\"Imported\"}";
@@ -589,10 +569,10 @@ void TestCamsContentManager() {
     (void)cm.ShrinkCache(0.5);
 
     // Export single + package
-    const std::string out = dir + "/out.txt";
+    const std::string out = outside + "/out.txt";
     CHECK(cm.Export(u1.value(), "text", out).ok());
     CHECK(fs::exists(out, ec));
-    const std::string pkg = dir + "/pkg.zip";
+    const std::string pkg = outside + "/pkg.zip";
     CHECK(cm.ExportPackage({u1.value(), dup.value()}, pkg).ok());
     CHECK(fs::exists(pkg, ec));
     // Mount the exported package and read it back
@@ -603,17 +583,53 @@ void TestCamsContentManager() {
     }
     CHECK(zm.ok());   // package must have been produced
 
-    // Watcher: register a change
+    // Watcher: a file written into the watched folder becomes an asset. The PAL's 250 ms poll reports the
+    // folder, so wait for the row instead of polling by hand.
     CHECK(cm.WatchRoot("lib", "").ok());
     {
         std::ofstream f(dir + "/watched.txt");
         f << "new file";
     }
-    cm.PollWatch();
     bool sawWatched = false;
-    for (const auto& m : cm.List())
-        if (m.name == "watched.txt") sawWatched = true;
+    for (int i = 0; i < 100 && !sawWatched; ++i) {
+        for (const auto& m : cm.List())
+            if (m.name == "watched.txt") sawWatched = true;
+        if (!sawWatched) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
     CHECK(sawWatched);
+
+    // A file the watcher has already recorded, then imported from where it lies: still ONE record for it.
+    {
+        std::ofstream f(dir + "/inplace.json");
+        f << "{}";
+    }
+    auto rowsFor = [&cm](const std::string& path) {
+        int n = 0;
+        for (const auto& m : cm.List())
+            if (m.path == path) ++n;
+        return n;
+    };
+    for (int i = 0; i < 100 && rowsFor("inplace.json") == 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(rowsFor("inplace.json") == 1);
+    auto inPlace = cm.ImportFile(dir + "/inplace.json", {});
+    CHECK(inPlace.ok());
+    CHECK(rowsFor("inplace.json") == 1);
+    CHECK(cm.Delete(inPlace.value()).ok());
+    fs::remove(dir + "/inplace.json", ec);
+
+    // A file deleted from the folder leaves the library.
+    {
+        std::ofstream f(dir + "/gone.txt");
+        f << "soon gone";
+    }
+    for (int i = 0; i < 100 && rowsFor("gone.txt") == 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(rowsFor("gone.txt") == 1);
+    fs::remove(dir + "/gone.txt", ec);
+    for (int i = 0; i < 100 && rowsFor("gone.txt") != 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(rowsFor("gone.txt") == 0);
 
     // Validation: delete a file out from under the db to force a missing_file
     // (the asset was moved to songs/grace.txt earlier)
@@ -632,6 +648,9 @@ void TestCamsContentManager() {
     // Delete
     CHECK(cm.Delete(dup.value()).ok());
     CHECK(cm.AssetCount() == 3);   // grace.txt, watched.txt, hostfile.json
+    if (cm.AssetCount() != 3)   // name what is left, so a failure says which row the watch got wrong
+        for (const auto& m : cm.List())
+            std::printf("[cams] after delete: %s:/%s\n", m.vfs.c_str(), m.path.c_str());
     CHECK(cm.Delete(ui.value()).ok());
 
     // Persistence: Shutdown flushes to the DatabaseManager; re-init restores.

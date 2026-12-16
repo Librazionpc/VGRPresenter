@@ -783,4 +783,30 @@ Result<pres::SlideTemplate> DesignLibrary::AsTemplate(std::string_view id) const
         if (d.id == id) return ToTemplate(d);
     return Missing();
 }
+std::string DesignFamily(const Design& d) {
+    // WHAT THE DESIGN SAYS ABOUT ITSELF comes before where it was filed: a template is easily put in the wrong
+    // category. Its placeholders, then what it was made as (contentType), then its bus windows.
+    bool scripture = false, windows = false;
+    for (const pres::ContentBlock& b : d.blocks) {
+        windows = windows || b.kind == "bus";
+        if (b.kind != "text") continue;
+        if (b.text.find("{table_") != std::string::npos) return "table";
+        scripture = scripture || b.text.find("{scripture") != std::string::npos;
+    }
+    // (The Table's older templates name {scripture_...} placeholders, so what one was made as settles those.)
+    if (d.contentType == "table") return "table";
+    if (scripture) return d.contentType.empty() && d.category == "table" ? "table" : "scripture";
+    if (d.contentType == "scripture") return "scripture";
+    if (windows || d.contentType == "buses") return "buses";
+    if (!d.contentType.empty()) return "shows";
+    // Nothing in it says: the category does.
+    if (d.category == "scripture" || d.category == "table" || d.category == "buses") return d.category;
+    return "shows";
+}
+
+bool DesignFitsFamily(const Design& d, std::string_view family) {
+    const std::string own = DesignFamily(d);
+    if (family == "media" || family == "overlay" || family == "song") return own == "shows";
+    return own == family;
+}
 } // namespace bps::library

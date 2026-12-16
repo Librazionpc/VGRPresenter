@@ -102,7 +102,12 @@ private:
     void WorkerLoop();
     std::shared_ptr<Task> FindTask(TaskHandle id) const;
 
-    static thread_local std::shared_ptr<Task> tlsCurrentTask_;
+    // A PLAIN POINTER, never a shared_ptr: a thread_local with a destructor runs it as the thread ends, and on
+    // Windows + MinGW that runs after the thread's storage is gone — a use-after-free in EVERY thread that ever
+    // asked CurrentTaskCancelled() (heap corruption 0xC0000374, or a fault in ~shared_ptr at thread exit; it
+    // surfaced when an NDI sound receiver's thread ended). The worker's own `task` keeps the Task alive while
+    // it runs, so the pointer never dangles.
+    static thread_local Task *tlsCurrentTask_;
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;

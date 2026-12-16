@@ -683,6 +683,9 @@ Item {
             gateItems.push({ id: "toggleMedia", label: o.showMedia === false
                 ? qsTr("Show media on this output")
                 : qsTr("Hide media on this output") })
+            gateItems.push({ id: "toggleDynamic", label: o.showDynamic === false
+                ? qsTr("Show dynamic shows on this output")
+                : qsTr("Hide dynamic shows on this output") })
         }
         if (layer === 2) {
             const items = [{ id: "edit", label: qsTr("Configure output") }]
@@ -838,10 +841,17 @@ Item {
             const o = root.outputByRow(rosterRow)
             OutputListModel.setShowMedia(rosterRow, !(o && o.showMedia !== false))
         }
+        else if (id === "toggleDynamic") {
+            const o = root.outputByRow(rosterRow)
+            OutputListModel.setShowDynamic(rosterRow, !(o && o.showDynamic !== false))
+        }
         else if (id === "delete") root.deleteOutputRow = rosterRow
     }
 
+    readonly property string mediaGateKey: "gate:media"
     function portOffset(key, kind) {
+        // The Media card stacks its permission dot over its sound dot (its sound wires sit with the audio ones).
+        if (key === root.mediaGateKey) return kind === "audio" ? 11 : -11
         if (!root.cardHasTwoDots(key)) return 0
         if (kind === "video") return -11
         if (kind === "audio") return 11
@@ -1062,6 +1072,8 @@ Item {
             return (LiveOutputService.activeOverlays || []).length > 0 ? 1 : 0
         if (k === "gate:media")
             return LiveOutputService.mediaOnAir === true ? 1 : 0
+        if (k === "gate:dynamic")
+            return String((LiveOutputService.onAirSlide || {}).showCategory || "") === "Dynamic shows" ? 1 : 0
         if (k.indexOf("style:") === 0) {
             const index = root.styleRowOf(k)
             if (!root.textOnProgram || root.styleScreenCount(index) === 0)
@@ -1233,17 +1245,28 @@ Item {
             const to = root.keyForOutput(Number(o.row))
             for (let g = 0; g < root.gateCards.length; ++g) {
                 const gate = root.gateCards[g].key
-                const open = gate === "overlay" ? o.showOverlay === true
-                                                : o.showMedia === true
-                if (!open) continue
+                if (!root.gateOpen(o, gate)) continue
                 const from = root.keyForGate(g)
                 const a = root.portPoint(from, "gate", "out")
                 const b = root.portPoint(to, "style", "in")
                 if (a === null || b === null) continue
                 out.push({ from: from, to: to, kind: "gate",
                            x1: a.x, y1: a.y, x2: b.x,
-                           y2: b.y + (gate === "overlay" ? -6 : 6) })
+                           y2: b.y + (gate === "overlay" ? -6 : gate === "media" ? 6 : 12) })
             }
+        }
+
+        // Media card → output / Speakers: where a played file is HEARD (RoutingService "mediaSound"), drawn as an
+        // audio wire into the destination's audio dot — the same wire a bus's sound makes.
+        for (let i = 0; i < rows.length; ++i) {
+            const o = rows[i]
+            if (o.mediaSound !== true) continue
+            const to = root.keyForOutput(Number(o.row))
+            const a = root.portPoint(root.mediaGateKey, "audio", "out")
+            const b = root.portPoint(to, "audio", "in")
+            if (a === null || b === null) continue
+            out.push({ from: root.mediaGateKey, to: to, kind: "audio",
+                       x1: a.x, y1: a.y, x2: b.x, y2: b.y })
         }
 
         // output → Speakers: the sound that output carries is heard on the speakers. Both ends are on
@@ -1316,8 +1339,22 @@ Item {
     // ---- The two GATES: Overlays and Media ------------------------------------
     readonly property var gateCards: [
         { key: "overlay", title: qsTr("Overlays"), layer: qsTr("Overlay layer") },
-        { key: "media", title: qsTr("Media"), layer: qsTr("Media layer") }
+        { key: "media", title: qsTr("Media"), layer: qsTr("Media layer") },
+        { key: "dynamic", title: qsTr("Dynamic shows"), layer: qsTr("Drawn as designed") }
     ]
+    function gateOpen(o, gate) {
+        return gate === "overlay" ? o.showOverlay === true
+             : gate === "media" ? o.showMedia === true
+                                : o.showDynamic === true
+    }
+    function setGate(row, gate, on) {
+        if (gate === "overlay")
+            OutputListModel.setShowOverlay(row, on)
+        else if (gate === "media")
+            OutputListModel.setShowMedia(row, on)
+        else
+            OutputListModel.setShowDynamic(row, on)
+    }
     // The output rows a gate wire reaches — read from the rows, because the flag on
     // the row IS the wire (see OutputListModel's OutputItem::showOverlay).
     function gateAllowedRows(gate) {
@@ -1327,8 +1364,7 @@ Item {
             const o = rows[i]
             if (o.system || String(o.kind || "").toUpperCase() === "SPEAKER")
                 continue
-            const on = gate === "overlay" ? o.showOverlay === true : o.showMedia === true
-            if (on)
+            if (root.gateOpen(o, gate))
                 out.push(Number(o.row))
         }
         return out
@@ -1366,6 +1402,9 @@ Item {
                 connected: kind === "speaker"
                            ? (side === "out" ? root.wiresFrom(key, "speaker").length > 0
                                              : root.wiresInto(key, "speaker").length > 0)
+                           // A gate card's two dots (the Media card's permission and its sound) each light
+                           // for their own wires only.
+                           : key.indexOf("gate:") === 0 ? root.wiresFrom(key, kind).length > 0
                            : root.portConnected(key, side)
             })
         }
@@ -1399,6 +1438,9 @@ Item {
         // centreline, because a permission is one thing — not a pair.
         for (let i = 0; i < root.gateCards.length; ++i)
             add(root.keyForGate(i), "gate", "out")
+        // ...and the Media card SENDS ITS SOUND too, from an audio dot of its own (green, like a bus's): where it
+        // is wired — the Speakers, an output's recording / stream / NDI feed — a played file is heard.
+        add(root.mediaGateKey, "audio", "out")
         return list
     }
 
@@ -1560,6 +1602,15 @@ Item {
             return sink !== Number(fromKey.substring(4)) && root.outputAccepts(sink, "video")
         }
 
+        // The Media card's SOUND: into any output that takes sound — the Speakers card included.
+        if (fromKey === root.mediaGateKey && aKind === "audio") {
+            if (toCol !== 3 || toKey.indexOf("out:") !== 0) return false
+            const o = root.outputByRow(Number(toKey.substring(4)))
+            return o !== null && o.acceptsAudio === true
+                   && String(o.kind || "").toUpperCase() !== "SPEAKER" || (o !== null && o.system === true)
+        }
+        // (a gate card never carries a picture wire: resolveKind must not turn a refused sound drop into one)
+        if (fromKey.indexOf("gate:") === 0 && (aKind === "video" || aKind === "audio")) return false
         if (aKind === "gate" || fromKey.indexOf("gate:") === 0) {
             if (fromCol !== 1 || toCol < 2) return false
             if (toKey.indexOf("out:") !== 0) return false
@@ -1681,16 +1732,18 @@ Item {
         const fromKey = ca < cb ? a : b
         const toKey = ca < cb ? b : a
 
+        // The Media card's sound wire (RoutingService.setMediaSoundTo; the Speakers card is row -1).
+        if (fromKey === root.mediaGateKey && kind === "audio") {
+            const o = root.outputByRow(Number(toKey.substring(4)))
+            if (o === null) return false
+            return RoutingService.setMediaSoundTo(o.system === true ? -1 : Number(o.row), o.mediaSound !== true)
+        }
         if (kind === "gate" || fromKey.indexOf("gate:") === 0) {
             const gate = fromKey.substring(5)
             const row = Number(toKey.substring(4))
             const o = root.outputByRow(row)
             if (o === null) return false
-            const open = gate === "overlay" ? o.showOverlay === true : o.showMedia === true
-            if (gate === "overlay")
-                OutputListModel.setShowOverlay(row, !open)
-            else
-                OutputListModel.setShowMedia(row, !open)
+            root.setGate(row, gate, !root.gateOpen(o, gate))
             return true
         }
 
@@ -1767,10 +1820,7 @@ Item {
             // Cutting a gate wire takes the permission away for that output alone.
             const gate = w.from.substring(5)
             const row = Number(w.to.substring(4))
-            if (gate === "overlay")
-                OutputListModel.setShowOverlay(row, false)
-            else
-                OutputListModel.setShowMedia(row, false)
+            root.setGate(row, gate, false)
         } else if (w.kind === "style") {
             // A style wire's FROM end is the style; the screen is where it lands.
             OutputListModel.setStyle(Number(w.to.substring(4)), "")
@@ -1982,7 +2032,8 @@ Item {
         const label = String(data.sublabel).trim()
         if (label === "")
             return 0
-        return LiveOutputService.inputDelivery(label, String(data.kind || "")) === "connected" ? 100 : 0
+        // "ok" is inputDelivery's word for frames arriving (it never says "connected": that is SourceHealth's).
+        return LiveOutputService.inputDelivery(label, String(data.kind || "")) === "ok" ? 100 : 0
     }
     function sinkVideoValue(rosterRow) {
         void LiveOutputService.feedHealthRev
@@ -2116,9 +2167,11 @@ Item {
     }
     function layoutClassOf(key) { return ScreenHelpers.layoutClassOf(key) }
     function styleSubtitle(style) {
-        const keys = [style.familyTemplateShows, style.familyTemplateMedia,
-                      style.familyTemplateScripture, style.familyTemplateTable]
-                     .filter(k => typeof k === "string" && k !== "")
+        const keys = [TemplateLibraryService.usable(style.familyTemplateShows ?? "", "shows"),
+                      TemplateLibraryService.usable(style.familyTemplateMedia ?? "", "media"),
+                      TemplateLibraryService.usable(style.familyTemplateScripture ?? "", "scripture"),
+                      TemplateLibraryService.usable(style.familyTemplateTable ?? "", "table")]
+                     .filter(k => k !== "")
         if (keys.length === 0)
             keys.push(String(style.templateKey || ""))
         const kinds = new Set(keys.map(root.layoutClassOf).filter(c => c !== ""))
@@ -2148,10 +2201,7 @@ Item {
         const o = root.outputByRow(row)
         if (!o)
             return
-        if (gate === "overlay")
-            OutputListModel.setShowOverlay(row, o.showOverlay === false)
-        else
-            OutputListModel.setShowMedia(row, o.showMedia === false)
+        root.setGate(row, gate, !root.gateOpen(o, gate))
     }
     // A sink's status colour, same rule: delivered frames are ordinary, a wired
     // sink with none is the warning.
@@ -2525,7 +2575,8 @@ Item {
                             // The OVERLAY gate: a look decision for the output, which travels while the
                             // show layer actually has overlays (see cardLiveState's gate:overlay).
                             readonly property bool isOverlayGate: wireShape.modelData.kind === "gate"
-                                                                  && String(wireShape.modelData.from) === "gate:overlay"
+                                                                  && (String(wireShape.modelData.from) === "gate:overlay"
+                                                                      || String(wireShape.modelData.from) === "gate:dynamic")
                             // Moves only while the source it leaves is really carrying that data AND it
                             // reaches THIS output. Measured, not assumed — and NOT gated on GO LIVE: a
                             // bus that is on air is pushing frames/sound whether or not the show has
@@ -2695,6 +2746,7 @@ Item {
                         gateChips: true
                         overlayOn: modelData.showOverlay !== false
                         mediaOn: modelData.showMedia !== false
+                        dynamicOn: modelData.showDynamic !== false
                         onGateToggled: (hoverKey, gate) => root.toggleCardGate(hoverKey, gate)
                         // The design's own empty state: a screen with nothing
                         // mapped to it says so instead of showing a dead picture.
@@ -2743,7 +2795,8 @@ Item {
                         nodeKey: key
                         title: modelData.title
                         subtitle: modelData.layer
-                        iconName: modelData.key === "overlay" ? "overlays" : "media"
+                        iconName: modelData.key === "overlay" ? "overlays"
+                                : modelData.key === "media" ? "media" : "image"
                         accent: root.gateCount(modelData.key) > 0 ? Theme.accent
                                                                   : Theme.textMuted
                         status: root.gateSummary(modelData.key)
@@ -2860,6 +2913,7 @@ Item {
                         gateChips: !modelData.system && String(modelData.kind || "").toUpperCase() !== "SPEAKER"
                         overlayOn: modelData.showOverlay !== false
                         mediaOn: modelData.showMedia !== false
+                        dynamicOn: modelData.showDynamic !== false
                         onGateToggled: (hoverKey, gate) => root.toggleCardGate(hoverKey, gate)
                         // Outputs say WHAT is arriving as a compact badge, so the
                         // transport line beside the name is never cut for it.

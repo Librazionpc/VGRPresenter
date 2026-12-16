@@ -23,7 +23,7 @@ LOG="$OUT/app.log"
 mkdir -p "$OUT"
 rm -f "$OUT"/*.png "$LOG"
 MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 GRAB="$BUILD/scroll_frames/ndigrab.exe"
 if [ ! -x "$GRAB" ]; then
     mkdir -p "$BUILD/scroll_frames"

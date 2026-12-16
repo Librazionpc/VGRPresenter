@@ -50,9 +50,12 @@ Item {
         try { picks = raw ? JSON.parse(String(raw)) : ({}) } catch (e) {
             console.warn("ShowTemplatePick: the Shows category templates could not be read — " + e)
         }
-        const categoryTemplate = root.category !== "" ? root.categoryTemplatePick(root.category, picks) : ""
+        // (a saved pick made for something else counts as none; the revision re-reads it when the library changes)
+        Deps.on(root.catalogRevision)
+        const categoryTemplate = root.category !== ""
+            ? TemplateLibraryService.usable(root.categoryTemplatePick(root.category, picks), "shows") : ""
         if (categoryTemplate !== "") return categoryTemplate
-        return String(SettingsService.values["shows.defaultTemplate"] ?? "")
+        return TemplateLibraryService.usable(String(SettingsService.values["shows.defaultTemplate"] ?? ""), "shows")
     }
     readonly property string outputCategoryTemplateId: {
         Deps.on(root.styleRevision)

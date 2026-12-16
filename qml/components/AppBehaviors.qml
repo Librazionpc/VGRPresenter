@@ -27,6 +27,8 @@ Item {
         NotificationCenter.registerAction("buses.undoRemove", function() { BusListModel.restoreRemovedBus() })
         // The media notice sends the operator straight to the board that fixes it.
         NotificationCenter.registerAction("routing.open", function() { root.window.openSettings("routing") })
+        // The bus-monitor notices that name a source to route (Media · Buses) open Settings · Audio & Video.
+        NotificationCenter.registerAction("av.open", function() { root.window.openSettings("av") })
         SettingsService.whenReady(function() { startTimer.start() })
         SpeakerService.watchForFeedback()
     }
@@ -171,6 +173,200 @@ Item {
             LiveOutputService.clearMedia()
     }
 
+    // ---- a source's sound that nobody will hear -----------------------------------------------------------------
+    // THE BUS OWNS ITS SOURCES, AND A BUS PLAYS ONLY WHERE IT IS ROUTED — by its kind: an audio / both bus by its
+    // sound wire to an output (or the Speakers), a video bus by its picture wire (the engine's SoundTargetsOf). So a
+    // microphone, a media file or an NDI feed routed only to buses that go nowhere is silent, with nothing on screen
+    // saying why. Two shapes, both with a button to the board that fixes them:
+    //   • NOWHERE — the bus reaches no output at all: told once per (bus, its sources), when a route change makes it
+    //     so (what was already so when the app started is not announced: the board shows it);
+    //   • HALF ROUTED, WHILE IN USE — a BOTH bus whose picture is on an output but whose sound goes nowhere (a
+    //     camera with sound showing silent), or whose sound plays but whose picture is shown nowhere: told at once
+    //     and AGAIN EVERY MINUTE for as long as it stays like that, because it is happening on air right now.
+    property var unheardBusKeys: ({})
+    property bool unheardSeeded: false
+    property var halfRouted: []      // the HALF ROUTED notices still true, repeated by halfRoutedReminder
+    Timer {
+        id: halfRoutedReminder
+        interval: 60000
+        repeat: true
+        running: root.halfRouted.length > 0
+        onTriggered: {
+            root.checkUnheardSources()          // still so? (a board change may have fixed it in between)
+            for (const n of root.halfRouted)
+                root.notifyRouting(n)
+        }
+    }
+    onStartedChanged: if (root.started) unheardCheck.restart()
+    Connections {
+        target: RoutingService
+        function onRoutingChanged() { unheardCheck.restart() }
+    }
+    Connections {
+        target: BusListModel
+        function onDataChanged() { unheardCheck.restart() }
+        function onRowsRemoved() { unheardCheck.restart() }
+    }
+    Timer {
+        id: unheardCheck
+        interval: 600        // one look after a burst of route edits, not one per wire
+        onTriggered: root.checkUnheardSources()
+    }
+    // The outputs (names) a bus reaches by one kind of wire.
+    function outputsWiredTo(busRow, type) {
+        const out = []
+        const rows = RoutingService.rows
+        for (let i = 0; i < rows.length; ++i) {
+            const o = rows[i]
+            if (!o || o.enabled === false)
+                continue
+            for (const w of (type === "video" ? (o.videoBuses || []) : (o.audioBuses || [])))
+                if (Number(w) === busRow) { out.push(String(o.name || "")); break }
+        }
+        return out
+    }
+    function quoted(names) {
+        return names.map((n) => "“" + n + "”").join(qsTr(", "))
+    }
+    // What is wrong on the board now: [{ key, repeat, title, message, crux }].
+    function routingProblems() {
+        const found = []
+        for (let b = 0; b < BusListModel.rowCount(); ++b) {
+            const bus = BusListModel.getBus(b)
+            if (!bus)
+                continue
+            const type = String(bus.type || "audio")
+            const busName = String(bus.name || "")
+            const sound = []        // what on this bus makes a sound
+            const picture = []      // what on this bus makes a picture
+            for (const r of (bus.routedAudioInputs || [])) {
+                const a = AudioInputListModel.getInput(r)
+                if (a && String(a.name || "") !== "")
+                    sound.push(String(a.name))
+            }
+            for (const r of (bus.routedVideoSources || [])) {
+                const v = VideoSourceListModel.getSource(r)
+                if (!v || String(v.name || "") === "")
+                    continue
+                picture.push(String(v.name))
+                if (v.kind === "media" || v.kind === "ndi")
+                    sound.push(String(v.name))
+            }
+            const pictureTo = root.outputsWiredTo(b, "video")
+            const soundTo = type === "video" ? pictureTo : root.outputsWiredTo(b, "audio")
+            const id = String(bus.id)
+            if (type === "both" && sound.length > 0 && pictureTo.length > 0 && soundTo.length === 0) {
+                found.push({ key: id + "\u001fhalf-sound\u001f" + sound.slice().sort().join("\u001f"), repeat: true,
+                             title: qsTr("Picture without sound"),
+                             message: qsTr("%1 is showing on %2 through “%3”, but its sound is not heard: that bus's sound is not connected to any output or the Speakers. Connect it in Settings · Routing.")
+                                          .arg(root.quoted(sound)).arg(root.quoted(pictureTo)).arg(busName),
+                             crux: sound.concat([busName]) })
+            } else if (type === "both" && picture.length > 0 && soundTo.length > 0 && pictureTo.length === 0) {
+                found.push({ key: id + "\u001fhalf-picture\u001f" + picture.slice().sort().join("\u001f"), repeat: true,
+                             title: qsTr("Sound without picture"),
+                             message: qsTr("“%1” is heard on %2, but its picture (%3) is not shown on any output. Send the bus's picture to an output in Settings · Routing.")
+                                          .arg(busName).arg(root.quoted(soundTo)).arg(root.quoted(picture)),
+                             crux: picture.concat([busName]) })
+            } else if (sound.length > 0 && soundTo.length === 0) {
+                const how = type === "video"
+                    ? qsTr("Send that bus's picture to an output in Settings · Routing and its sound goes with it.")
+                    : qsTr("Connect that bus to an output or the Speakers in Settings · Routing to hear it.")
+                found.push({ key: id + "\u001fnowhere\u001f" + sound.slice().sort().join("\u001f"), repeat: false,
+                             title: qsTr("Sound not reaching an output"),
+                             message: qsTr("%1 will not be heard: it is on “%2”, and that bus is not connected to any output. %3")
+                                          .arg(root.quoted(sound)).arg(busName).arg(how),
+                             crux: sound.concat([busName]) })
+            }
+        }
+        return found
+    }
+    function notifyRouting(n) {
+        console.log("[ROUTINGNOTICE] " + n.title + " | " + n.message)
+        EventBus.notify(n.message, "warning", n.title, "routing.bus.unheard", n.crux,
+                        { id: "routing.open", label: qsTr("Open Routing") })
+    }
+    function checkUnheardSources() {
+        // The board at start-up is the operator's own: the first look after start only takes note of it.
+        if (!root.started)
+            return
+        const problems = root.routingProblems()
+        const now = ({})
+        const half = []
+        for (const n of problems) {
+            now[n.key] = true
+            if (n.repeat)
+                half.push(n)
+            if (root.unheardSeeded && !root.unheardBusKeys[n.key])
+                root.notifyRouting(n)
+        }
+        root.unheardBusKeys = now
+        root.unheardSeeded = true
+        root.halfRouted = half         // the minute reminder runs while this is not empty
+    }
+
+    // A LIVE CAMERA / SCREEN / NDI THAT NO OUTPUT WILL SHOW. An input held by a bus is drawn only on the outputs
+    // that bus is wired to (OutputListModel::videoInputAllowed), so a take from a bus with no wire lights the card
+    // and leaves every tile empty. Said once per (source, what is missing), with the button to the board.
+    property string inputUnshownKey: ""
+    Connections {
+        target: LiveOutputService
+        // Not restart(): a running capture moves the input many times a second, and the check would never fire.
+        function onInputChanged() { if (!inputUnshownCheck.running) inputUnshownCheck.start() }
+    }
+    Timer {
+        id: inputUnshownCheck
+        interval: 400        // a take moves the input more than once on its way up
+        onTriggered: root.checkInputShown()
+    }
+    function inputUnshownProblem(label) {
+        if (label === "")
+            return null
+        let sourceName = ""
+        const holding = []
+        for (let b = 0; b < BusListModel.rowCount(); ++b) {
+            const bus = BusListModel.getBus(b)
+            if (!bus)
+                continue
+            for (const r of (bus.routedVideoSources || [])) {
+                const v = VideoSourceListModel.getSource(r)
+                if (!v || String(v.sublabel || "") !== label)
+                    continue
+                sourceName = String(v.name || label)
+                holding.push({ row: b, bus: bus })
+                break
+            }
+        }
+        if (holding.length === 0)
+            return null                  // no bus holds it: it is drawn everywhere
+        for (const h of holding)
+            if (root.outputsWiredTo(h.row, "video").length > 0)
+                return null              // at least one output shows it
+        const placed = holding.filter((h) => h.bus.onBoard === true)
+        const bus = (placed.length > 0 ? placed[0] : holding[0]).bus
+        const busName = String(bus.name || "")
+        let message = placed.length > 0
+            ? qsTr("“%1” is live, but no output is showing it. Its bus “%2” is in Settings · Routing and is not connected to an output yet: connect it to the outputs you want.")
+            : qsTr("“%1” is live, but no output is showing it. Add its bus “%2” to Settings · Routing first, then connect it to the outputs you want.")
+        message = message.arg(sourceName).arg(busName)
+        if (String(bus.type || "") === "both")
+            message += " " + qsTr("It carries sound too, so connect the bus's sound to hear it.")
+        return { key: label + "\u001f" + bus.id + "\u001f" + (placed.length > 0 ? "wire" : "add"),
+                 message: message, crux: [sourceName, busName] }
+    }
+    function checkInputShown() {
+        const problem = root.inputUnshownProblem(String(LiveOutputService.inputLabel || ""))
+        if (!problem) {
+            root.inputUnshownKey = ""
+            return
+        }
+        if (problem.key === root.inputUnshownKey)
+            return
+        root.inputUnshownKey = problem.key
+        console.log("[ROUTINGNOTICE] " + problem.message)
+        EventBus.notify(problem.message, "warning", qsTr("Not on any output"), "routing.input.unshown",
+                        problem.crux, { id: "routing.open", label: qsTr("Open Routing") })
+    }
+
     // Media sound follows the existing audio-bus wires. The picture can be
     // routed to a monitor while its audio bus is not connected to Speakers;
     // in that case LiveOutputService keeps the file audio muted and this gives
@@ -201,19 +397,15 @@ Item {
             root.mediaAudioRoutingKey = ""
             return
         }
-        const missing = RoutingService.mediaAudioOutputsWithoutSpeakerRoute()
-        if (missing.length === 0) {
-            root.mediaAudioRoutingKey = ""
-            return
-        }
-        const key = String(LiveOutputService.mediaPath) + "\u001f" + missing.join("\u001f")
+        // The Media card has its own sound wires (like a bus): the file is heard on the Speakers only when the
+        // card is wired to them.
+        const key = String(LiveOutputService.mediaPath)
         if (key === root.mediaAudioRoutingKey)
             return
         root.mediaAudioRoutingKey = key
-        EventBus.notify(qsTr("This media is not heard on the speakers: %1 is not connected to them. Connect it in Settings · Routing if you want to hear it.")
-                            .arg(missing.map((n) => "“" + n + "”").join(qsTr(", "))),
+        EventBus.notify(qsTr("This media is not heard on the Speakers: the “Media” card's sound is not wired to them. Wire it in Settings · Routing if you want to hear it here."),
                         "info", qsTr("Media audio not routed"), "routing.media.audio.unrouted",
-                        missing, { id: "routing.open", label: qsTr("Open Routing") })
+                        [qsTr("Media")], { id: "routing.open", label: qsTr("Open Routing") })
     }
 
     Timer {

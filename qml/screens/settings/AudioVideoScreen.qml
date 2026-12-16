@@ -33,70 +33,25 @@ Item {
         }
         return null
     }
+    // ---- Levels: ONE rule (SoundLevels — the engine's own mix arithmetic), shared with the bus cards and the
+    // output tiles. These names stay as the board's vocabulary; none of them computes a level itself.
     function inputChannelLevels(rowIndex, sublabel) {
-        const s = root.meterSnapshotFor(sublabel)
-        if (!s || s.peaks === undefined || s.peaks.length === 0)
-            return [0, 0]
-        const data = AudioInputListModel.getInput(rowIndex)
-        if (!data || data.muted || Number(data.level) <= 0)
-            return [0, 0]
-        const result = [0, 0]
-        for (let c = 0; c < 2; ++c) {
-            const sourceChannel = s.peaks.length === 1 ? 0 : c
-            if (sourceChannel >= s.peaks.length) continue
-            const gainChannel = s.peaks.length === 1 ? 0 : c
-            const gain = AudioInputListModel.channelGain(rowIndex, gainChannel)
-            result[c] = Math.max(0, Math.min(1, s.peaks[sourceChannel]))
-                        * gain * Db.faderGain(data.level)
-        }
-        return result
+        return SoundLevels.audioInputLevels(root.audioMeterList, rowIndex)
     }
     function inputMixLevel(rowIndex, sublabel) {
         const channels = root.inputChannelLevels(rowIndex, sublabel)
         return Math.max(channels[0], channels[1])
     }
+    // A board row's [L, R]: knobs, matrix and fader applied, as the mix plays it.
     function videoChannelLevels(rowIndex, sublabel, kind, muted, level) {
-        if (kind !== "media" && kind !== "ndi")
-            return [0, 0]   // camera/screen feeds carry no audio at all
-        if (muted || Number(level) <= 0)
-            return [0, 0]
-        const s = root.meterSnapshotFor(sublabel)
-        if (!s || s.peaks === undefined || s.peaks.length === 0)
-            return [0, 0]
-        const result = [0, 0]
-        for (let c = 0; c < 2; ++c) {
-            const sourceChannel = s.peaks.length === 1 ? 0 : c
-            if (sourceChannel >= s.peaks.length)
-                continue
-            const gain = rowIndex >= 0
-                ? VideoSourceListModel.channelGain(rowIndex, s.peaks.length === 1 ? 0 : c)
-                : 1.0
-            result[c] = Math.max(0, Math.min(1, s.peaks[sourceChannel]))
-                        * gain * root.videoSourceGain(kind, level)
-        }
-        return result
+        return rowIndex >= 0 ? SoundLevels.videoSourceLevels(root.audioMeterList, rowIndex) : [0, 0]
     }
-    // A played file's volume is a straight percentage; an NDI source's is the mixer fader.
-    function videoSourceGain(kind, level) {
-        return kind === "media" ? Number(level) / 100 : Db.faderGain(level)
-    }
+    // A dialog's channel rows: the source's own channels as sent (the form applies its fader and knobs).
+    // Camera / screen feeds carry no sound; a muted source meters nothing.
     function videoLiveLevels(sublabel, kind, muted, level) {
-        if (kind !== "media" && kind !== "ndi")
-            return [0, 0]
-        if (muted || Number(level) <= 0)
-            return [0, 0]
-        const s = root.meterSnapshotFor(sublabel)
-        if (!s || s.peaks === undefined || s.peaks.length === 0)
-            return [0, 0]
-        const result = [0, 0]
-        for (let c = 0; c < 2; ++c) {
-            const sourceChannel = s.peaks.length === 1 ? 0 : c
-            if (sourceChannel >= s.peaks.length)
-                continue
-            result[c] = Math.max(0, Math.min(1, s.peaks[sourceChannel]))
-                        * root.videoSourceGain(kind, level)
-        }
-        return result
+        if ((kind !== "media" && kind !== "ndi") || muted)
+            return []
+        return SoundLevels.rawChannels(root.audioMeterList, sublabel)
     }
     function videoMixLevel(rowIndex, sublabel, kind, muted, level) {
         const channels = root.videoChannelLevels(rowIndex, sublabel, kind, muted, level)
@@ -109,28 +64,56 @@ Item {
         return s && s.layout !== undefined && s.layout !== "" ? s.layout : fallback
     }
 
+    // HOW MANY CHANNELS a source sends, for its meter: what its tap reports, else what the device says it has.
+    // 0 = not known yet (a file or feed nothing has been read from).
+    function channelsSent(sublabel, deviceFallback) {
+        const s = SoundLevels.snapshot(root.audioMeterList, sublabel)
+        const tapped = s ? (Number(s.channelCount) || (s.peaks ? s.peaks.length : 0)) : 0
+        if (s && s.layout === "mono")
+            return 1
+        return tapped > 0 ? tapped : deviceFallback
+    }
+
+    // MONO OR STEREO, one rule for every card, read from what the source actually sends (its device, or the sound
+    // tapped from it). 0 = no data yet, which the meter shows as stereo.
+    function inputChannels(row) {
+        Deps.on(root.modelsRev)
+        const data = AudioInputListModel.getInput(row)
+        const sublabel = String(data && data.sublabel || "")
+        return sublabel === "" ? 0 : root.channelsSent(sublabel, root.deviceChannels(sublabel))
+    }
+    function videoChannels(row) {
+        Deps.on(root.modelsRev)
+        const source = VideoSourceListModel.getSource(row)
+        return source ? root.channelsSent(String(source.sublabel || ""), 0) : 0
+    }
+    // A bus reads from the sources on it: MONO only when every one heard is mono and plays the same on both sides.
+    function busChannels(busIndex) {
+        Deps.on(root.modelsRev)
+        const bus = BusListModel.getBus(busIndex)
+        if (!bus)
+            return 0
+        let heard = false
+        let twoSides = BusListModel.channelGain(busIndex, 0) !== BusListModel.channelGain(busIndex, 1)
+        const take = (row, video) => {
+            const channels = video ? root.videoChannels(row) : root.inputChannels(row)
+            if (channels <= 0)
+                return
+            heard = true
+            const send = BusListModel.sourceSend(busIndex, row, video)
+            if (channels >= 2 || (send && send.left !== send.right))
+                twoSides = true
+        }
+        for (const r of (bus.routedAudioInputs || []))
+            take(r, false)
+        for (const r of (bus.routedVideoSources || []))
+            take(r, true)
+        return !heard ? 0 : twoSides ? 2 : 1
+    }
+
+    // What arrives at a bus (the bus strip applies its own fader and mute after this).
     function busChannelLevels(busIndex) {
-        if (busIndex < 0) return [0, 0]
-        const b = BusListModel.getBus(busIndex)
-        const mix = [0, 0]
-        for (const r of b.routedAudioInputs) {
-            const data = AudioInputListModel.getInput(r)
-            if (!data || data.muted) continue
-            const channels = root.inputChannelLevels(r, data.sublabel)
-            for (let c = 0; c < 2; ++c)
-                if (channels[c] > mix[c]) mix[c] = channels[c]
-        }
-        for (const r of b.routedVideoSources) {
-            const v = VideoSourceListModel.getSource(r)
-            if (!v || v.muted) continue
-            const channels = root.videoChannelLevels(r, v.sublabel, v.kind,
-                                                     v.muted, v.level)
-            for (let c = 0; c < 2; ++c)
-                if (channels[c] > mix[c]) mix[c] = channels[c]
-        }
-        // The bus strip applies its own fader and mute after this incoming
-        // source signal is measured, so expose the source-side mix here only.
-        return mix
+        return SoundLevels.sourceMix(root.audioMeterList, busIndex)
     }
     function busMixLevel(busIndex) {
         const channels = root.busChannelLevels(busIndex)
@@ -217,8 +200,70 @@ Item {
         if (root.addSourceShown && root.addSourceType === "audio"
             && root.addSourceKind === "device")
             add(root.addSourceSublabel)
+        // A bus card on screen meters its sources, even ones scrolled out of their own column.
+        for (const data of root.busSources("audio"))
+            if (data.kind === "device" && !data.muted)
+                add(data.sublabel)
+        // The source opened on the Edit bus card shows its channels live.
+        if (root.busDialogOpen) {
+            const picked = root.sourceChannelInfo(busMix.channelSource)
+            if (picked && picked.device !== "")
+                add(picked.device)
+        }
         return labels
     }
+    // The sources wired into the sound buses whose cards are on screen ("audio" inputs or "video" sources).
+    function busSources(kind) {
+        void root.modelsRev
+        const out = []
+        for (let b = 0; b < BusListModel.rowCount(); ++b) {
+            if (!root.rowInView("bus", b))
+                continue
+            const bus = BusListModel.getBus(b)
+            if (!bus)
+                continue
+            for (const r of ((kind === "audio" ? bus.routedAudioInputs : bus.routedVideoSources) || [])) {
+                const data = kind === "audio" ? AudioInputListModel.getInput(r) : VideoSourceListModel.getSource(r)
+                if (data)
+                    out.push(data)
+            }
+        }
+        return out
+    }
+
+    // THE CHANNELS OF ONE SOURCE, for the Edit bus card: the same count, meters and layout its own card shows.
+    // null = nothing to set (not in the lists, or a feed that carries no sound).
+    property string busRoutingSource: ""
+    function sourceChannelInfo(source) {
+        void root.modelsRev
+        if (!source)
+            return null
+        const row = MixService.rosterRow(source)
+        if (row < 0)
+            return null
+        const video = String(source).indexOf("vsrc:") === 0
+        const data = video ? VideoSourceListModel.getSource(row) : AudioInputListModel.getInput(row)
+        if (!data || data.name === undefined)
+            return null
+        const sublabel = String(data.sublabel ?? "")
+        if (video) {
+            if (!root.videoKindHasAudio(data.kind))
+                return null
+            return { name: String(data.name), device: "", count: 2,
+                     levels: root.videoLiveLevels(sublabel, data.kind, !!data.muted, 100),
+                     layout: root.meterLayoutFor(sublabel, "stereo"), muted: !!data.muted,
+                     volume: Number(data.level ?? 100), percent: data.kind === "media" }
+        }
+        const device = data.kind === "device"
+        const tap = device ? root.meterSnapshotFor(sublabel) : null
+        const hardware = device ? root.deviceChannels(sublabel) : 0
+        return { name: String(data.name), device: device ? sublabel.trim() : "",
+                 count: hardware > 0 ? hardware : (Number(data.channels) > 0 ? Number(data.channels) : 2),
+                 levels: tap && tap.peaks !== undefined ? tap.peaks : [],
+                 layout: tap && tap.layout !== undefined ? tap.layout : "",
+                 muted: !!data.muted, volume: Number(data.level ?? 100), percent: false }
+    }
+
     // The labels THIS screen holds a tap for (its own bookkeeping — never a
     // reflection of what the rest of the app meters).
     property var heldAudioMeters: []
@@ -270,6 +315,8 @@ Item {
             const data = VideoSourceListModel.getSource(r)
             if (data) add(data.sublabel, data.kind)
         }
+        for (const data of root.busSources("video"))
+            add(data.sublabel, data.kind)
         if (root.editVideoIndex >= 0)
             add(root.editVideoSublabel, root.editVideoKind)
         if (root.addSourceShown && root.addSourceType === "video")
@@ -306,16 +353,22 @@ Item {
         id: routingModal
         z: 30001
         busRev: root.modelsRev
-        onApplied: (autoRoute, routes) => {
+        onApplied: (autoRoute, routes, matrix) => {
             if (root.routingModalFor === "edit" && root.editAudioIndex >= 0) {
                 AudioInputListModel.setRoutingAuto(root.editAudioIndex, autoRoute)
                 const lists = []
                 for (let c = 0; c < root.editAudioEffectiveChannels; c++)
                     lists.push(routes[c] !== undefined ? routes[c] : [])
                 AudioInputListModel.setChannelRoutes(root.editAudioIndex, lists)
+                AudioInputListModel.setChannelMatrix(root.editAudioIndex, matrix)
+            } else if (root.routingModalFor === "busSource") {
+                MixService.setChannelMatrix(root.busRoutingSource, matrix)
+            } else if (root.routingModalFor === "editVideo" && root.editVideoIndex >= 0) {
+                VideoSourceListModel.setChannelMatrix(root.editVideoIndex, matrix)
             } else if (root.routingModalFor === "add") {
                 root.addSourceRoutingAuto = autoRoute
                 root.addSourceRoutes = routes
+                root.addSourceMatrix = matrix
             }
         }
     }
@@ -484,6 +537,7 @@ Item {
     // row exists until submit) — { channelIndex: [busIndex, ...] }.
     property bool addSourceRoutingAuto: false
     property var addSourceRoutes: ({})
+    property int addSourceMatrix: -1   // the Routing… channel matrix (-1 = default)
     property var addSourceEffects: []
     property string addSourceSelectedEffect: ""
 
@@ -628,6 +682,7 @@ Item {
         root.addSourceTrims = []
         root.addSourceRoutingAuto = false
         root.addSourceRoutes = ({})
+        root.addSourceMatrix = -1
         // Seed the rack from the model's template (no row exists yet to read
         // from — defaultEffectsTemplate() is the pre-row snapshot).
         root.addSourceEffects = AudioInputListModel.defaultEffectsTemplate()
@@ -660,6 +715,7 @@ Item {
             for (let c = 0; c < root.addSourceEffectiveChannels; c++)
                 routeLists.push(root.addSourceRoutes[c] !== undefined ? root.addSourceRoutes[c] : [])
             AudioInputListModel.setChannelRoutes(idx, routeLists)
+            AudioInputListModel.setChannelMatrix(idx, root.addSourceMatrix)
             for (const e of root.addSourceEffects) {
                 AudioInputListModel.setEffectEnabled(idx, e.key, e.enabled)
                 AudioInputListModel.setEffectValue(idx, e.key, e.value)
@@ -673,6 +729,8 @@ Item {
                                                root.addSourceMuted)
             VideoSourceListModel.setMode(VideoSourceListModel.rowCount() - 1,
                                          root.addSourceVideoMode)
+            VideoSourceListModel.setChannelMatrix(VideoSourceListModel.rowCount() - 1,
+                                                  root.addSourceMatrix)
         }
         root.addSourceShown = false
         root.syncAudioMeters()   // release the Add dialog's hold
@@ -741,28 +799,10 @@ Item {
         root.editBusMuted = data.muted
         root.editBusTemplateId = data.type === "template" ? String(data.templateId || "") : root.defaultBusTemplateId()
         root.editBusTemplateLocked = false
+        busMix.selected = ""
+        MixService.open(String(data.engineId))
         root.busDialogOpen = true
         root.busDialogIsAdd = false
-    }
-    // What is routed into the bus being edited: [{ kind, index, name }], audio inputs then video
-    // sources — the dialog's Sources list, each with its own Disconnect.
-    function editBusSources() {
-        root.modelsRev
-        if (root.editBusIndex < 0)
-            return []
-        const b = BusListModel.getBus(root.editBusIndex)
-        if (!b)
-            return []
-        const out = []
-        for (const i of b.routedAudioInputs) {
-            const d = AudioInputListModel.getInput(i)
-            if (d) out.push({ kind: "audio", index: i, name: String(d.name || "") })
-        }
-        for (const i of b.routedVideoSources) {
-            const d = VideoSourceListModel.getSource(i)
-            if (d) out.push({ kind: "video", index: i, name: String(d.name || "") })
-        }
-        return out
     }
     // The design a template bus is made from (the Buses category). "" = none.
     property string editBusTemplateId: ""
@@ -862,14 +902,10 @@ Item {
     // ---- Bus templates: LISTED here, never created here -----------------------
     property int templateRev: 0
     readonly property var busTemplates: {
-        root.templateRev
-        const all = TemplateLibraryService.designs()
-        const out = []
-        for (let i = 0; i < all.length; ++i) {
-            if (String(all[i].category || "") === "buses")
-                out.push(all[i])
-        }
-        return out
+        Deps.on(root.templateRev)
+        // The same rule as every other picker (what the template holds, then where it is filed).
+        const fits = TemplateLibraryService.choices("buses").map((c) => String(c.key))
+        return TemplateLibraryService.designs().filter((d) => fits.indexOf(String(d.id)) >= 0)
     }
     // How many WINDOWS a template carries: its bus items, which is what an output
     // will fill with the feeds each one names.
@@ -894,18 +930,6 @@ Item {
     function busRoutedVideo() {
         root.modelsRev
         return root.editBusIndex < 0 ? [] : BusListModel.getBus(root.editBusIndex).routedVideoSources
-    }
-
-    function rowRouted(kindName, rowIndex) {
-        root.modelsRev
-        for (let b = 0; b < BusListModel.rowCount(); ++b) {
-            const bus = BusListModel.getBus(b)
-            const list = kindName === "audio" ? bus.routedAudioInputs
-                                              : bus.routedVideoSources
-            if (list.indexOf(rowIndex) >= 0)
-                return true
-        }
-        return false
     }
 
     // ---- Row removal (right-click menu + Edit dialogs' Delete) ----
@@ -1580,8 +1604,13 @@ Item {
                             }
 
                             StatusDot {
-                                connected: root.rowRouted("audio", inRow.index)
-                                accent: Theme.success
+                                x: 12; y: 14
+                                width: 8; height: 8
+                                status: {
+                                    Deps.on(root.modelsRev)
+                                    Deps.on(SourceHealth.rev)
+                                    return SourceHealth.source(inRow.sublabel, "audio")
+                                }
                             }
 
                             Text {
@@ -1622,14 +1651,13 @@ Item {
                                 elide: Text.ElideRight
                             }
 
-                            LevelTrack {
-                                x: 28; y: 48
+                            SourceMeter {
+                                objectName: "selfTestAudioRowMeter_" + inRow.index
+                                x: 28; y: 47
                                 width: board.colW - 90
-                                value: {
-                                    if (inRow.sublabel === "")
-                                        return 0
-                                    return Math.min(100, root.inputMixLevel(inRow.index, inRow.sublabel) * 100)
-                                }
+                                channels: root.inputChannels(inRow.index)
+                                levels: inRow.sublabel === "" ? [0, 0]
+                                                              : root.inputChannelLevels(inRow.index, inRow.sublabel)
                                 // Color follows the VALUE (VU zones) — the
                                 // old hardcoded green read "safe" at 100.
                             }
@@ -1822,8 +1850,25 @@ Item {
                                 font.letterSpacing: 0.6
                             }
 
-                            // (No level meter on a bus card: the sources feeding it and the wires into it
-                            // already move when there is signal, so a third bar said nothing new.)
+                            // WHAT LEAVES THE BUS, left and right, after each source's own level and sides here and
+                            // the bus's fader. Every bus can carry sound: a video source's goes out through its bus too.
+                            SourceMeter {
+                                objectName: "selfTestBusRowMeter_" + busRow.index
+                                x: 12
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 5
+                                width: board.busColW - 60
+                                channels: root.busChannels(busRow.index)
+                                levels: {
+                                    void root.modelsRev
+                                    return SoundLevels.busLevels(root.audioMeterList, busRow.index)
+                                }
+                            }
+                            InViewProbe {
+                                id: busRowProbe
+                                target: busRow
+                                onInViewChanged: root.setRowInView("bus", busRow.index, busRowProbe.inView)
+                            }
 
                             Text {
                                 anchors.right: parent.right
@@ -1977,8 +2022,13 @@ Item {
                             }
 
                             StatusDot {
-                                connected: root.rowRouted("video", vidRow.index)
-                                accent: Theme.info
+                                x: 12; y: 14
+                                width: 8; height: 8
+                                status: {
+                                    Deps.on(root.modelsRev)
+                                    Deps.on(SourceHealth.rev)
+                                    return SourceHealth.source(vidRow.sublabel, vidRow.kind)
+                                }
                             }
 
                             Text {
@@ -2018,19 +2068,18 @@ Text {
                                 font.letterSpacing: 0.6
                             }
 
-                            LevelTrack {
+                            SourceMeter {
                                 objectName: "selfTestVideoRowMeter_" + vidRow.index
                                 x: 28
                                 anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 14
-                                visible: vidRow.hasAudio
+                                anchors.bottomMargin: 11
                                 // Stop short of the Edit link's hover area.
-                                width: vidThumb.x - 28 - 44
-                                value: {
+                                width: vidRow.width - 28 - 44
+                                channels: root.videoChannels(vidRow.index)
+                                levels: {
                                     void root.audioMeterList
-                                    return root.videoMixLevel(vidRow.index, vidRow.sublabel,
-                                                              vidRow.kind, vidRow.muted,
-                                                              vidRow.level)
+                                    return root.videoChannelLevels(vidRow.index, vidRow.sublabel,
+                                                                   vidRow.kind, vidRow.muted, vidRow.level)
                                 }
                                 fillColor: Theme.info
                             }
@@ -2039,12 +2088,11 @@ Text {
                             Rectangle {
                                 id: vidThumb
                                 anchors.right: parent.right
-                                anchors.rightMargin: 12
+                                anchors.rightMargin: 10
                                 anchors.top: parent.top
-                                anchors.topMargin: 12
-                                anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 12
-                                width: Math.min(80, Math.round((height) * 16 / 9))
+                                anchors.topMargin: 8
+                                height: 34
+                                width: Math.round(height * 16 / 9)
                                 radius: Theme.radiusSm
                                 color: Theme.windowBg
                                 border.width: 1
@@ -2300,10 +2348,10 @@ Text {
                             }
 
                             Text {
-                                anchors.right: vidThumb.left
-                                anchors.rightMargin: 14
+                                anchors.right: parent.right
+                                anchors.rightMargin: 10
                                 anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 10
+                                anchors.bottomMargin: 6
                                 text: qsTr("Edit")
                                 color: Theme.accentLight
                                 font.family: Theme.fontFamily
@@ -2646,6 +2694,9 @@ Text {
                         // Edit: load straight off the model row.
                         const rt = AudioInputListModel.getRouting(root.editAudioIndex)
                         routingModalFor = "edit"
+                        routingModal.showPatch = true
+                        routingModal.sourceChannels = root.editAudioEffectiveChannels === 1 ? 1 : 2
+                        routingModal.matrix = AudioInputListModel.channelMatrix(root.editAudioIndex)
                         routingModal.channelCount = root.editAudioEffectiveChannels
                         routingModal.inputName = root.editAudioName
                         routingModal.autoRoute = rt.auto !== undefined ? rt.auto : false
@@ -2711,7 +2762,15 @@ Text {
         subtitle: qsTr("Where the picture comes from, and what it looks like.")
         cardWidth: 640
         saveText: qsTr("Save Changes")
-        onCancelled: root.editVideoIndex = -1
+        onCancelled: {
+            // An NDI size / rate tried in the preview was applied at once: put the saved one back.
+            if (root.editVideoKind === "ndi" && root.editVideoIndex >= 0) {
+                const saved = VideoSourceListModel.getSource(root.editVideoIndex)
+                EngineBridge.setNdiMode(root.editVideoSublabel,
+                                        saved && saved.mode !== undefined ? String(saved.mode) : "")
+            }
+            root.editVideoIndex = -1
+        }
         onAccepted: root.saveEditVideo()
 
         FormSection {
@@ -2764,13 +2823,24 @@ Text {
                 meterLevels: {
                     void root.audioMeterList
                     void root.modelsRev
-                    return root.editVideoIndex >= 0
-                        ? root.videoChannelLevels(root.editVideoIndex, root.editVideoSublabel,
-                                                  root.editVideoKind, root.editVideoMuted, 100)
-                        : root.videoLiveLevels(root.editVideoSublabel, root.editVideoKind,
-                                               root.editVideoMuted, 100)
+                    // The source's own channels as sent: the form applies its fader and knobs itself.
+                    return root.videoLiveLevels(root.editVideoSublabel, root.editVideoKind,
+                                                root.editVideoMuted, 100)
                 }
                 meterLayout: root.meterLayoutFor(root.editVideoSublabel, "stereo")
+                // Routing… = the source's channel matrix (a video source is routed to buses whole, so no Patch).
+                onRoutingClicked: {
+                    if (root.editVideoIndex < 0)
+                        return
+                    root.routingModalFor = "editVideo"
+                    routingModal.inputName = root.editVideoName
+                    routingModal.showPatch = false
+                    routingModal.channelCount = 2
+                    routingModal.sourceChannels =
+                        root.meterLayoutFor(root.editVideoSublabel, "stereo") === "mono" ? 1 : 2
+                    routingModal.matrix = VideoSourceListModel.channelMatrix(root.editVideoIndex)
+                    routingModal.open()
+                }
                 // ---- the row's channel KNOBS, wired to the model ------------------
                 gainFor: function(i) {
                     void root.modelsRev
@@ -2847,10 +2917,15 @@ Text {
         shown: root.busDialogOpen
         title: root.busDialogIsAdd ? qsTr("Add bus") : qsTr("Edit bus")
         subtitle: qsTr("A bus gathers sources into one channel you can send to outputs.")
-        cardWidth: 560
+        cardWidth: root.busDialogIsAdd ? 560 : 960
         saveText: root.busDialogIsAdd ? qsTr("Add Bus") : qsTr("Save Changes")
-        onCancelled: root.busDialogOpen = false
+        onCancelled: {
+            MixService.revert()
+            root.busDialogOpen = false
+        }
         onAccepted: root.saveBusDialog()
+        // However the card closes, what was set on its sources is saved.
+        onShownChanged: if (!editBusDialog.shown) MixService.close()
 
         SettingsField {
             width: parent.width
@@ -2962,89 +3037,113 @@ Text {
             }
         }
 
-        // ---- Channel strip (ProAudioForm) — the bus is a real channel:
-        FormSection {
-            width: parent.width
-            title: qsTr("Master level")
+        // ---- The bus's own settings, and each source on it with its own (SourceMixPanel) -----
+        Component {
+            id: busOverall
 
-            ProAudioForm {
-                width: parent.width
-                showNameSource: false
-                showDelay: false
-                showChannelSwitches: false
-                nameLabel: qsTr("Master")
-                sourceLabel: qsTr("Sources")
-                sourceValue: qsTr("%1 routed").arg(root.busRoutedAudio().length)
-                sourceOptions: []
-                delayMs: 0
-                volume: root.editBusLevel
-                muted: root.editBusMuted
-                channels: 2
-                meterLevels: {
-                    void root.audioMeterList
-                    void root.modelsRev
-                    return root.editBusIndex >= 0
-                        ? root.busChannelLevels(root.editBusIndex) : [0, 0]
+            Column {
+                spacing: Theme.space4
+
+                FormSection {
+                    width: parent.width
+                    title: qsTr("Master level")
+
+                    ProAudioForm {
+                        width: parent.width
+                        showNameSource: false
+                        showDelay: !root.busDialogIsAdd
+                        showChannelSwitches: false
+                        nameLabel: qsTr("Master")
+                        sourceLabel: qsTr("Sources")
+                        sourceValue: qsTr("%1 routed").arg(root.busRoutedAudio().length)
+                        sourceOptions: []
+                        delayMs: MixService.overallDelayMs
+                        onDelayEdited: (ms) => MixService.setDelayMs("", ms)
+                        volume: root.editBusLevel
+                        muted: root.editBusMuted
+                        channels: 2
+                        meterLevels: {
+                            void root.audioMeterList
+                            void root.modelsRev
+                            return root.editBusIndex >= 0
+                                ? root.busChannelLevels(root.editBusIndex) : [0, 0]
+                        }
+                        meterLayout: "stereo"
+                        channelsEditable: false
+                        gainFor: function(i) {
+                            void root.modelsRev
+                            return 1.0
+                        }
+                        channelOnFor: function(i) {
+                            void root.modelsRev
+                            return root.busChannelOpen(root.editBusIndex, i)
+                        }
+                        onVolumeEdited: (v) => root.editBusLevel = v
+                        onMutedToggled: root.editBusMuted = !root.editBusMuted
+                    }
                 }
-                meterLayout: "stereo"
-                channelsEditable: false
-                gainFor: function(i) {
-                    void root.modelsRev
-                    return 1.0
+
+                FormSection {
+                    id: busEffects
+                    width: parent.width
+                    visible: !root.busDialogIsAdd
+
+                    property string effectKey: ""
+
+                    AudioEffectsPanel {
+                        width: parent.width
+                        effects: {
+                            Deps.on(MixService.revision)
+                            return MixService.effects("")
+                        }
+                        selectedKey: busEffects.effectKey
+                        onEffectSelected: (key) => {
+                            busEffects.effectKey = key
+                            if (key !== "")
+                                editBusDialog.revealItem(busEffects)
+                        }
+                        onEffectToggled: (key, enabled) => MixService.setEffectEnabled("", key, enabled)
+                        onEffectValueMoved: (key, v) => MixService.setEffectValue("", key, v)
+                        onEqBandMoved: (slot, gainDb) => MixService.setEqBand("", slot, gainDb)
+                    }
                 }
-                channelOnFor: function(i) {
-                    void root.modelsRev
-                    return root.busChannelOpen(root.editBusIndex, i)
-                }
-                onVolumeEdited: (v) => root.editBusLevel = v
-                onMutedToggled: root.editBusMuted = !root.editBusMuted
             }
         }
 
-        // ---- SOURCES: what is wired into this bus right now, each with its own Disconnect — the
-        // dialog says what the bus is made of instead of leaving that to the board's wires.
-        FormSection {
+        Loader {
             width: parent.width
-            title: qsTr("Sources")
-            bodySpacing: Theme.space2
+            active: root.busDialogIsAdd
+            visible: active
+            sourceComponent: busOverall
+        }
+
+        SourceMixPanel {
+            id: busMix
+            width: parent.width
             visible: !root.busDialogIsAdd
-
-            Repeater {
-                id: busSourceRows
-                model: root.busDialogOpen ? root.editBusSources() : []
-
-                delegate: ValueRow {
-                    required property var modelData
-                    width: parent.width
-                    implicitHeight: 40
-                    hasSwatch: true
-                    swatchColor: modelData.kind === "audio" ? Qt.alpha(Theme.success, 0.25)
-                                                            : Qt.alpha(Theme.info, 0.25)
-                    text: modelData.name !== "" ? modelData.name : qsTr("Untitled")
-
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: modelData.kind === "audio" ? qsTr("AUDIO") : qsTr("VIDEO")
-                        color: modelData.kind === "audio" ? Theme.success : Theme.info
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.textXs
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: 0.6
-                    }
-                    PillButton {
-                        text: qsTr("Disconnect")
-                        tone: "muted"
-                        onClicked: root.disconnectRoute(modelData.kind, root.editBusIndex, modelData.index)
-                    }
-                }
+            canDisconnect: true
+            overall: root.busDialogIsAdd ? null : busOverall
+            onRevealRequested: (item) => editBusDialog.revealItem(item)
+            channelInfo: root.sourceChannelInfo(busMix.channelSource)
+            onChannelRoutingRequested: (source) => {
+                const info = root.sourceChannelInfo(source)
+                if (!info)
+                    return
+                root.routingModalFor = "busSource"
+                root.busRoutingSource = source
+                routingModal.inputName = info.name
+                routingModal.showPatch = false
+                routingModal.channelCount = info.count
+                routingModal.sourceChannels = info.layout === "mono" || info.count === 1 ? 1 : 2
+                routingModal.matrix = MixService.channelMatrix(source)
+                routingModal.open()
             }
-
-            ValueRow {
-                width: parent.width
-                implicitHeight: 40
-                visible: busSourceRows.count === 0
-                dim: true
-                text: qsTr("Nothing is routed into this bus yet — drag from a source's port to its card.")
+            onDisconnectRequested: (source, kind) => {
+                const row = MixService.rosterRow(source)
+                if (row < 0)
+                    return
+                root.disconnectRoute(kind, root.editBusIndex, row)
+                MixService.forget(source)
             }
         }
 
@@ -3192,6 +3291,9 @@ Text {
                     onRoutingClicked: {
                         // Add: no row yet — load the buffered state.
                         routingModalFor = "add"
+                        routingModal.showPatch = root.addSourceType === "audio"
+                        routingModal.sourceChannels = root.addSourceEffectiveChannels === 1 ? 1 : 2
+                        routingModal.matrix = root.addSourceMatrix
                         routingModal.channelCount = root.addSourceEffectiveChannels
                         routingModal.inputName = root.addSourceName !== ""
                                 ? root.addSourceName : qsTr("New source")
@@ -3271,6 +3373,7 @@ Text {
                 width: parent.width
                 showHint: false
                 paneObjectName: "selfTestPreviewPane"   // the ADD dialog's pane — the grab target
+                active: addSourceDialog.shown           // closed dialog = camera released
                 kind: root.addSourceKind
                 // Camera/screen/NDI go live (a real tap); media stays
                 // decorative (no live tap exists for a file pick).

@@ -3,6 +3,7 @@
 #include "core/common/Common.hpp"
 
 #include <string>
+#include <vector>
 
 namespace bps::platform {
 struct EnvironmentInfo {
@@ -11,7 +12,14 @@ struct EnvironmentInfo {
     std::string arch;        // "x86_64", "aarch64"
     std::string buildNumber; // OS build id ("" when unknown)
     std::string cpuModel;    // e.g. "AMD Ryzen 7 7840U" (best effort)
-    std::string gpuName;     // e.g. "NVIDIA GeForce RTX 4070" (best effort)
+    // The graphics adapter that draws the interface, by Qt's renderer (QRhiDriverInfo::deviceName) on every OS
+    // once the main window is up (QtEnvironment::SetRendererGpuName); until then the OS's own answer. Best effort,
+    // e.g. "NVIDIA GeForce RTX 4070".
+    std::string gpuName;
+    // Every graphics adapter in the machine (gpuName included), best effort: a laptop with an Intel and an NVIDIA
+    // chip lists both. The video encoders are matched against these (an encoder lives on its own maker's chip,
+    // whichever one draws the interface).
+    std::vector<std::string> gpuNames;
     uint64_t totalRamBytes = 0;
     unsigned coreCount = 0;
     std::string username;

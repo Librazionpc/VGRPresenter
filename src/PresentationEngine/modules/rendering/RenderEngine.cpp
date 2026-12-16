@@ -8,7 +8,6 @@
 #include "core/resources/ResourceManager.hpp"
 #include "modules/adaptive/AdaptiveRuntime.hpp"
 #include "modules/content/ContentManager.hpp"
-#include "modules/rendering/D3D11Backend.hpp"   // Windows' GPU backend's factory (no D3D11 type in it)
 #include "modules/rendering/RhiBackend.hpp"     // the cross-platform GPU backend's factory (no Qt type in it)
 
 #include <algorithm>
@@ -92,9 +91,8 @@ Result<void> RenderEngine::Shutdown() {
     scenes_.Clear();
     if (backend_) (void)backend_->Shutdown();
     backend_ = nullptr;
-    // The D3D11 device goes with it: a shutdown that left the device alive would
+    // The GPU device goes with it: a shutdown that left the device alive would
     // hand the next Initialize a stale one (and keep the GPU's memory booked).
-    d3d11Backend_.reset();
     rhiBackend_.reset();
     rhiTried_ = false;
     softwareBackend_.reset();
@@ -169,36 +167,26 @@ std::string RenderEngine::ConfiguredBackendName() {
 
 Result<void> RenderEngine::SelectBackend(std::string_view requested) {
     const std::string name(requested.empty() ? "auto" : requested);
-    // Three ways to ask for the GPU: a specific API ("directx11" / "d3d11", or "rhi" for the Qt one),
-    // or "gpu"/"auto" for whichever this OS does best.
-    const bool wantsD3D11 = (name == kD3D11BackendName || name == "d3d11");
-    const bool wantsRhi = (name == kRhiBackendName);
+    // The GPU is asked for by name ("rhi") or as "gpu"/"auto". "directx11" / "d3d11" named the hand-written
+    // Direct3D 11 backend that QRhi replaced (deleted): a config that still says so gets the QRhi one.
+    const bool wantsRhi = (name == kRhiBackendName || name == "directx11" || name == "d3d11");
     const bool wantsAnyGpu = (name == kHardwareRenderBackend || name == "auto");
-    const bool gpuWanted = wantsD3D11 || wantsRhi || wantsAnyGpu;
+    const bool gpuWanted = wantsRhi || wantsAnyGpu;
 
     // ONE switch at a time. Bringing a GPU device up is slow, so it happens here, BEFORE the frame lock:
     // the live loop keeps drawing on the current backend while the new one is built.
     std::lock_guard<std::mutex> selecting(selectMutex_);
 
-    if ((wantsD3D11 || wantsAnyGpu) && !d3d11Backend_) {
-        std::string why;
-        d3d11Backend_ = CreateD3D11Backend(&why);
-        if (!d3d11Backend_ && !why.empty())   // a build with no D3D11 at all has nothing to report
-            Logger::Instance().Info(
-                std::format("no D3D11 device ({}){}", why,
-                            wantsD3D11 ? ": frames are drawn by the software rasterizer" : ""),
-                "RenderEngine");
-    }
-    // The QRhi backend is the GPU path where there is no Direct3D 11 (Linux, macOS), and the fallback
-    // where it failed; asked for by name it is built regardless (to run the same path on Windows too).
-    if ((wantsRhi || (wantsAnyGpu && !d3d11Backend_)) && !rhiBackend_ && !rhiTried_) {
+    // THE GPU PATH IS QRHI ON EVERY OS (docs/platform/qt612_migration.md, wave 1): Direct3D 11 on Windows,
+    // Metal on macOS, OpenGL / Vulkan on Linux, one set of shaders. "gpu"/"auto" builds it first.
+    if ((wantsRhi || wantsAnyGpu) && !rhiBackend_ && !rhiTried_) {
         rhiTried_ = true;
         std::string why;
         rhiBackend_ = CreateRhiBackend(&why);
         if (!rhiBackend_)
             Logger::Instance().Info(
-                std::format("no QRhi GPU backend ({}): frames are drawn by the software rasterizer",
-                            why.empty() ? "unavailable" : why),
+                std::format("no QRhi GPU backend ({}){}", why.empty() ? "unavailable" : why,
+                            ": frames are drawn by the software rasterizer"),
                 "RenderEngine");
     }
 
@@ -207,11 +195,7 @@ Result<void> RenderEngine::SelectBackend(std::string_view requested) {
         chosen = nullBackend_.get();
     } else if (name == "software") {
         chosen = softwareBackend_.get();
-    } else if (wantsRhi && rhiBackend_) {
-        chosen = rhiBackend_.get();
-    } else if ((wantsD3D11 || wantsAnyGpu) && d3d11Backend_) {
-        chosen = d3d11Backend_.get();
-    } else if (wantsAnyGpu && rhiBackend_) {
+    } else if (gpuWanted && rhiBackend_) {
         chosen = rhiBackend_.get();
     } else if (gpuWanted) {
         // The GPU was asked for (explicitly or by "gpu"/"auto") and this machine has
@@ -748,10 +732,14 @@ std::string FoldAscii(std::string s) {
     return s;
 }
 
+// The passage and the words are searched in the bytes the laid-out lines hold (see TextLayout::FoldForAtlas):
+// searching the raw text, a line with a curly apostrophe or a dash was never found in it, and got no mark.
+std::string FoldForSearch(const std::string& s) { return FoldAscii(TextLayout::FoldForAtlas(s)); }
+
 // The bytes of `hay` (folded) the pointer is on: [first, second), empty when this text does not hold them.
 std::pair<size_t, size_t> PointedRange(const std::string& hay, const ReadingPointer& pointer) {
-    const std::string before = FoldAscii(pointer.before), words = FoldAscii(pointer.words),
-                      after = FoldAscii(pointer.after);
+    const std::string before = FoldForSearch(pointer.before), words = FoldForSearch(pointer.words),
+                      after = FoldForSearch(pointer.after);
     if (words.empty() || hay.empty())
         return {0, 0};
     size_t at = hay.find(before + words + after);
@@ -949,67 +937,82 @@ void RenderEngine::DrawTextObject(TextObject* obj, std::vector<DrawCommand>& cmd
 
     // THE OPERATOR'S POINTER: a mark behind the pointed words, wherever this layout put them, as tall as the letters
     // themselves (the monitors draw the same, see ReadingPointerLayer.qml).
+    // The stretches the operator kept are drawn the same way, each in its own colour, before the moving mark (so it is on
+    // top of them).
     if (readingPointer_ && !style.rtl) {
-        const std::string hay = FoldAscii(obj->Text());
-        const auto [from, to] = PointedRange(hay, *readingPointer_);
+        const std::string hay = FoldForSearch(obj->Text());
+        std::vector<const ReadingPointer*> marks;
+        marks.reserve(readingPointer_->kept.size() + 1);
+        for (const ReadingPointer& kept : readingPointer_->kept)
+            marks.push_back(&kept);
+        marks.push_back(readingPointer_);
+        bool measured = false;
         float markTop = 0.0f;
         float markHeight = result.lineBox > 0.0f ? result.lineBox : style.size + style.lineSpacing;
-        FontManager::LineMetrics letters;
-        if (to > from && useSystemFont
-            && fonts_.SystemLineMetrics(substitutedFamily, style.size, style.bold, style.italic, letters,
-                                        style.fontWeight)
-            && letters.letterHeight > 0.0f) {
-            const float air = style.size * 0.04f;
-            markTop = letters.letterTop - air;
-            markHeight = letters.letterHeight + 2.0f * air;
-        }
-        size_t cursor = 0;
-        for (int lineIndex = 0; to > from && lineIndex < lastLine; ++lineIndex) {
-            const auto& line = result.lines[static_cast<size_t>(lineIndex)];
-            if (line.text.empty())
+        for (const ReadingPointer* mark : marks) {
+            const auto [from, to] = PointedRange(hay, *mark);
+            if (to <= from)
                 continue;
-            const size_t start = hay.find(FoldAscii(line.text), cursor);
-            if (start == std::string::npos)
-                continue;
-            cursor = start + line.text.size();
-            if (lineIndex < firstLine || cursor <= from || start >= to)
-                continue;
-            // Where the glyph pass below puts the line's n-th character.
-            float lx = bounds.x;
-            const float lineWidth = paintedLineWidth(line);
-            if (style.align == TextAlign::Center)
-                lx = bounds.x + (bounds.width - lineWidth) / 2.0f;
-            else if (style.align == TextAlign::Right)
-                lx = bounds.x + (bounds.width - lineWidth);
-            const auto xAt = [&](size_t n) {
-                float x = lx;
-                for (size_t k = 0; k < n && k < line.text.size(); ++k) {
-                    const char ch = line.text[k];
-                    const auto gIt = entry.glyphs.find(static_cast<uint8_t>(ch));
-                    if (gIt == entry.glyphs.end()) {
-                        if (ch != '\r')
-                            x += (ch == '\t') ? style.size * 1.2f : style.size * 0.25f;
-                        continue;
-                    }
-                    x += gIt->second.advance + style.letterSpacing;
-                    if (ch == ' ')
-                        x += style.wordSpacing + justifiedExtraPerSpace(line);
+            if (!measured) {
+                measured = true;
+                FontManager::LineMetrics letters;
+                if (useSystemFont
+                    && fonts_.SystemLineMetrics(substitutedFamily, style.size, style.bold, style.italic, letters,
+                                                style.fontWeight)
+                    && letters.letterHeight > 0.0f) {
+                    const float air = style.size * 0.04f;
+                    markTop = letters.letterTop - air;
+                    markHeight = letters.letterHeight + 2.0f * air;
                 }
-                return x;
-            };
-            const float x0 = xAt(std::max(from, start) - start);
-            const float x1 = xAt(std::min(to, cursor) - start);
-            const float pad = style.size * 0.08f;
-            DrawCommand c;
-            c.type = DrawCommand::Type::FillRect;
-            c.blend = static_cast<int>(BlendMode::Alpha);
-            c.rect = Rect(x0 - pad, startY + static_cast<float>(lineIndex) * lineHeight + markTop,
-                          x1 - x0 + 2.0f * pad, markHeight);
-            c.color = readingPointer_->color;
-            c.color.a = 0.5f * obj->Opacity();
-            Rect src;
-            if (!flowing || ClipQuad(clipRect, c.rect, src))
-                cmds.push_back(c);
+            }
+            size_t cursor = 0;
+            for (int lineIndex = 0; lineIndex < lastLine; ++lineIndex) {
+                const auto& line = result.lines[static_cast<size_t>(lineIndex)];
+                if (line.text.empty())
+                    continue;
+                const size_t start = hay.find(FoldAscii(line.text), cursor);
+                if (start == std::string::npos)
+                    continue;
+                cursor = start + line.text.size();
+                if (lineIndex < firstLine || cursor <= from || start >= to)
+                    continue;
+                // Where the glyph pass below puts the line's n-th character.
+                float lx = bounds.x;
+                const float lineWidth = paintedLineWidth(line);
+                if (style.align == TextAlign::Center)
+                    lx = bounds.x + (bounds.width - lineWidth) / 2.0f;
+                else if (style.align == TextAlign::Right)
+                    lx = bounds.x + (bounds.width - lineWidth);
+                const auto xAt = [&](size_t n) {
+                    float x = lx;
+                    for (size_t k = 0; k < n && k < line.text.size(); ++k) {
+                        const char ch = line.text[k];
+                        const auto gIt = entry.glyphs.find(static_cast<uint8_t>(ch));
+                        if (gIt == entry.glyphs.end()) {
+                            if (ch != '\r')
+                                x += (ch == '\t') ? style.size * 1.2f : style.size * 0.25f;
+                            continue;
+                        }
+                        x += gIt->second.advance + style.letterSpacing;
+                        if (ch == ' ')
+                            x += style.wordSpacing + justifiedExtraPerSpace(line);
+                    }
+                    return x;
+                };
+                const float x0 = xAt(std::max(from, start) - start);
+                const float x1 = xAt(std::min(to, cursor) - start);
+                const float pad = style.size * 0.08f;
+                DrawCommand c;
+                c.type = DrawCommand::Type::FillRect;
+                c.blend = static_cast<int>(BlendMode::Alpha);
+                c.rect = Rect(x0 - pad, startY + static_cast<float>(lineIndex) * lineHeight + markTop,
+                              x1 - x0 + 2.0f * pad, markHeight);
+                c.color = mark->color;
+                c.color.a = 0.5f * obj->Opacity();
+                Rect src;
+                if (!flowing || ClipQuad(clipRect, c.rect, src))
+                    cmds.push_back(c);
+            }
         }
     }
 

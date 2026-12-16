@@ -6,13 +6,13 @@
 #include "modules/content/AssetLoader.hpp"
 #include "modules/content/AssetManager.hpp"
 #include "modules/content/AssetValidator.hpp"
-#include "modules/content/AssetWatcher.hpp"
 #include "modules/content/IImporter.hpp"
 #include "modules/content/IExporter.hpp"
 #include "modules/content/ImportManager.hpp"
 #include "modules/content/ThumbnailManager.hpp"
 #include "modules/content/Vfs.hpp"
 #include "interfaces/IService.hpp"
+#include "platform/IFilesystem.hpp"
 
 #include <atomic>
 #include <functional>
@@ -106,10 +106,10 @@ public:
     size_t ShrinkCache(double fraction);
     void SetCacheCapacity(size_t bytes);
 
-    // --- Watcher ---
+    // --- Watcher (IFilesystem::Watch, the PAL's 250 ms poll) ---
+    // Only a disk mount can be watched: a memory mount changes only through this class, a zip is read-only.
     Result<void> WatchRoot(std::string_view mountName, std::string_view dir);
     void StopWatch();
-    void PollWatch();
 
     // --- Validation ---
     ValidationReport ValidateAll();
@@ -124,11 +124,20 @@ private:
     Result<void> LoadLibrary();
     void OnPressureHigh();
     void ScanMountIntoLibrary(const std::string& mountName);
+    // One change reported by the watch: the changed file, or the watched folder itself (what the PAL's poll
+    // reports) — then the whole root is compared with the library.
+    void OnRootChanged(std::string mountName, std::string relBase, std::string hostDir,
+                       std::string changed);
+    void ReconcileRoot(const std::string& mountName, const std::string& relBase);
+    void RegisterDiscovered(const std::string& mountName, const std::string& rel);
+    // Records a file this class wrote, taking over the watcher's entry for it if that came first.
+    Result<void> RecordWrittenFile(AssetMetadata& meta);
+    std::optional<AssetMetadata> FindInMount(const std::string& mountName, const std::string& rel) const;
+    std::mutex registerMutex_;   // look-up + write of a file's record, against the watch thread
 
     std::atomic<bool> initialized_{false};
     std::atomic<bool> started_{false};
     std::atomic<uint64_t> errorCount_{0};
-    uint64_t heartbeatTask_ = 0;   // TaskScheduler id of the watcher heartbeat
     std::vector<Subscription> subscriptions_;   // EventBus tokens (released on Shutdown)
 
     AssetDatabase db_;
@@ -136,7 +145,6 @@ private:
     AssetIndexer indexer_;
     ImportManager importers_;
     ExportManager exporters_;
-    AssetWatcher watcher_;
     ThumbnailManager thumbnails_;
     AssetValidator validator_;
     std::unique_ptr<AssetLoader> loader_;
@@ -148,6 +156,14 @@ private:
     std::string lastError_;
     uint64_t operations_ = 0;
     std::chrono::microseconds opLatencySum_{0};
-    std::string activeWatchDir_;
+    std::string activeWatchDir_;                          // "mount:/dir", for StopWatch + diagnostics
+    platform::IFilesystem::WatchToken watchToken_ = 0;    // guarded by mutex_
+    std::string watchHostDir_;                            // guarded by mutex_
+    std::string watchMount_;                              // guarded by mutex_
+    std::string watchRelBase_;                            // guarded by mutex_
+    // The watched root's listing (sorted, mount-relative) as last seen: a change acts only on what was
+    // ADDED or REMOVED since, so files already sitting in the root when the watch began are never adopted
+    // (the folder watcher before the PAL one had the same contract). Guarded by mutex_.
+    std::vector<std::string> watchListing_;
 };
 } // namespace bps::content

@@ -101,6 +101,11 @@ public:
     virtual std::string Join(std::string_view a, std::string_view b) const = 0;
     virtual std::string Extension(std::string_view path) const = 0;   // e.g. ".json"
 
+    // Calls onChange with the path that was watched (for a directory watch, the directory). The callback
+    // runs on the watcher's own thread, never with a PAL lock held; after CancelWatch returns there is no
+    // later call for that token. The current implementation polls a fingerprint every 250 ms: a file's write
+    // time, and for a directory its listing (each entry's name, size and write time), so an entry added,
+    // removed or rewritten inside a watched directory is reported on every OS.
     using WatchToken = uint64_t;
     virtual Result<WatchToken> Watch(std::string_view path,
                                      std::function<void(std::string_view)> onChange) = 0;

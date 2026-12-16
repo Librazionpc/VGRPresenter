@@ -141,6 +141,19 @@ LiveOutputService::LiveOutputService(QObject *parent)
 
     ensurePollTimer();
 
+    // An output no preview lays out (see SeatMissingColumns). The wait gives the previews the first ask.
+    const auto seatSoon = [this]() {
+        if (columnSeatPending_ || !scrollMode_ || !readingBudgetFitActive_)
+            return;
+        columnSeatPending_ = true;
+        QTimer::singleShot(250, this, [this]() {
+            columnSeatPending_ = false;
+            SeatMissingColumns();
+        });
+    };
+    connect(this, &LiveOutputService::readingStageChanged, this, seatSoon);
+    connect(this, &LiveOutputService::readingScrollChanged, this, seatSoon);
+
     connect(&EngineBridge::instance(), &EngineBridge::previewRefused,
             this, &LiveOutputService::onPreviewRefused);
 
@@ -762,6 +775,7 @@ void LiveOutputService::stop()
     }
     onAirSlide_ = QVariantMap{};
     onAirSlideRaw_ = QVariantMap{};
+    setOnAirReading(false);
     onAirTitle_.clear();
     onAirIndex_ = -1;
     onAirTotal_ = 0;
@@ -808,6 +822,32 @@ void LiveOutputService::setReadingPointer(const QString &before, const QString &
                                                                   tail.toStdString(), rgb);
     if (!sameWords)
         emit readingPointerChanged();
+}
+
+void LiveOutputService::setKeptMarks(const QVariantList &marks)
+{
+    if (marks == keptMarks_)
+        return;
+    keptMarks_ = marks;
+    std::vector<bps::rendering::ReadingPointer> kept;
+    kept.reserve(static_cast<size_t>(marks.size()));
+    for (const QVariant &v : marks) {
+        const QVariantMap m = v.toMap();
+        const QString words = m.value(QStringLiteral("words")).toString();
+        if (words.isEmpty())
+            continue;
+        const QColor color(m.value(QStringLiteral("color")).toString());
+        bps::rendering::ReadingPointer mark;
+        mark.before = m.value(QStringLiteral("before")).toString().toStdString();
+        mark.words = words.toStdString();
+        mark.after = m.value(QStringLiteral("after")).toString().toStdString();
+        if (color.isValid())
+            mark.color = { static_cast<float>(color.redF()), static_cast<float>(color.greenF()),
+                           static_cast<float>(color.blueF()) };
+        kept.push_back(std::move(mark));
+    }
+    bps::live::LiveOutputController::Instance().SetKeptMarks(std::move(kept));
+    emit keptMarksChanged();
 }
 
 void LiveOutputService::clearOnAirSlide()
@@ -1006,6 +1046,7 @@ void LiveOutputService::refreshOnAirSlide()
     const bool haveSlide = live_
         && bps::live::LiveOutputController::Instance().OnAirSlideSnapshot(current);
     const pl::Slide *slide = haveSlide ? &current : nullptr;
+    setOnAirReading(slide && !slide->flowText.empty());
     onAirSlide_ = slide ? slideToVariantMap(slide, pl::PresentationEngine::Instance().ActiveOutputStyle())
                         : QVariantMap{};
     onAirSlideRaw_ = slideToRawVariantMap(slide);
@@ -1200,6 +1241,29 @@ QVariantMap LiveOutputService::composedForStyle(const QString &styleId, const QS
         composedLru_.append(cacheKey);
     }
     return composed;
+}
+
+QVariantMap LiveOutputService::composedFactsForStyle(const QString &styleId, const QString &pictureKey)
+{
+    // Cached beside the full composition (same cap, same invalidation: the facts are the full map less its blocks).
+    const QString factsKey = styleId + QLatin1Char('|') + pictureKey + QStringLiteral("|facts");
+    if (composedInvalidationConnected_) {
+        const auto hit = composedCache_.constFind(factsKey);
+        if (hit != composedCache_.constEnd())
+            return hit.value();
+    }
+    QVariantMap facts = composedForStyle(styleId, pictureKey);
+    facts.insert(QStringLiteral("blockCount"), facts.value(QStringLiteral("blocks")).toList().size());
+    facts.remove(QStringLiteral("blocks"));
+    facts.insert(QStringLiteral("factsOnly"), true);
+    if (composedInvalidationConnected_) {
+        constexpr int kComposedCap = 24;
+        while (composedCache_.size() >= kComposedCap && !composedLru_.isEmpty())
+            composedCache_.remove(composedLru_.takeFirst());
+        composedCache_.insert(factsKey, facts);
+        composedLru_.append(factsKey);
+    }
+    return facts;
 }
 
 // ---------------------------------------------------------------------------
@@ -1510,6 +1574,7 @@ void LiveOutputService::pollTick()
     pl::Slide onAirNow;
     const bool haveOnAir = controller.OnAirSlideSnapshot(onAirNow);
     const pl::Slide *slide = haveOnAir ? &onAirNow : nullptr;
+    setOnAirReading(slide && !slide->flowText.empty());
     size_t snapshotIndex = 0;
     size_t snapshotTotal = 0;
     (void)controller.OnAirPositionSnapshot(snapshotIndex, snapshotTotal);

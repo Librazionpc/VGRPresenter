@@ -267,7 +267,7 @@ MountDisk(name, hostDir) · MountMemory(name) · MountZip(name, archive) · Unmo
 ImportFile(hostPath, opts) → Uuid · ExportAsset(uuid, exporter, dest)
 Search(SearchQuery) · ReindexAll() · RegisterImporter/RegisterExporter
 SupportedImportExtensions() · SupportedExportFormats() · GetCacheStats() · Evict()
-ShrinkCache(fraction) · SetCacheCapacity(bytes) · WatchRoot / PollWatch / ValidateAll
+ShrinkCache(fraction) · SetCacheCapacity(bytes) · WatchRoot / StopWatch / ValidateAll
 ```
 
 ### 4.2 NotificationService — notifications (spec 14)

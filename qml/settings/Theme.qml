@@ -13,7 +13,7 @@ QtObject {
     readonly property bool dark: themeName !== "light"
 
     // ---- Brand ----
-    // The accent is the user's choice (Settings > General > Accent color): the ENGINE keeps it and SettingsService hands the colours over,
+    // The accent is the user's choice (Settings > General > Highlighter color): the ENGINE keeps it and SettingsService hands the colours over,
     // so every Theme.accent / accentLight / accentSoft in the interface follows the choice. (Purple until the engine is up.)
     readonly property color accent: SettingsService.accent
     readonly property color accentLight: SettingsService.accentLight

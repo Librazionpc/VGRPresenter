@@ -10,6 +10,7 @@
 #include "platform/PlatformAccessor.hpp"
 #include "services/QmlStrings.h"
 
+#include <QHash>
 #include <QJSEngine>
 #include <QQmlEngine>
 
@@ -363,4 +364,90 @@ TemplateLibraryService *TemplateLibraryService::create(QQmlEngine *engine, QJSEn
     Q_UNUSED(jsEngine)
     QJSEngine::setObjectOwnership(&instance(), QJSEngine::CppOwnership);
     return &instance();
+}
+
+// ---- what a template is made for --------------------------------------------
+
+QVariantList TemplateLibraryService::choices(const QString &family) const
+{
+    QVariantList out;
+    if (!library())
+        return out;
+    QHash<QString, QString> categoryNames;
+    for (const bl::DesignCategory &c : library()->Categories())
+        categoryNames.insert(qstr(c.id), qstr(c.name));
+    const std::string wanted = family.toStdString();
+    for (const bl::Design &d : library()->Designs()) {
+        if (!bl::DesignFitsFamily(d, wanted))
+            continue;
+        const QString category = qstr(d.category);
+        out.append(QVariantMap{
+            { QStringLiteral("key"), qstr(d.id) },
+            { QStringLiteral("name"), qstr(d.name) },
+            { QStringLiteral("color"), qstr(d.color) },
+            { QStringLiteral("category"), category },
+            { QStringLiteral("categoryName"),
+              category.isEmpty() ? tr("Unlabeled") : categoryNames.value(category, category) },
+        });
+    }
+    return out;
+}
+
+QString TemplateLibraryService::usable(const QString &id, const QString &family) const
+{
+    if (id.isEmpty() || !library())
+        return id;
+    const auto found = library()->Get(id.toStdString());
+    return found.ok() && !bl::DesignFitsFamily(found.value(), family.toStdString()) ? QString() : id;
+}
+
+QString TemplateLibraryService::defaultFor(const QString &family, const QString &preferred) const
+{
+    if (!library())
+        return preferred;
+    const std::string wanted = family.toStdString();
+    if (const auto found = library()->Get(preferred.toStdString());
+        found.ok() && bl::DesignFitsFamily(found.value(), wanted))
+        return preferred;
+    // The stand-in is the one that shows the passage itself on the most room: a full-screen layout before a lower
+    // third, and never a side-by-side one (its numbered versions would leave half the screen empty).
+    const std::string mainText = "{" + wanted + "_text}";
+    std::string best, placeholders, any;
+    double room = 0;
+    for (const bl::Design &d : library()->Designs()) {
+        if (!bl::DesignFitsFamily(d, wanted))
+            continue;
+        for (const auto &block : d.blocks) {
+            const double area = block.width * block.height;
+            if (area > room && block.text.find(mainText) != std::string::npos) {
+                room = area;
+                best = d.id;
+            }
+        }
+        if (placeholders.empty() && bps::presentation::HasPlaceholders(d.blocks))
+            placeholders = d.id;
+        if (any.empty())
+            any = d.id;
+    }
+    const std::string &chosen = !best.empty() ? best : !placeholders.empty() ? placeholders : any;
+    return chosen.empty() ? preferred : qstr(chosen);
+}
+
+bool TemplateLibraryService::accept(const QString &id, const QString &family)
+{
+    if (id.isEmpty() || !usable(id, family).isEmpty())
+        return true;
+    const auto found = library()->Get(id.toStdString());
+    const auto kind = [](const std::string &of) {
+        return of == "scripture" ? tr("Scripture")
+             : of == "table" ? tr("The Table")
+             : of == "buses" ? tr("buses") : tr("songs and presentations");
+    };
+    const std::string place = family == QLatin1String("scripture") || family == QLatin1String("table")
+        ? family.toStdString() : std::string("shows");
+    EventBus::instance().notify(
+        tr("\u201c%1\u201d is made for %2, so it can't be used for %3.")
+            .arg(qstr(found.value().name), kind(bl::DesignFamily(found.value())), kind(place)),
+        QStringLiteral("warning"), tr("Template"), QStringLiteral("templates"));
+    return false;
 }

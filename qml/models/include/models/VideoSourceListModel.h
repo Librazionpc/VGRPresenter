@@ -23,6 +23,9 @@ struct VideoSourceItem
     // 0.0 = that side closed). The SAME convention AudioInputListModel's
     QList<qreal> channelGains;
     QList<qreal> channelTrims;
+    // Which source channel feeds which side (the Routing… matrix; the mixer's ChannelMatrixFor): bits
+    // 1 = ch1→L, 2 = ch1→R, 4 = ch2→L, 8 = ch2→R. -1 = the default (mono in both ears, stereo straight).
+    int channelMatrix = -1;
 };
 
 class VideoSourceListModel : public QAbstractListModel
@@ -81,6 +84,9 @@ public:
     // The gain this side should come back at (never the 0 that "closed" stores).
     Q_INVOKABLE qreal channelTrim(int index, int channel) const;
     Q_INVOKABLE void setChannelTrim(int index, int channel, qreal trim);
+    // The Routing… matrix (see VideoSourceItem::channelMatrix; -1 = default).
+    Q_INVOKABLE int channelMatrix(int index) const;
+    Q_INVOKABLE void setChannelMatrix(int index, int matrix);
 
     // Snapshot for the Edit Video Source dialog.
     Q_INVOKABLE QVariantMap getSource(int index) const;

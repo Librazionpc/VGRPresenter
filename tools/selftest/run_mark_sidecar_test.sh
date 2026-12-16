@@ -48,7 +48,9 @@ WAIT_SECS="${1:-150}"
 
 # The store the app writes (QStandardPaths AppDataLocation) and the two files
 # this scenario is about: the corpus and the user data's own sidecar.
-STORE="${APPDATA:-$HOME/AppData/Roaming}/VGR/VGRPresenter/enginedata"
+# (a development build writes dev-profile/ beside build/, not %APPDATA% — profile_roaming.sh has the rule)
+. "$HERE/profile_roaming.sh"
+STORE="$PROFILE_ROAMING/enginedata"
 CORPUS="$STORE/bibles.json"
 SIDECAR="$STORE/bibles.userdata.json"
 SNAP="$BUILD/mark_sidecar_snapshot"
@@ -58,10 +60,10 @@ MAX_UI_MS=250
 
 if [ -d /c/msys64/ucrt64/bin ]; then
     MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 else
     MINGW_BIN="${MINGW_BIN:-C:/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-C:/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-C:/Qt/6.12.1/mingw_64/bin}"
 fi
 
 . "$HERE/../agent_env.sh"

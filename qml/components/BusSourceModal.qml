@@ -354,9 +354,6 @@ Item {
                                 : -1
                             readonly property bool alreadyFed: busTile.alreadyBus >= 0
                             readonly property bool selectable: true
-                            readonly property color lightColor: monitor.statusColor
-                            readonly property bool lightRouted: !root.creating
-                                || busTile.alreadyFed
                             readonly property string lightState: monitor.status
 
                             // The one thing both the window and the light read —
@@ -417,17 +414,13 @@ Item {
                                         visible: monitor.showingFeed
                                     }
 
-                                    Rectangle {
+                                    StatusDot {
                                         anchors.top: parent.top
                                         anchors.right: parent.right
-                                        anchors.margins: 6
-                                        width: 9; height: 9; radius: 4.5
-                                        color: busTile.lightRouted ? busTile.lightColor
-                                                                   : "transparent"
-                                        border.width: busTile.lightRouted ? 1 : 2
-                                        border.color: busTile.lightRouted
-                                                      ? Qt.alpha(Theme.windowBg, 0.45)
-                                                      : busTile.lightColor
+                                        anchors.margins: 9
+                                        halo: true
+                                        isBus: !root.creating
+                                        status: monitor.status
                                     }
                                 }
 

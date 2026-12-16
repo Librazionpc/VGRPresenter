@@ -201,7 +201,7 @@ constexpr SettingEntry kSettings[] = {
     { "Plugins", "Settings", "plugins" },
     { "Resource profile", "General", "general" },
     { "Appearance", "General", "general" },
-    { "Accent color", "General", "general" },
+    { "Highlighter color", "General", "general" },
     { "Lock In Mode", "General", "general" },
     { "Autosave", "General", "general" },
     { "Backups & recovery", "General", "general" },

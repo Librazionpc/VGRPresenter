@@ -9,7 +9,10 @@
 // pixels say what the operator saw. This reads the PNG that SelfTest.grab wrote
 // (8-bit greyscale/RGB/RGBA) and counts what is actually on it:
 //
-//   bright — opaque pixels brighter than 200 luma: the design's TEXT
+//   bright — opaque pixels brighter than 120 luma: the design's TEXT. Not 200: a design whose text is one
+//            small line comes out ~3 px tall on a ~185 px tile, all anti-aliasing, and reached luma 200 on 11
+//            pixels (measured) though plainly drawn. A blank tile (frame, checkerboard, meters) has 0 above 120;
+//            that line 82; a lower third 563.
 //   ink    — opaque pixels away from the tile's own backdrop
 //   opaque — pixels with any alpha at all (0 = fully transparent tile)
 //
@@ -107,7 +110,7 @@ function report(file, png, minBright) {
             if (a <= 8) continue;
             ++opaque;
             const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-            if (luma > 200) ++bright;
+            if (luma > 120) ++bright;
             if (luma > 40) ++ink;
         }
     }

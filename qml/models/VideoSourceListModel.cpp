@@ -7,6 +7,7 @@
 #include "SettingsService.h"
 #include "modules/production/ProductionEngine.hpp"
 #include "platform/PlatformAccessor.hpp"
+#include "platform/qt/QtScreens.hpp"
 
 #include <QFileInfo>
 #include <QJsonArray>
@@ -22,6 +23,10 @@
 // The one instance, for C++ AND QML — see the header for why this is eager.
 VideoSourceListModel *VideoSourceListModel::Instance()
 {
+    // Whichever object the QML engine made (it builds its own; create() is not used): C++ must write and read the
+    // one the screens show. Only before that exists is one made here.
+    if (s_instance)
+        return s_instance;
     static VideoSourceListModel s;
     return &s;
 }
@@ -42,6 +47,8 @@ VideoSourceListModel::VideoSourceListModel(QObject *parent)
                "a second VideoSourceListModel was constructed — Instance() "
                "would silently rebind and every C++ reader would hold the "
                "wrong one");
+    if (s_instance && s_instance != this)
+        s_instance->deactivate();   // one made for C++ before the engine's: it stops writing
     s_instance = this;
 
     for (int attempt = 0; attempt < 20; ++attempt) {
@@ -101,6 +108,7 @@ QString VideoSourceListModel::serializeRoster() const
             { "level", it.level },
             { "channelGains", gains },
             { "channelTrims", trims },
+            { "channelMatrix", it.channelMatrix },
         });
     }
     return QString::fromUtf8(QJsonDocument(rows).toJson(QJsonDocument::Compact));
@@ -147,6 +155,7 @@ int VideoSourceListModel::restoreRoster()
     beginResetModel();
     m_sources.clear();
     int nextId = 1;
+    bool migrated = false;
     QSet<QString> assigned;
     for (const QJsonValue &rv : rows) {
         const QJsonObject o = rv.toObject();
@@ -162,6 +171,25 @@ int VideoSourceListModel::restoreRoster()
             it.channelGains.append(std::clamp(gv.toDouble(1.0), 0.0, 1.0));
         for (const QJsonValue &tv : o.value(QStringLiteral("channelTrims")).toArray())
             it.channelTrims.append(std::clamp(tv.toDouble(0.0), 0.0, 1.0));
+        it.channelMatrix = std::clamp(o.value(QStringLiteral("channelMatrix")).toInt(-1), -1, 15);
+        // A display-capture row names its display by a label, and the label a saved row holds may be one the
+        // current session no longer reports: the Windows device name of a row saved before the Qt display list
+        // ("\\.\DISPLAY1"), or a Linux connector as /sys or the kernel wrote it ("card0-HDMI-A-1",
+        // "HDMI-A-1") where the desktop now says "HDMI-1". Find() resolves every one of those, so the row is
+        // rewritten once to the label this session offers. A display that is not plugged in keeps the old name
+        // and is rewritten on a later launch, once it is there.
+        if (it.kind == QLatin1String("screen")) {
+            const QScreen *screen = bps::platform::qtscreens::Find(it.sublabel);
+            if (!screen)
+                screen = bps::platform::qtscreens::FindByWindowsDeviceName(it.sublabel);
+            if (screen) {
+                const QString label = bps::platform::qtscreens::DisplayLabel(screen);
+                if (it.name == it.sublabel)
+                    it.name = label;
+                it.sublabel = label;
+                migrated = true;
+            }
+        }
         if (it.id.isEmpty() || assigned.contains(it.id)) {
             while (assigned.contains(QStringLiteral("v%1").arg(nextId)))
                 ++nextId;
@@ -176,6 +204,8 @@ int VideoSourceListModel::restoreRoster()
     }
     m_nextId = std::max(m_nextId, nextId);
     endResetModel();
+    if (migrated)
+        scheduleSave();   // the new display names are what the settings store keeps from now on
 
     // The buses' cached routes may reference restored rows by id — re-derive.
     if (BusListModel *buses = BusListModel::Instance())
@@ -377,6 +407,7 @@ void VideoSourceListModel::setKind(int index, const QString &kind)
     const QModelIndex changed = this->index(index);
     emit dataChanged(changed, changed, { KindRole });
     scheduleSave();
+    pushAudioOffThread(index);   // what the node plays (soundKind) moved with it
 }
 
 void VideoSourceListModel::setSublabel(int index, const QString &sublabel)
@@ -399,6 +430,7 @@ void VideoSourceListModel::setSublabel(int index, const QString &sublabel)
     const QModelIndex changed = this->index(index);
     emit dataChanged(changed, changed, roles);
     scheduleSave();
+    pushAudioOffThread(index);   // what the node plays (soundSource) moved with it
 }
 
 QString VideoSourceListModel::pickVideoFile() const
@@ -534,8 +566,15 @@ void VideoSourceListModel::pushAudioOffThread(int index)
     const qreal level = item.level;
     const bool muted = item.muted;
     const QList<qreal> channelGains = item.channelGains;
+    const int channelMatrix = item.channelMatrix;
+    // WHAT THE SOURCE'S SOUND IS (the audio engine opens it through SourceSound when the source's bus plays,
+    // exactly as it opens a microphone): a media file, an NDI feed, or nothing (a camera or a screen).
+    const std::string soundKind = (item.kind == QLatin1String("media") || item.kind == QLatin1String("ndi"))
+        ? item.kind.toStdString() : std::string();
+    const std::string soundSource = soundKind.empty() ? std::string() : item.sublabel.trimmed().toStdString();
 
-    vgr::EngineWorker::instance().runOffThread([node, level, muted, channelGains] {
+    vgr::EngineWorker::instance().runOffThread([node, level, muted, channelGains, channelMatrix, soundKind,
+                                                soundSource] {
         const std::string nodeStd = node.toStdString();
         auto &graph = bps::production::ProductionEngine::Instance().Graph();
         // Unrouted row: its node is never created (nodes appear with the first
@@ -563,9 +602,33 @@ void VideoSourceListModel::pushAudioOffThread(int index)
             (void)graph.SetMeta(nodeStd, "uiChannelGain" + std::to_string(channel),
                                 std::to_string(gain));
         }
+        // The Routing… matrix ("" = the default; the mixer's ChannelMatrixFor).
+        (void)graph.SetMeta(nodeStd, "uiChannelMatrix",
+                            channelMatrix < 0 ? std::string() : std::to_string(channelMatrix));
+        (void)graph.SetMeta(nodeStd, "soundKind", soundKind);
+        (void)graph.SetMeta(nodeStd, "soundSource", soundSource);
         if (ownsEdit)
             (void)graph.CommitEdit();
     });
+}
+
+int VideoSourceListModel::channelMatrix(int index) const
+{
+    if (index < 0 || index >= m_sources.size())
+        return -1;
+    return m_sources[index].channelMatrix;
+}
+
+void VideoSourceListModel::setChannelMatrix(int index, int matrix)
+{
+    if (index < 0 || index >= m_sources.size())
+        return;
+    const int value = std::clamp(matrix, -1, 15);
+    if (m_sources[index].channelMatrix == value)
+        return;
+    m_sources[index].channelMatrix = value;
+    scheduleSave();
+    pushAudioOffThread(index);
 }
 
 qreal VideoSourceListModel::channelGain(int index, int channel) const
@@ -597,5 +660,6 @@ QVariantMap VideoSourceListModel::getSource(int index) const
         { "level", item.level },
         { "channelGains", gainList },
         { "channelTrims", trimList },
+        { "channelMatrix", item.channelMatrix },
     };
 }

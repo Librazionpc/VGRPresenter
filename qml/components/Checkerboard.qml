@@ -9,7 +9,6 @@ Item {
     property color shadeB: "transparent"
     property real tileSize: 13
     property real hostScale: 1
-    property int maxCells: 40000
 
     // THE SCALE THIS BOARD IS REALLY DRAWN AT (user call: "when the app scales the inner grid
     // doesn't look cool enough"). `hostScale` is only what a host knew to declare (DesignPreview
@@ -24,6 +23,21 @@ Item {
 
     readonly property real dpr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
 
+    // ONE TILE, REPEATED BY THE GPU. This was a Canvas, painted on the interface thread: Qt split the fill across helper
+    // threads and waited for them, and on a first start that wait never ended (Windows closed the app as not responding,
+    // on opening Settings - Routing). A tiled image needs no painting at all.
+    readonly property int cell: Math.max(1, Math.round(tileSize * dpr))   // in device pixels
+    readonly property string tile: {
+        const square = (x, y, c) => c.a <= 0.001 ? ""
+            : "<rect x='" + x + "' y='" + y + "' width='" + cell + "' height='" + cell + "' fill='rgb("
+              + Math.round(c.r * 255) + "," + Math.round(c.g * 255) + "," + Math.round(c.b * 255)
+              + ")' fill-opacity='" + c.a + "'/>"
+        const svg = "<svg xmlns='http://www.w3.org/2000/svg' width='" + (cell * 2) + "' height='" + (cell * 2) + "'>"
+                  + square(0, 0, shadeA) + square(cell, cell, shadeA)
+                  + square(cell, 0, shadeB) + square(0, cell, shadeB) + "</svg>"
+        return "data:image/svg+xml;utf8," + encodeURIComponent(svg)
+    }
+
     Item {
         id: board
 
@@ -32,78 +46,20 @@ Item {
         scale: 1 / root.screenScale
         transformOrigin: Item.TopLeft
 
-        Canvas {
-            id: canvas
-            anchors.fill: parent
+        // Laid out in device pixels and scaled back, so one image pixel is one screen pixel.
+        Image {
+            width: Math.round(board.width * root.dpr)
+            height: Math.round(board.height * root.dpr)
+            scale: 1 / root.dpr
+            transformOrigin: Item.TopLeft
+            visible: width > 0 && height > 0
+            source: root.tile
+            fillMode: Image.Tile
+            horizontalAlignment: Image.AlignHCenter
+            verticalAlignment: Image.AlignVCenter
             smooth: false
-            antialiasing: false
-            onPaint: {
-                const ctx = getContext("2d")
-                ctx.reset()
-                ctx.imageSmoothingEnabled = false
-
-                if (width < 1 || height < 1)
-                    return
-                const paintingA = root.shadeA.a > 0.001
-                const paintingB = root.shadeB.a > 0.001
-                if (!paintingA && !paintingB)
-                    return
-
-                const dpr = root.dpr
-                const devW = Math.round(width * dpr)
-                const devH = Math.round(height * dpr)
-
-                // A cell never drops below a pixel, and coarsens only past the
-                // cell ceiling (see maxCells).
-                let cell = Math.max(1, Math.round(root.tileSize * dpr))
-                while (cell > 1 && (devW / cell) * (devH / cell) > root.maxCells)
-                    cell *= 2
-
-                const period = cell * 2
-                const offX = Math.round(((devW - period) / 2) % period)
-                const offY = Math.round(((devH - period) / 2) % period)
-
-                // Walk from the first cell that can touch the item to the last
-                // that does — the board covers it exactly, whatever its size.
-                const parity = (n) => ((n % 2) + 2) % 2
-                const firstCol = Math.floor(-offX / cell) - 1
-                const firstRow = Math.floor(-offY / cell) - 1
-                const lastCol = Math.ceil((devW - offX) / cell) + 1
-                const lastRow = Math.ceil((devH - offY) / cell) + 1
-                const unit = cell / dpr
-
-                for (let col = firstCol; col <= lastCol; ++col) {
-                    const xDev = offX + col * cell
-                    if (xDev > devW)
-                        break
-                    for (let row = firstRow; row <= lastRow; ++row) {
-                        const yDev = offY + row * cell
-                        if (yDev > devH)
-                            break
-                        const colour = parity(col + row) === 0 ? root.shadeA : root.shadeB
-                        if (colour.a > 0.001) {
-                            ctx.fillStyle = colour
-                            ctx.fillRect(xDev / dpr, yDev / dpr, unit, unit)
-                        }
-                    }
-                }
-            }
-            onWidthChanged: requestPaint()
-            onHeightChanged: requestPaint()
         }
     }
 
     clip: true
-
-    function _repaint() { canvas.requestPaint() }
-    onShadeAChanged: _repaint()
-    onShadeBChanged: _repaint()
-    onTileSizeChanged: _repaint()
-    onHostScaleChanged: _repaint()
-    // The app's uiScale (and any host resize) changes what the ancestors apply: re-lay the lattice
-    // at the new scale instead of letting the old one be stretched.
-    onMeasuredScaleChanged: _repaint()
-    // Moved to a display with a different scaling factor: the lattice is snapped
-    // to device pixels, so the whole board is repainted at the new ratio.
-    onDprChanged: _repaint()
 }

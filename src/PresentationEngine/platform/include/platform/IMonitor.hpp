@@ -7,7 +7,7 @@
 
 namespace bps::platform {
 struct MonitorInfo {
-    std::string id;            // stable id, e.g. "eDP-1", "\\.\DISPLAY1"
+    std::string id;            // stable id: the display key (QtScreens.hpp), e.g. "DELL P2422H", "eDP-1"
     std::string name;          // friendly name (best effort)
     int x = 0;                 // virtual-desktop origin
     int y = 0;

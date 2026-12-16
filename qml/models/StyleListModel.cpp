@@ -2,6 +2,7 @@
 
 #include "FamilySlots.h"
 #include "OutputListModel.h"
+#include "services/DesignLibraryService.h"
 #include "services/EngineBridge.h"
 #include "services/EngineWorker.h"
 #include "modules/project/StyleStore.hpp"
@@ -417,6 +418,8 @@ void StyleListModel::setFamilyTemplateKey(int index, const QString &contentType,
     QString &key = m_styles[index].familyTemplateKeys[slot];
     if (key == templateKey.trimmed())
         return;
+    if (!TemplateLibraryService::instance().accept(templateKey.trimmed(), contentType))
+        return;
 
     key = templateKey.trimmed();
     save();
@@ -448,10 +451,12 @@ void StyleListModel::setShowCategoryTemplates(int index, const QVariantList &ent
         if (category.isEmpty() || seen.contains(category))
             continue;
         seen.insert(category);
+        const QString key = entry.value(QStringLiteral("templateKey")).toString().trimmed();
+        const bool allowed = TemplateLibraryService::instance().accept(key, QStringLiteral("shows"));
         normalized.append(QVariantMap{
             { QStringLiteral("category"), category },
-            { QStringLiteral("templateKey"), entry.value(QStringLiteral("templateKey")).toString().trimmed() },
-            { QStringLiteral("overrideEnabled"), entry.value(QStringLiteral("overrideEnabled")).toBool() },
+            { QStringLiteral("templateKey"), allowed ? key : QString() },
+            { QStringLiteral("overrideEnabled"), allowed && entry.value(QStringLiteral("overrideEnabled")).toBool() },
         });
     }
     if (m_styles[index].showCategoryTemplates == normalized)

@@ -53,10 +53,10 @@ MIN_BRIGHT=40
 
 if [ -d /c/msys64/ucrt64/bin ]; then
     MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 else
     MINGW_BIN="${MINGW_BIN:-C:/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-C:/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-C:/Qt/6.12.1/mingw_64/bin}"
 fi
 
 if [ ! -f "$BUILD/$APP" ]; then
@@ -136,11 +136,17 @@ echo "== the wall's own tile pictures (enabled outputs must carry the design) ==
 TILES=0
 TILE_BRIGHT=0
 ENABLED_SEEN=0
+SOUND_ONLY=0
 TILE_BAD=""
 while IFS= read -r gline; do
     [ -n "$gline" ] || continue
     idx="$(printf '%s\n' "$gline" | sed -n 's/.*tile=\([0-9]*\).*/\1/p')"
     enabled="$(printf '%s\n' "$gline" | grep -o 'enabled=[a-z]*' | cut -d= -f2)"
+    # A SPEAKER output is sound only: its tile has no picture to judge (reported, never failed).
+    case "$gline" in *" kind=SPEAKER"*|*" kind=speaker"*)
+        [ "$enabled" = "true" ] && SOUND_ONLY=$((SOUND_ONLY + 1))   # still an enabled output to the engine
+        enabled="false" ;;
+    esac
     png="$BUILD/qt_tile_${idx}.png"
     if [ ! -f "$png" ]; then
         [ "$enabled" = "true" ] && { [ -n "$TILE_BAD" ] || TILE_BAD="missing picture for enabled tile $idx"; }
@@ -165,7 +171,7 @@ if [ "$TILES" -eq 0 ]; then
     echo "QUIETTIME: FAIL tile — the wall was never photographed (no build/qt_tile_*.png; see the grabbed lines above)"
     exit 13
 fi
-if [ "$ENABLED_SEEN" -ne "$OUTPUTS" ]; then
+if [ "$((ENABLED_SEEN + SOUND_ONLY))" -ne "$OUTPUTS" ]; then
     echo "QUIETTIME: FAIL tile — photographed ${ENABLED_SEEN} enabled tile(s), the engine counted $OUTPUTS enabled output(s)"
     exit 14
 fi

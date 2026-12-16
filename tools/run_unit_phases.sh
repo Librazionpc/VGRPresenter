@@ -20,7 +20,7 @@ shift || true
 
 # The same PATH the app needs (see tools/dev_cycle.sh): the test binary links the
 # engine, which links the MinGW/Qt runtimes.
-export PATH="${MINGW_BIN:-/c/msys64/ucrt64/bin}:${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}:$PATH"
+export PATH="${MINGW_BIN:-/c/msys64/ucrt64/bin}:${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}:$PATH"
 
 # Kept in step with the phase table in src/PresentationEngine/tests/unit/main.cpp.
 PHASES=(

@@ -24,6 +24,9 @@ void TestQtFilesystemWatch();
 void TestQtServicesLocaleAndLibrary();
 void TestPlatformListingSpelling();
 void TestPlatformPathsParity();
+// The display naming rule (qtscreens::ConnectorName / Find): pure string work, so the connector forms and the
+// label-with-place are checked with no monitor. The key/label round trip runs only when a screen exists.
+void TestQtScreensNaming();
 void TestPreviewFrameSharedContract();
 #ifndef _WIN32
 void TestQtFrameSourceStills();
@@ -51,7 +54,7 @@ void TestCamsRegistryCache();
 void TestCamsLoader();
 void TestCamsImportExport();
 void TestCamsIndexerSearch();
-void TestCamsWatcherValidator();
+void TestCamsValidator();
 void TestCamsSerializerCompressor();
 void TestCamsThumbnail();
 void TestCamsContentManager();
@@ -122,6 +125,7 @@ void TestAdaptivePressure();
 void TestAdaptiveLearning();
 void TestAdaptiveRuntime();
 void TestGlyphAtlasTextureIdentity();
+void TestReadingPointerOnFoldedLine();
 void TestRenderTypes();
 void TestRenderBackends();
 void TestRenderSceneGraph();
@@ -135,11 +139,11 @@ void TestRenderOutputs();
 void TestVideoLayerFrameRefresh();
 void TestShapeEdgeSeams();
 void TestRenderEngine();
-// The D3D11 GPU backend behind the same IGraphicsBackend seam: the CPU frame and
+// The GPU backend (QRhi) behind the same IGraphicsBackend seam: the CPU frame and
 // the GPU frame of one scene compared, plus the software fallback's contract.
-void TestD3D11Backend();
+void TestGpuBackend();
 void TestRhiBackend();
-void TestD3D11StageFrame();
+void TestGpuStageFrame();
 void TestRenderBackendPreference();
 void TestRenderStress();
 void TestPngCodec();
@@ -198,6 +202,7 @@ void TestThumbnailCache();
 void TestThumbnailCacheConcurrency();
 void TestOverlayLibrary();
 void TestDesignCatalogRevision();
+void TestTemplateFamilies();
 void TestTemplateLibrary();
 void TestTheTableLibrary();
 void TestTheTableUserData();
@@ -213,6 +218,7 @@ void TestDropRules();
 void TestProjectLibrary();
 void TestAppSettings();
 void TestAppSettingsShippedBaseline();
+void TestSensorGrantSeeding();
 void TestReferencePaneSettingsArePerTab();
 void TestBibleOutline();
 void TestBiblePersistence();

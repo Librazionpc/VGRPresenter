@@ -78,7 +78,10 @@ ReferencePane {
         // WHERE THE READER WAS: the open Bible, book, chapter, picked verses and the
         // row at the top of the list, as one JSON value (ReferencePane's readingKey).
         readonly property string readingKey: "session.scriptureReading"
-        readonly property var setTemplate: (id) => SettingsService.setValue("scripture.template", id)
+        readonly property var setTemplate: (id) => {
+            if (TemplateLibraryService.accept(id, "scripture"))
+                SettingsService.setValue("scripture.template", id)
+        }
 
         readonly property var sources: () => ScriptureService.bibles
         readonly property var loading: () => ScriptureService.loading

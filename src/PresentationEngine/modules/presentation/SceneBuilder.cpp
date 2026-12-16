@@ -154,6 +154,10 @@ std::string SceneBuilder::StyledSceneIdFor(const Presentation& p, const Slide& s
             token += "none";
         id += token;
     }
+    if (!style.showInput)
+        id += "@in:0";
+    if (!style.showDynamic)
+        id += "@dyn:0";
     // A BUILT scene's text is fixed — `{variable_<id>}` is resolved while it is
     // built — so the variable catalog is part of this scene's identity. Without
     // this the cache handed back the scene with the old words for ever, and the

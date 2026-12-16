@@ -53,6 +53,10 @@ public:
                               std::vector<uint8_t>& out);
     Result<void> DisconnectReceiver(std::string_view receiverId);
     std::vector<std::string> ReceiverIds() const;
+    // A source's sound (IBroadcastProvider::StartAudioReceiver): the NDI provider when it is available.
+    Result<BroadcastReceiverId> StartNdiAudioReceiver(std::string_view sourceName,
+                                                      IBroadcastProvider::AudioSink sink);
+    Result<void> StopNdiAudioReceiver(std::string_view receiverId);
 
     // --- SDI (docs/specs/29 §5) ---
     Result<std::vector<SdiDeviceInfo>> EnumerateSdiDevices();

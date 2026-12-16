@@ -571,6 +571,15 @@ void AdaptiveRuntime::OnBatteryLow(const events::BatteryLow& e) {
     (void)ApplyOptimization("battery-low");
 }
 
+void AdaptiveRuntime::HardwareChanged(const std::string& reason) {
+    if (!initialized_.load()) return;   // Initialize() reads the hardware itself
+    RefreshHardware(hardware_, hwSnapshot_, caps_, gpu_);
+    Logger::Instance().Info("AdaptiveRuntime: hardware re-read (" + reason + "), GPU: " +
+                                (hwSnapshot_.gpuName.empty() ? std::string("unknown") : hwSnapshot_.gpuName),
+                            "Adaptive");
+    (void)ApplyOptimization(reason);
+}
+
 void AdaptiveRuntime::OnMonitorConnected(const events::MonitorConnected& e) {
     RefreshHardware(hardware_, hwSnapshot_, caps_, gpu_);
     Logger::Instance().Debug("AdaptiveRuntime: monitor connected (" + e.monitorId + ")",

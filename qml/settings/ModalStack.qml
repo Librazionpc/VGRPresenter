@@ -20,6 +20,9 @@ QtObject {
     // in the show list underneath and opened ITS Rename/Move to/Delete menu), so
     // the screens read this flag and ignore those clicks.
     property bool settingsOpen: false
+    // The window's top bar (title, menus, toolbar) stays in sight above Settings and the dialogs opened from it:
+    // their dimmers start this far down (Main.qml sets it while Settings is up).
+    property real chromeHeight: 0
 
     property var stack: []
     function push(cardItem) {

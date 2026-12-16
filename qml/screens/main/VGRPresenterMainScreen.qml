@@ -98,10 +98,35 @@ Rectangle {
     readonly property var scripturePane: scriptureLoader.item
     readonly property var tablePane: tableLoader.item
 
+    // SWITCHING TO SCRIPTURE / THE TABLE PUTS THEIR PAGE IN THE CENTRE. A show clicked in the Shows tab stays on the centre
+    // page (ShowCenter sits over the preview page), so coming over to a tab that keeps its centre page up left the show on
+    // top until Esc closed it. Choosing the tab is the operator's next focus: the show steps aside and the tab's page takes over.
+    Connections {
+        target: media_tab_bar
+        function onCurrentPaneChanged() {
+            const name = media_tab_bar.currentPane
+            const pane = name === "scripture" ? vGRPresenter_Main_Screen.scripturePane
+                       : (name === "table" ? vGRPresenter_Main_Screen.tablePane : null)
+            if (pane && pane.centerPreviewKey !== "" && SettingsService.values[pane.centerPreviewKey] === true) {
+                if (vGRPresenter_Main_Screen.centerItem !== null)
+                    vGRPresenter_Main_Screen.parkedCenterItem = vGRPresenter_Main_Screen.centerItem
+                vGRPresenter_Main_Screen.centerItem = null
+            } else if (vGRPresenter_Main_Screen.parkedCenterItem !== null
+                       && vGRPresenter_Main_Screen.centerItem === null) {
+                // Back from that tab: the show (or item) whose page it covered is shown again.
+                vGRPresenter_Main_Screen.centerItem = vGRPresenter_Main_Screen.parkedCenterItem
+            }
+        }
+    }
+
     // ---- the middle column's big frame (see CenterPreviewPage) ------------------------------------
     // A tab PUSHES its output frame here (its Play button) and withdraws it (its Close) — Scripture and The Table
     // do it through ReferencePane.centerPreviewRequested; another tab can push any object with the same fields.
     // One page, one owner: a new push closes whatever was up, and the page only draws what it is handed.
+    // The centre page's item while a reading tab's page covers it (given back on leaving that tab). Anything else
+    // opened meanwhile replaces it.
+    property var parkedCenterItem: null
+    onCenterItemChanged: if (centerItem !== null) parkedCenterItem = null
     property var centerPreviewFrame: null
     // Who pushed the frame: its own Close records the tab's answer, so the page's X and the pane's Close are one press.
     property var centerPreviewSource: null
@@ -788,7 +813,7 @@ Rectangle {
                         onSuggestionChosen: (ref) => scripturePane.applySuggestion(ref)
                         // The preview tile's hover Play/Pause pushes/withdraws the big centre page.
                         onCenterPreviewRequested: (frame) => vGRPresenter_Main_Screen.setCenterPreview(scripturePane, frame)
-                        onCenterPreviewPlayed: vGRPresenter_Main_Screen.centerItem = null
+                        onCenterPreviewPlayed: { vGRPresenter_Main_Screen.parkedCenterItem = null; vGRPresenter_Main_Screen.centerItem = null }
                         Connections {
                             target: LiveOutputService
                             function onPassageStepRequested(direction) {
@@ -822,7 +847,7 @@ Rectangle {
                         onSuggestionChosen: (ref) => tablePane.applySuggestion(ref)
                         // The preview tile's hover Play/Pause pushes/withdraws the big centre page.
                         onCenterPreviewRequested: (frame) => vGRPresenter_Main_Screen.setCenterPreview(tablePane, frame)
-                        onCenterPreviewPlayed: vGRPresenter_Main_Screen.centerItem = null
+                        onCenterPreviewPlayed: { vGRPresenter_Main_Screen.parkedCenterItem = null; vGRPresenter_Main_Screen.centerItem = null }
                         // Same passage-step relay as Scripture (see there).
                         Connections {
                             target: LiveOutputService
@@ -1884,11 +1909,20 @@ Rectangle {
                         }
                     }
                     readonly property string defaultKey: "shows.defaultTemplate"
-                    readonly property string defaultTemplateId: String(SettingsService.values[defaultKey] ?? "")
-                    readonly property string ownTemplateId: categoryName === ""
-                                                            ? "" : String(categoryPicks[categoryName] ?? "")
+                    // A saved pick made for something else (a Scripture template...) counts as none.
+                    readonly property string defaultTemplateId: {
+                        shows_template_sidebar.templateRevision
+                        return TemplateLibraryService.usable(String(SettingsService.values[defaultKey] ?? ""), "shows")
+                    }
+                    readonly property string ownTemplateId: {
+                        shows_template_sidebar.templateRevision
+                        return categoryName === ""
+                               ? "" : TemplateLibraryService.usable(String(categoryPicks[categoryName] ?? ""), "shows")
+                    }
                     readonly property bool inherited: categoryName !== "" && ownTemplateId === "" && defaultTemplateId !== ""
                     function setOwnTemplate(id) {
+                        if (!TemplateLibraryService.accept(id, "shows"))
+                            return
                         if (categoryName === "") {
                             SettingsService.setValue(defaultKey, id)
                             return
@@ -1913,13 +1947,7 @@ Rectangle {
                     property bool optionsOpen: false
 
                     function openTemplatePicker() {
-                        const categoryNames = {}
-                        for (const c of TemplateLibraryService.categories) categoryNames[c.id] = c.name
-                        templatePicker.templates = TemplateLibraryService.designs().map((t) => ({
-                            key: t.id, name: t.name, color: t.color,
-                            category: t.category,
-                            categoryName: t.category ? (categoryNames[t.category] ?? t.category) : qsTr("Unlabeled")
-                        }))
+                        templatePicker.templates = TemplateLibraryService.choices("shows")
                         templatePicker.selectedKey = shows_template_sidebar.templateId
                         templatePicker.open = true
                     }

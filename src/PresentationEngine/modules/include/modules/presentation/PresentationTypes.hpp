@@ -261,6 +261,11 @@ struct OutputStyleSpec {
     int videoBus = 0;
     bool gateVideoBuses = false;
     std::vector<int> allowedVideoBuses;   // bus NUMBERS (CompositorState's key)
+    // A camera / screen / NDI input put on air is drawn on this output only when the board wires it here.
+    bool showInput = true;
+    // False on an output not wired to the Dynamic shows card (Settings · Routing): it paints none of a dynamic
+    // show. Where one does go, it is drawn as designed.
+    bool showDynamic = true;
     int templateBus = 0;
     std::vector<ContentBlock> templateBusBlocks;
     // The template design's background ("#rrggbb" / ""), painted under the

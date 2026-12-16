@@ -1,5 +1,6 @@
 #include "services/CallTrace.h"
 #include "services/CrashHandler.h"
+#include "platform/sensors/SensorsPolicy.hpp"
 #include "services/DataRoot.h"
 #include "services/EngineBridge.h"
 #include "modules/presentation/LiveOutputController.hpp"
@@ -7,6 +8,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QStringList>
@@ -34,9 +36,19 @@
 #else
 #include <dlfcn.h>
 #include <execinfo.h>
+#include <fcntl.h>
+#include <mutex>
 #include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/prctl.h>   // PR_SET_PTRACER: let our own debugger child attach under Yama ptrace_scope=1
+#endif
+extern char **environ;
 #endif
 
 namespace {
@@ -105,7 +117,18 @@ void HandleTerminate()
         }
     };
 #else
-    auto AppendTerminateStack = []() {};
+    auto AppendTerminateStack = []() {
+        if (g_crashLogPath.empty())
+            return;
+        if (FILE *f = std::fopen(g_crashLogPath.c_str(), "a")) {
+            AppendLine(f, "  frames:");
+            std::fflush(f);
+            void *frames[32];
+            const int count = backtrace(frames, 32);
+            backtrace_symbols_fd(frames, count, fileno(f));   // "module(symbol+off) [addr]" per frame
+            std::fclose(f);
+        }
+    };
 #endif
     const char *what = "terminate";
     try {
@@ -235,7 +258,11 @@ LONG WINAPI HandleSEH(EXCEPTION_POINTERS *info)
                                                   PMINIDUMP_EXCEPTION_INFORMATION,
                                                   PMINIDUMP_USER_STREAM_INFORMATION,
                                                   PMINIDUMP_CALLBACK_INFORMATION);
-                if (HMODULE dbgDump = LoadLibraryA("dbghelp.dll")) {
+                // Settings > Privacy & Sensors: without problem report data no dump is written. The crash log
+                // line is still written (one line, and it names no other program); the .dmp is not.
+                if (HMODULE dbgDump = bps::platform::SensorsPolicy::Instance().ProblemReports()
+                                          ? LoadLibraryA("dbghelp.dll")
+                                          : nullptr) {
                     const auto miniDump = reinterpret_cast<FnMiniDump>(reinterpret_cast<void *>(
                         GetProcAddress(dbgDump, "MiniDumpWriteDump")));
                     if (miniDump) {
@@ -282,30 +309,79 @@ LONG WINAPI HandleHeapCorruption(EXCEPTION_POINTERS *info)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 #else
-void HandleSignal(int sig)
+// THE SAME RECORD AS WINDOWS' HandleSEH, on Linux and macOS: the signal and the faulting address, the
+// traced call in flight, the raw frames first (never lose them), then the named ones. In place of the
+// minidump, the OS's own core file: allowed only with problem-report data granted (Settings > Privacy &
+// Sensors), exactly like the .dmp — otherwise the core limit is set to 0 before the default action runs.
+// Runs on an alternate signal stack (InstallCrashHandler), so a stack overflow is recorded too.
+void HandleSignal(int sig, siginfo_t *info, void *)
 {
     if (!g_crashLogPath.empty()) {
-        FILE *f = std::fopen(g_crashLogPath.c_str(), "a");
-        if (f) {
-            AppendLine(f, "---- UNHANDLED SIGNAL ----");
-            char buf[96];
+        if (FILE *f = std::fopen(g_crashLogPath.c_str(), "a")) {
+            auto FlushLine = [f](const char *line) {
+                AppendLine(f, line);
+                std::fflush(f);
+            };
+            FlushLine("---- UNHANDLED SIGNAL ----");
+            char buf[192];
             const std::time_t now = std::time(nullptr);
             char ts[32];
             std::strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%S", std::localtime(&now));
-            std::snprintf(buf, sizeof(buf), "signal=%d at=%s", sig, ts);
-            AppendLine(f, buf);
+            const char *name = sig == SIGSEGV ? "SIGSEGV" : sig == SIGBUS ? "SIGBUS"
+                             : sig == SIGFPE  ? "SIGFPE"  : sig == SIGILL ? "SIGILL" : "signal";
+            std::snprintf(buf, sizeof(buf), "signal=%d (%s) address=%p at=%s", sig, name,
+                          info ? info->si_addr : nullptr, ts);
+            FlushLine(buf);
+            AppendBreadcrumb(f);
+            std::fflush(f);
 
             void *frames[32];
-            int count = backtrace(frames, 32);
-            backtrace_symbols_fd(frames, count, fileno(f));
+            const int count = backtrace(frames, 32);
+            for (int i = 0; i < count; ++i) {
+                std::snprintf(buf, sizeof(buf), "  #%d %p", i, frames[i]);
+                FlushLine(buf);   // raw addresses FIRST
+            }
+            Dl_info fault = {};
+            if (info && dladdr(info->si_addr, &fault) != 0 && fault.dli_fname) {
+                std::snprintf(buf, sizeof(buf), "  faulting-module: %s", fault.dli_fname);
+                FlushLine(buf);
+            }
+            backtrace_symbols_fd(frames, count, fileno(f));   // then "module(symbol+off) [addr]"
+
+            const bool allowCore = bps::platform::SensorsPolicy::Instance().ProblemReports();
+            struct rlimit core = {};
+            if (getrlimit(RLIMIT_CORE, &core) == 0) {
+                core.rlim_cur = allowCore ? core.rlim_max : 0;
+                (void)setrlimit(RLIMIT_CORE, &core);
+            }
+            std::snprintf(buf, sizeof(buf), "dump: %s",
+                          !allowCore ? "none (problem report data is off in Settings > Privacy & Sensors)"
+#if defined(__APPLE__)
+                                     : "the OS core file, if /cores is writable (macOS)");
+#else
+                                     : "the OS core file (coredumpctl list, or the core_pattern path)");
+#endif
+            FlushLine(buf);
             std::fclose(f);
         }
     }
-    std::signal(sig, SIG_DFL);
+    std::signal(sig, SIG_DFL);   // SA_RESETHAND already did; explicit for a nested fault
     std::raise(sig);
 }
 #endif
 } // namespace
+
+// One debugger capture at a time, and at most one a minute: a second freeze right after the first adds
+// nothing but another multi-second attach. Shared by every OS.
+std::atomic<bool> g_gdbCaptureInFlight{false};
+std::chrono::steady_clock::time_point g_lastGdbCapture{};
+constexpr auto kGdbCaptureCooldown = std::chrono::seconds(60);
+
+// Defined with the stall sampler below; the hang record uses them for the interface thread's own stack.
+namespace {
+int CaptureGuiStack(unsigned long long nativeId, unsigned long long *frames, int maxFrames);
+std::string DescribeFrame(unsigned long long address);
+}
 
 #if defined(_WIN32)
 
@@ -338,9 +414,6 @@ std::string ResolveGdb()
     return {};   // no gdb on this machine — the text record + minidump remain
 }
 
-std::atomic<bool> g_gdbCaptureInFlight{false};
-std::chrono::steady_clock::time_point g_lastGdbCapture{};
-constexpr auto kGdbCaptureCooldown = std::chrono::seconds(60);
 
 bool GdbCaptureHasContent(const std::string &path)
 {
@@ -349,7 +422,7 @@ bool GdbCaptureHasContent(const std::string &path)
         return false;
     const unsigned long long size =
         (static_cast<unsigned long long>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
-    return size > 0;
+    return size > std::strlen(kHangCaptureMarker);   // more than our own first line: the debugger wrote something
 }
 
 bool SpawnGdbCapture(const std::string &outPath)
@@ -377,12 +450,19 @@ bool SpawnGdbCapture(const std::string &outPath)
                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hOut == INVALID_HANDLE_VALUE)
         return false;
+    {   // our marker first; gdb appends after it (the handle it inherits is positioned past it)
+        DWORD written = 0;
+        WriteFile(hOut, kHangCaptureMarker, static_cast<DWORD>(std::strlen(kHangCaptureMarker)), &written, nullptr);
+    }
 
     // thread apply all bt: every thread, not just the blocked one — a deadlock
     // needs BOTH stacks (who holds the lock, who waits).
     std::string cmd = "\"" + gdb + "\" -batch"
                       " -ex \"set pagination off\""
                       " -ex \"set confirm off\""
+                      // No argument VALUES: a string argument could be the stream key, and this file goes into the
+                      // problem report (AGENTS.md: the key is never in a report). Function names are what is read.
+                      " -ex \"set print frame-arguments none\""
                       " -ex \"info threads\""
                       " -ex \"thread apply all bt\""
                       " -p " + std::to_string(GetCurrentProcessId());
@@ -505,14 +585,175 @@ void WriteHangDump(const char *reason)
     }
 }
 #else
+// ---- debugger self-attach on Linux (gdb) and macOS (lldb): every thread's stack, symbolized ----
+
+// An explicit override (VGR_GDB_BIN, any debugger of that family), else the system's from PATH.
+std::string ResolveDebugger()
+{
+    if (const char *env = std::getenv("VGR_GDB_BIN"); env && env[0] && access(env, X_OK) == 0)
+        return env;
+#if defined(__APPLE__)
+    const char *names[] = {"lldb"};
+#else
+    const char *names[] = {"gdb"};
+#endif
+    const char *path = std::getenv("PATH");
+    std::string dirs = path ? path : "/usr/bin:/bin:/usr/local/bin";
+    for (const char *name : names) {
+        size_t start = 0;
+        while (start <= dirs.size()) {
+            const size_t end = dirs.find(':', start);
+            const std::string dir = dirs.substr(start, end == std::string::npos ? std::string::npos : end - start);
+            const std::string candidate = (dir.empty() ? std::string(".") : dir) + "/" + name;
+            if (access(candidate.c_str(), X_OK) == 0)
+                return candidate;
+            if (end == std::string::npos)
+                break;
+            start = end + 1;
+        }
+    }
+    return {};
+}
+
+bool SpawnDebuggerCapture(const std::string &outPath)
+{
+    const std::string debugger = ResolveDebugger();
+    if (debugger.empty())
+        return false;
+    bool idle = false;
+    if (!g_gdbCaptureInFlight.compare_exchange_strong(idle, true))
+        return false;
+    struct ReleaseInFlight {
+        ~ReleaseInFlight() { g_gdbCaptureInFlight.store(false); }
+    } releaseInFlight;
+    const auto now = std::chrono::steady_clock::now();
+    if (g_lastGdbCapture.time_since_epoch().count() != 0 && now - g_lastGdbCapture < kGdbCaptureCooldown)
+        return false;
+
+#if defined(__linux__)
+    // Yama (ptrace_scope=1, the default on most distributions) lets a process be traced only by its
+    // ancestors; the debugger is our CHILD, so say it may. Scope 2/3 still refuses (VerifyForensicsTooling
+    // says so at start-up).
+    (void)prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+#endif
+    const std::string pid = std::to_string(getpid());
+#if defined(__APPLE__)
+    // A frame format without argument values (a string argument could be the stream key; this file goes into
+    // the problem report): index, address, module, function and offset, file and line.
+    std::vector<std::string> args = {debugger, "--batch", "-p", pid,
+                                     "-o", "settings set frame-format \"frame #${frame.index}: ${frame.pc}{ ${module.file.basename}{`${function.name}{${function.pc-offset}}}}{ at ${line.file.basename}:${line.number}}\\n\"",
+                                     "-o", "thread list", "-o", "thread backtrace all", "-o", "detach"};
+#else
+    // thread apply all bt: every thread, not just the blocked one — a deadlock needs BOTH stacks.
+    // No argument VALUES (a string argument could be the stream key; this file goes into the problem report).
+    std::vector<std::string> args = {debugger, "-batch", "-ex", "set pagination off", "-ex", "set confirm off",
+                                     "-ex", "set print frame-arguments none",
+                                     "-ex", "info threads", "-ex", "thread apply all bt", "-p", pid};
+#endif
+    std::vector<char *> argv;
+    for (std::string &a : args)
+        argv.push_back(a.data());
+    argv.push_back(nullptr);
+
+    // Our marker first, then the debugger writes after it into the same file.
+    const int out = open(outPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (out < 0)
+        return false;
+    (void)!write(out, kHangCaptureMarker, std::strlen(kHangCaptureMarker));
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, out, STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, out, STDERR_FILENO);
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    pid_t child = 0;
+    const int spawned = posix_spawn(&child, debugger.c_str(), &actions, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(out);
+    if (spawned != 0)
+        return false;
+    // Up to two minutes, as on Windows: a big process takes a while to walk.
+    int status = 0;
+    bool exited = false;
+    for (int waited = 0; waited < 1200 && !exited; ++waited) {
+        if (waitpid(child, &status, WNOHANG) == child)
+            exited = true;
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (!exited) {
+        kill(child, SIGKILL);
+        (void)waitpid(child, &status, 0);
+    }
+    struct stat st = {};
+    if (stat(outPath.c_str(), &st) != 0 || static_cast<size_t>(st.st_size) <= std::strlen(kHangCaptureMarker))
+        return false;
+    g_lastGdbCapture = std::chrono::steady_clock::now();
+    return true;
+}
+
+// THE SAME RECORD AS WINDOWS: when, which process, why, the traced call in flight, then the interface
+// thread's own stack (sampled in place by the stall sampler's SIGUSR2 capture — it works even when no
+// debugger may attach), then every thread through the system debugger. There is no minidump on these OSes;
+// the stacks ARE the record.
 void WriteHangDump(const char *reason)
 {
     if (g_crashLogPath.empty())
         return;
+    const std::time_t now = std::time(nullptr);
+    char ts[32];
+    std::strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%S", std::localtime(&now));
+    char buf[768];
     if (FILE *f = std::fopen(g_crashLogPath.c_str(), "a")) {
         AppendLine(f, "---- GUI HANG (watchdog) ----");
-        AppendLine(f, reason != nullptr ? reason : "GUI thread stalled");
+        std::snprintf(buf, sizeof(buf), "at=%s pid=%ld", ts, static_cast<long>(getpid()));
+        AppendLine(f, buf);
+        if (reason != nullptr && reason[0] != '\0') {
+            std::snprintf(buf, sizeof(buf), "  reason: %s", reason);
+            AppendLine(f, buf);
+        }
         AppendBreadcrumb(f);
+        if (const unsigned long long tid = calltrace::guiNativeThreadId(); tid != 0) {
+            unsigned long long frames[96] = {};
+            const int count = CaptureGuiStack(tid, frames, 96);
+            if (count > 0) {
+                AppendLine(f, "  interface thread:");
+                for (int i = 0; i < count; ++i) {
+                    std::snprintf(buf, sizeof(buf), "  #%d%s", i, DescribeFrame(frames[i]).c_str());
+                    AppendLine(f, buf);
+                }
+            }
+        }
+        std::fclose(f);
+    }
+
+    char stamp[16];
+    std::strftime(stamp, sizeof(stamp), "%H%M%S", std::localtime(&now));
+    std::string out = g_crashLogPath;
+    const auto slash = out.rfind('/');
+#if defined(__APPLE__)
+    const char *suffix = "-lldb.txt";
+#else
+    const char *suffix = "-gdb.txt";
+#endif
+    out = (slash != std::string::npos ? out.substr(0, slash + 1) : std::string())
+          + "hang-" + std::to_string(getpid()) + "-" + stamp + suffix;
+    const bool captured = SpawnDebuggerCapture(out);
+    if (!captured)
+        (void)unlink(out.c_str());
+    if (FILE *f = std::fopen(g_crashLogPath.c_str(), "a")) {
+        if (captured)
+            std::snprintf(buf, sizeof(buf), "debugger capture: %s (every thread, symbolized)", out.c_str());
+        else
+            std::snprintf(buf, sizeof(buf),
+                          "debugger capture: none — no %s on PATH, the OS refused the attach (Linux: "
+                          "ptrace_scope; macOS: the app's signing), or one ran in the last minute. The "
+                          "interface thread's stack above is still the record.",
+#if defined(__APPLE__)
+                          "lldb");
+#else
+                          "gdb");
+#endif
+        AppendLine(f, buf);
         std::fclose(f);
     }
 }
@@ -537,22 +778,74 @@ constexpr int kStallMaxSamples = 6;   // per stall: enough to see what dominates
 
 #if defined(_WIN32)
 
-// Captures the interface thread's stack. The thread handle is opened once and kept.
-int CaptureGuiStack(unsigned long long nativeId, unsigned long long *frames, int maxFrames)
+// Suspends `thread`, unwinds its saved context (RtlVirtualUnwind) and resumes it. Shared by the stall sampler
+// and the live profiler.
+//
+// THE SUSPENDED THREAD CAN HOLD A LOCK THE UNWIND NEEDS. RtlLookupFunctionEntry / RtlVirtualUnwind read ntdll's
+// function table under a shared lock that a thread loading a DLL (a codec, a font, a COM server) holds exclusively. Stop
+// that thread at that moment and the unwind below waits for a lock whose owner it has frozen: the interface thread, the
+// sampler and the hang watchdog (the same capture, running in the shipped app too) all stood still for good while the
+// output threads kept sending (seen in a stress run: the app silent for minutes, no hang line, no dump). So every
+// suspension is covered by a small helper thread that takes no such lock: whatever the unwind is doing, the target is
+// resumed once it has been stopped for kMaxSuspendMs, and the unwind then finishes on a thread that can release the lock.
+constexpr ULONGLONG kMaxSuspendMs = 40;
+struct SuspendSlot {
+    std::atomic<HANDLE> handle{nullptr};
+    std::atomic<ULONGLONG> since{0};
+    std::atomic<int> state{0};   // 0 free, 3 claimed, 1 target suspended (armed), 2 resumed by the helper
+};
+constexpr int kSuspendSlots = 4;
+SuspendSlot g_suspendSlots[kSuspendSlots];
+std::atomic<bool> g_resumerStarted{false};
+
+DWORD WINAPI ResumerMain(LPVOID)
 {
-    static HANDLE gui = nullptr;
-    if (!gui) {
-        gui = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE,
-                         static_cast<DWORD>(nativeId));
-        if (!gui)
-            return 0;
+    for (;;) {
+        Sleep(10);
+        const ULONGLONG now = GetTickCount64();
+        for (SuspendSlot &slot : g_suspendSlots) {
+            if (slot.state.load() != 1 || now - slot.since.load() < kMaxSuspendMs)
+                continue;
+            int armed = 1;
+            if (slot.state.compare_exchange_strong(armed, 2))
+                ResumeThread(slot.handle.load());
+        }
     }
+    return 0;
+}
+
+// Started BEFORE any thread is suspended (creating a thread takes the loader lock too).
+void EnsureSuspendResumer()
+{
+    if (!g_resumerStarted.exchange(true)) {
+        HANDLE h = CreateThread(nullptr, 64 * 1024, ResumerMain, nullptr, 0, nullptr);
+        if (h)
+            CloseHandle(h);
+    }
+}
+
+int UnwindThread(HANDLE thread, unsigned long long *frames, int maxFrames)
+{
     int count = 0;
+    EnsureSuspendResumer();
+    SuspendSlot *slot = nullptr;
+    for (SuspendSlot &candidate : g_suspendSlots) {
+        int free = 0;
+        if (candidate.state.compare_exchange_strong(free, 3)) {
+            slot = &candidate;
+            break;
+        }
+    }
+    if (!slot)
+        return 0;   // four captures already in flight: skip this one rather than stack suspensions
+    slot->handle.store(thread);
     // ---- suspended: nothing below may allocate, log or take a lock ----
-    if (SuspendThread(gui) != static_cast<DWORD>(-1)) {
+    if (SuspendThread(thread) != static_cast<DWORD>(-1)) {
+        slot->since.store(GetTickCount64());
+        slot->state.store(1);
         CONTEXT ctx = {};
         ctx.ContextFlags = CONTEXT_FULL;
-        if (GetThreadContext(gui, &ctx)) {
+        if (GetThreadContext(thread, &ctx)) {
             for (; count < maxFrames && ctx.Rip != 0; ++count) {
                 frames[count] = ctx.Rip;
                 DWORD64 imageBase = 0;
@@ -568,9 +861,46 @@ int CaptureGuiStack(unsigned long long nativeId, unsigned long long *frames, int
                 }
             }
         }
-        ResumeThread(gui);
+        int armed = 1;
+        if (slot->state.compare_exchange_strong(armed, 0))
+            ResumeThread(thread);   // the helper did not get there first
+        else
+            slot->state.store(0);   // it already resumed the thread (state 2)
+    } else {
+        slot->state.store(0);
     }
     return count;
+}
+
+// Any thread's stack by its id. One handle is kept per caller site (the interface thread for the stall
+// sampler and the hang record, the compose thread for the live profiler) and reopened if the id changes.
+struct ThreadHandle {
+    HANDLE handle = nullptr;
+    unsigned long long id = 0;
+    HANDLE For(unsigned long long nativeId)
+    {
+        if (id != nativeId || !handle) {
+            if (handle) CloseHandle(handle);
+            handle = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE,
+                                static_cast<DWORD>(nativeId));
+            id = nativeId;
+        }
+        return handle;
+    }
+};
+
+int CaptureGuiStack(unsigned long long nativeId, unsigned long long *frames, int maxFrames)
+{
+    static ThreadHandle gui;
+    HANDLE h = gui.For(nativeId);
+    return h ? UnwindThread(h, frames, maxFrames) : 0;
+}
+
+int CaptureLoopStack(unsigned long long nativeId, unsigned long long *frames, int maxFrames)
+{
+    static ThreadHandle loop;   // only the profiler's one thread touches it
+    HANDLE h = loop.For(nativeId);
+    return h ? UnwindThread(h, frames, maxFrames) : 0;
 }
 
 std::string DescribeFrame(unsigned long long address)
@@ -604,8 +934,12 @@ extern "C" void vgrStallSignalHandler(int)
     g_stallCount.store(n, std::memory_order_release);
 }
 
+// Any thread's stack, by its pthread id (QThread::currentThreadId()): the stall sampler, the hang record and the
+// live profiler all come here. One capture at a time — they share the handler's buffer.
 int CaptureGuiStack(unsigned long long nativeId, unsigned long long *frames, int maxFrames)
 {
+    static std::mutex one;
+    std::lock_guard<std::mutex> lock(one);
     static bool installed = false;
     if (!installed) {
         // The first backtrace() may load libgcc / allocate: warm it up here, outside any signal handler.
@@ -655,58 +989,38 @@ std::string DescribeFrame(unsigned long long address)
     return one;
 }
 
+// The live profiler's capture: the same SIGUSR2 sample as any other thread here.
+int CaptureLoopStack(unsigned long long nativeId, unsigned long long *frames, int maxFrames)
+{
+    return CaptureGuiStack(nativeId, frames, maxFrames);
+}
+
 #endif
 
 } // namespace
 
 void StartLoopProfiler()
 {
-#if defined(_WIN32)
+    // Every OS: the compose thread is sampled by its QThread::currentThreadId() (a thread id on Windows, the
+    // pthread id elsewhere) — suspended and unwound on Windows, a SIGUSR2 backtrace on Linux / macOS.
     static std::atomic<bool> started{false};
-    static std::atomic<unsigned long> loopTid{0};
+    static std::atomic<unsigned long long> loopTid{0};
     if (started.exchange(true))
         return;
-    bps::live::LiveOutputController::SetLoopStartHook([] { loopTid.store(GetCurrentThreadId()); });
+    bps::live::LiveOutputController::SetLoopStartHook([] {
+        loopTid.store(static_cast<unsigned long long>(reinterpret_cast<quintptr>(QThread::currentThreadId())));
+    });
     std::thread([] {
         constexpr int kFrames = 14;
         std::unordered_map<std::string, int> counts;
         std::string key;
-        HANDLE handle = nullptr;
-        unsigned long handleFor = 0;
-        int total = 0, idle = 0;
+        int total = 0;
         auto lastReport = std::chrono::steady_clock::now();
         for (;;) {
             std::this_thread::sleep_for(std::chrono::milliseconds(3));
-            const unsigned long tid = loopTid.load();
-            if (tid != 0) {
-                if (handleFor != tid) {
-                    if (handle) CloseHandle(handle);
-                    handle = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
-                    handleFor = tid;
-                }
+            if (const unsigned long long tid = loopTid.load(); tid != 0) {
                 unsigned long long frames[kFrames];
-                int count = 0;
-                if (handle && SuspendThread(handle) != static_cast<DWORD>(-1)) {
-                    CONTEXT ctx = {};
-                    ctx.ContextFlags = CONTEXT_FULL;
-                    if (GetThreadContext(handle, &ctx)) {
-                        for (; count < kFrames && ctx.Rip != 0; ++count) {
-                            frames[count] = ctx.Rip;
-                            DWORD64 imageBase = 0;
-                            PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(ctx.Rip, &imageBase, nullptr);
-                            if (!entry) {
-                                ctx.Rip = *reinterpret_cast<DWORD64 *>(ctx.Rsp);
-                                ctx.Rsp += 8;
-                            } else {
-                                PVOID handlerData = nullptr;
-                                DWORD64 establisher = 0;
-                                RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ctx.Rip, entry, &ctx, &handlerData,
-                                                 &establisher, nullptr);
-                            }
-                        }
-                    }
-                    ResumeThread(handle);
-                }
+                const int count = CaptureLoopStack(tid, frames, kFrames);
                 if (count > 0) {
                     ++total;
                     key.clear();
@@ -726,12 +1040,10 @@ void StartLoopProfiler()
                 qInfo("LiveProf: %d samples in 15 s (every ~3 ms); %d distinct stacks", total, static_cast<int>(top.size()));
                 for (size_t i = 0; i < top.size() && i < 30; ++i) {
                     std::string line;
-                    unsigned long long addr;
                     const char *p = top[i].second.c_str();
                     int shown = 0;
                     while (*p && shown < 10) {
-                        addr = std::strtoull(p, nullptr, 16);
-                        line += DescribeFrame(addr);
+                        line += DescribeFrame(std::strtoull(p, nullptr, 16));
                         while (*p && *p != ' ') ++p;
                         while (*p == ' ') ++p;
                         ++shown;
@@ -739,11 +1051,10 @@ void StartLoopProfiler()
                     qInfo("LiveProf: %5d x%s", top[i].first, line.c_str());
                 }
                 counts.clear();
-                total = idle = 0;
+                total = 0;
             }
         }
     }).detach();
-#endif
 }
 
 void StartGuiStallSampler(int thresholdMs)
@@ -882,6 +1193,17 @@ void InstallCrashHandler()
             std::fclose(f);
         }
     }
+#else
+    {
+        // The same line as Windows: the exe's load address turns a raw frame into an offset to resolve
+        // (addr2line -e appVGRPresenterUI 0x<frame - base>) on a position-independent build.
+        Dl_info self = {};
+        (void)dladdr(reinterpret_cast<void *>(&InstallCrashHandler), &self);
+        if (FILE *f = std::fopen(g_crashLogPath.c_str(), "a")) {
+            std::fprintf(f, "---- BOOT base=%p pid=%ld ----\n", self.dli_fbase, static_cast<long>(getpid()));
+            std::fclose(f);
+        }
+    }
 #endif
 
     std::set_terminate(HandleTerminate);
@@ -893,9 +1215,20 @@ void InstallCrashHandler()
     SetUnhandledExceptionFilter(HandleSEH);
     AddVectoredExceptionHandler(1, HandleHeapCorruption);
 #else
-    std::signal(SIGSEGV, HandleSignal);
-    std::signal(SIGFPE, HandleSignal);
-    std::signal(SIGILL, HandleSignal);
+    // An alternate stack for the handler, so a stack overflow (the stack itself is what faulted) is still
+    // recorded — the counterpart of SetThreadStackGuarantee above. Per thread: this covers the interface
+    // thread, where InstallCrashHandler runs.
+    static char altStack[64 * 1024];
+    stack_t ss = {};
+    ss.ss_sp = altStack;
+    ss.ss_size = sizeof(altStack);
+    (void)sigaltstack(&ss, nullptr);
+    struct sigaction action = {};
+    action.sa_sigaction = HandleSignal;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+    for (int sig : {SIGSEGV, SIGBUS, SIGFPE, SIGILL})
+        (void)sigaction(sig, &action, nullptr);
 #endif
 }
 
@@ -912,12 +1245,23 @@ QString ForensicsRoot()
     return dir.isEmpty() ? QCoreApplication::applicationDirPath() : dir;
 }
 
+// The debugger a hang capture attaches: gdb on Windows and Linux, lldb on macOS.
+#if defined(__APPLE__)
+constexpr const char *kDebuggerName = "lldb";
+#else
+constexpr const char *kDebuggerName = "gdb";
+#endif
+
 bool GdbAnswers(const QString &gdb, QString *why)
 {
     QProcess proc;
     proc.setProcessChannelMode(QProcess::MergedChannels);
+#if defined(__APPLE__)
+    proc.start(gdb, {QStringLiteral("--version")});
+#else
     proc.start(gdb, {QStringLiteral("--batch"), QStringLiteral("-ex"),
                      QStringLiteral("show version")});
+#endif
     if (!proc.waitForStarted(5000)) {
         *why = QStringLiteral("could not be started");
         return false;
@@ -929,13 +1273,13 @@ bool GdbAnswers(const QString &gdb, QString *why)
         return false;
     }
     const QString out = QString::fromLocal8Bit(proc.readAll());
-    if (!out.contains(QStringLiteral("GNU gdb"))) {
+    if (!out.contains(QLatin1String(std::strcmp(kDebuggerName, "lldb") == 0 ? "lldb" : "GNU gdb"))) {
         const int code = static_cast<int>(proc.exitCode());
         const QString hex = QStringLiteral("0x%1")
                                 .arg(static_cast<quint32>(code), 8, 16, QLatin1Char('0'));
         *why = code < 0
                    ? QStringLiteral("does not load (exit %1 — a required DLL is missing or corrupt)").arg(hex)
-                   : QStringLiteral("does not report a gdb version (exit %1)").arg(hex);
+                   : QStringLiteral("does not report a %1 version (exit %2)").arg(QString::fromLatin1(kDebuggerName), hex);
         return false;
     }
     return true;
@@ -963,7 +1307,7 @@ QString ForensicsToolingProblems()
     else if (hasBundledGdb)
         gdb = bundledGdb;
     else
-        gdb = QStandardPaths::findExecutable(QStringLiteral("gdb"));
+        gdb = QStandardPaths::findExecutable(QString::fromLatin1(kDebuggerName));
 
     QString why;
     if (gdb.isEmpty()) {
@@ -972,10 +1316,24 @@ QString ForensicsToolingProblems()
                                        "so a hang capture would produce no stack")
                             .arg(QString::fromLatin1(kGdbRel));
     } else if (!GdbAnswers(gdb, &why)) {
-        problems << QStringLiteral("the gdb a capture would use (%1) %2, "
+        problems << QStringLiteral("the %1 a capture would use (%2) %3, "
                                    "so a hang capture would produce no stack")
-                        .arg(QDir::toNativeSeparators(gdb), why);
+                        .arg(QString::fromLatin1(kDebuggerName), QDir::toNativeSeparators(gdb), why);
     }
+#if defined(__linux__)
+    // Yama: 0 and 1 let the capture attach (1 because the app names its debugger child as its tracer); 2 needs
+    // CAP_SYS_PTRACE and 3 refuses every attach. The interface thread's own stack is still recorded then.
+    if (!gdb.isEmpty()) {
+        QFile scope(QStringLiteral("/proc/sys/kernel/yama/ptrace_scope"));
+        if (scope.open(QIODevice::ReadOnly)) {
+            const int level = QString::fromLatin1(scope.readAll()).trimmed().toInt();
+            if (level >= 2)
+                problems << QStringLiteral("the system refuses debugger attach (kernel.yama.ptrace_scope=%1), so a "
+                                           "hang capture holds only the interface thread's stack, not every thread's")
+                                .arg(level);
+        }
+    }
+#endif
 
     // 2. The one double-click that reads a report without developer tools.
     //    Expected in a dist, missing by construction in a dev tree.

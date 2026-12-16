@@ -4,27 +4,37 @@
     {
       "path": "src/PresentationEngine/core/include/core/threading/QtThread.hpp",
       "rule": "qt-header",
-      "reason": "existing site — move behind the PAL or record why it must stay"
+      "reason": "stays: it IS the rule's fix — every engine thread that touches Qt must be a QThread (AGENTS.md: a std::thread that creates a QObject faults at exit on Windows + MinGW). Qt is cross-OS; no OS call here"
     },
     {
       "path": "src/PresentationEngine/modules/include/modules/presentation/BlockMeta.hpp",
       "rule": "qt-header",
-      "reason": "existing site — move behind the PAL or record why it must stay"
+      "reason": "stays: QTextBoundaryFinder gives Unicode word boundaries (UAX #29) for every language the lyrics come in; Qt is cross-OS, no OS call here, and the alternative is bundling ICU"
     },
     {
       "path": "src/PresentationEngine/modules/include/modules/rendering/TextEngine.hpp",
       "rule": "qt-header",
-      "reason": "existing site — move behind the PAL or record why it must stay"
+      "reason": "stays: the renderer draws all text with Qt (QFont / QTextLayout) on every OS — this replaced the per-OS GDI / DirectWrite text; it is the cross-OS text engine, not an OS call"
     },
     {
       "path": "src/PresentationEngine/modules/presentation/SceneBuilder.cpp",
       "rule": "qt-header",
-      "reason": "existing site — move behind the PAL or record why it must stay"
+      "reason": "stays: measures and breaks slide text with the same Qt text classes the renderer uses (QFont, QTextBoundaryFinder), so layout and drawing agree; Qt is cross-OS, no OS call here"
     },
     {
       "path": "src/PresentationEngine/modules/rendering/TextEngine.cpp",
       "rule": "qt-header",
-      "reason": "existing site — move behind the PAL or record why it must stay"
+      "reason": "stays: the cross-OS text engine itself (QTextLayout shaping, QFontDatabase, QPainter into the glyph atlas); it is what let GDI font registration and DirectWrite go"
+    },
+    {
+      "path": "qml/services/CrashHandler.cpp",
+      "rule": "os-header",
+      "reason": "stays: a crash handler must use the OS itself — it runs inside a fault (SEH / signal handler, async-signal-safe), writes the minidump (dbghelp) or the core limit (rlimit), samples a frozen thread (SuspendThread / SIGUSR2) and spawns gdb / lldb. Qt has no crash or signal API. Each OS has its own branch (Windows; Linux + macOS)"
+    },
+    {
+      "path": "qml/services/imageformats/wicimage.cpp",
+      "rule": "os-header",
+      "reason": "stays: it IS the Windows Imaging Component decoder plugin (qwicimage), built only on Windows (Q_OS_WIN) to read the formats Qt's own plugins do not (HEIC, camera RAW) through the codecs Windows ships"
     }
   ]
 }

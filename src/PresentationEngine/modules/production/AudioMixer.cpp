@@ -75,6 +75,23 @@ float SourceChannelGain(const NodeInfo &node, uint32_t channel)
     return std::clamp(value, 0.0f, 1.0f);
 }
 
+// THE SOURCE'S CHANNEL MATRIX (the Routing… dialog): which of its channels feed which side of the mix. Bits:
+// 1 = channel 1 → L, 2 = channel 1 → R, 4 = channel 2 → L, 8 = channel 2 → R. Unset (or unreadable) is the
+// default every source always had: a mono source in both ears (3), a stereo one straight through (9).
+unsigned ChannelMatrixFor(const NodeInfo &node, uint32_t sourceChannels)
+{
+    const unsigned fallback = sourceChannels == 1 ? 0x3u : 0x9u;
+    const auto it = node.meta.find("uiChannelMatrix");
+    if (it == node.meta.end() || it->second.empty())
+        return fallback;
+    char *end = nullptr;
+    const long v = std::strtol(it->second.c_str(), &end, 10);
+    if (end == it->second.c_str() || v < 0 || v > 15)
+        return fallback;
+    // A mono source has no channel 2: its bits mean nothing.
+    return sourceChannels == 1 ? static_cast<unsigned>(v) & 0x3u : static_cast<unsigned>(v);
+}
+
 int NodeDelayMs(const NodeInfo &node)
 {
     const auto it = node.meta.find(kDelayMeta);
@@ -149,6 +166,17 @@ bool CarriesMedia(const GraphSnapshot &snap, std::string_view nodeId)
     const auto flag = node->second.meta.find(kMediaOutputMeta);
     return flag != node->second.meta.end() && flag->second == "1";
 }
+// Does a played file's sound reach this output? Where the Media card's sound is wired (kMediaSoundNodeId), the
+// same rule as a bus; a graph without that node keeps the old "carries media" rule.
+bool MediaReaches(const GraphSnapshot &snap, std::string_view nodeId)
+{
+    if (snap.nodes.find(kMediaSoundNodeId) == snap.nodes.end())
+        return CarriesMedia(snap, nodeId);
+    const auto node = snap.nodes.find(std::string(nodeId));
+    if (node == snap.nodes.end() || !node->second.enabled)
+        return false;
+    return SoundTargetsOf(snap, kMediaSoundNodeId).count(std::string(nodeId)) != 0;
+}
 } // namespace
 
 bool OutputOnSpeakers(const NodeInfo &node)
@@ -161,13 +189,13 @@ bool OutputOnSpeakers(const NodeInfo &node)
     return PlaysLocally(node);
 }
 
-void AudioMixer::ApplyProcessing(const NodeInfo &node, SourceDspState &state,
+void AudioMixer::ApplyProcessing(const std::vector<ProcessingStage> &stages, SourceDspState &state,
                                  float &l, float &r, uint32_t outRateHz)
 {
     size_t eqBand = 0;      // index of this Eq stage among the chain's Eq stages
     size_t reverbStage = 0; // index of this reverb stage among the chain's reverb stages
     size_t denoiseStage = 0; // index of this denoise stage among the chain's denoise stages
-    for (const ProcessingStage &stage : node.processing) {
+    for (const ProcessingStage &stage : stages) {
         switch (stage.kind) {
         case ProcessKind::Gain: {
             // amount = dB directly (this stage's own UI convention).
@@ -278,17 +306,57 @@ void AudioMixer::ApplyProcessing(const NodeInfo &node, SourceDspState &state,
     }
 }
 
-const AudioMixer::DeviceChunk &AudioMixer::PullDevice(uint32_t deviceId, size_t frames)
+const AudioMixer::Listening &AudioMixer::PullDevice(uint32_t deviceId, const platform::IAudio::TapAudio &format,
+                                                    uint32_t frames, uint32_t outRateHz)
 {
-    DeviceChunk &chunk = deviceChunks_[deviceId];
-    if (chunk.serial == chunkSerial_)
-        return chunk;
-    chunk.serial = chunkSerial_;
-    // Room for the widest tap: a device reopening (or a stream changing format) between TapFormat and
-    // this read must not write past the buffer.
-    chunk.samples.resize(frames * platform::IAudio::kMaxInputMeterChannels);
-    chunk.frames = taps_->ReadTapAudio(deviceId, chunk.samples.data(), frames);
-    return chunk;
+    DeviceFeed &feed = deviceFeeds_[deviceId];
+    if (feed.ring.empty() || feed.channels != format.channels || feed.rateHz != format.sampleRateHz) {
+        feed.channels = format.channels;
+        feed.rateHz = format.sampleRateHz;
+        feed.head = 0;
+        ++feed.epoch;
+        feed.ring.assign(kFeedFrames * format.channels, 0.0f);
+    }
+    Listening &listening = listening_[{listener_, deviceId}];
+    if (listening.serial == chunkSerial_ && listening.epoch == feed.epoch)
+        return listening;
+    listening.serial = chunkSerial_;
+    listening.step = outRateHz == 0 ? 1.0
+        : static_cast<double>(feed.rateHz) / static_cast<double>(outRateHz);
+    // Someone new to this feed, or whose device has fallen behind the others', takes it from one chunk back: what
+    // is happening now, with that much in hand so it is not left waiting on the capture's next delivery.
+    if (listening.epoch != feed.epoch
+        || static_cast<double>(feed.head) - listening.at > kMostBehindSeconds * static_cast<double>(feed.rateHz)) {
+        listening.epoch = feed.epoch;
+        listening.at = std::max(0.0, static_cast<double>(feed.head) - frames * listening.step);
+    }
+    listening.start = listening.at;
+
+    // Read from the tap what this listener needs and nobody has read yet.
+    const double last = listening.start + (frames == 0 ? 0.0 : (frames - 1) * listening.step);
+    const auto need = static_cast<uint64_t>(std::ceil(last)) + (listening.step == 1.0 ? 1 : 2);
+    while (feed.head < need) {
+        const size_t at = static_cast<size_t>(feed.head % kFeedFrames);
+        const size_t want = std::min<size_t>(static_cast<size_t>(need - feed.head), kFeedFrames - at);
+        // Room for the widest tap: a device reopening (or a stream changing format) between TapFormat and
+        // this read must not write past the buffer.
+        readScratch_.resize(want * platform::IAudio::kMaxInputMeterChannels);
+        const size_t got = std::min(want, taps_->ReadTapAudio(deviceId, readScratch_.data(), want));
+        std::copy_n(readScratch_.data(), got * feed.channels, feed.ring.data() + at * feed.channels);
+        feed.head += got;
+        if (got < want)
+            break;   // that is all there is: the rest of this chunk stays silent, never repeated
+    }
+
+    listening.frames = 0;
+    for (uint32_t f = 0; f < frames; ++f, ++listening.frames) {
+        const double position = listening.start + f * listening.step;
+        const auto first = static_cast<uint64_t>(position);
+        if (first >= feed.head || (position > static_cast<double>(first) && first + 1 >= feed.head))
+            break;
+    }
+    listening.at = listening.start + static_cast<double>(listening.frames) * listening.step;
+    return listening;
 }
 
 const AudioMixer::SourceChunk &AudioMixer::PullSource(const std::string &sourceNodeId,
@@ -301,45 +369,142 @@ const AudioMixer::SourceChunk &AudioMixer::PullSource(const std::string &sourceN
         return chunk;
     chunk.serial = chunkSerial_;
     chunk.frames = 0;
-    chunk.stereo.resize(static_cast<size_t>(frames) * 2);
+    chunk.stereo.assign(static_cast<size_t>(frames) * 2, 0.0f);
 
-    const bool sameRate = format.sampleRateHz == outRateHz || outRateHz == 0;
-    const double ratio = sameRate
-        ? 1.0 : static_cast<double>(format.sampleRateHz) / static_cast<double>(outRateHz);
-    const DeviceChunk &raw =
-        PullDevice(deviceId, sameRate ? frames : static_cast<size_t>(frames * ratio) + 2);
-    if (!sameRate && raw.frames < 2)
-        return chunk;   // not enough real samples yet to interpolate even one output frame
+    const Listening &listening = PullDevice(deviceId, format, frames, outRateHz);
+    const DeviceFeed &device = deviceFeeds_[deviceId];
+    SourceFeed &feed = sourceFeeds_[sourceNodeId];
+    if (feed.ring.empty() || feed.device != deviceId || feed.epoch != device.epoch
+        || device.head > feed.done + kFeedFrames) {
+        feed.device = deviceId;
+        feed.epoch = device.epoch;
+        feed.done = static_cast<uint64_t>(listening.start);
+        feed.ring.assign(kFeedFrames * 2, 0.0f);
+    }
 
-    SourceDspState &dsp = dspState_[sourceNodeId];   // creates on first use; fine, small and rare
-    const size_t step = format.channels;
-    const size_t right = format.channels == 1 ? 0 : 1;
-    for (uint32_t f = 0; f < frames; ++f) {
-        float l, r;
-        if (sameRate) {
-            if (f >= raw.frames)
-                break;
-            l = raw.samples[f * step];
-            r = raw.samples[f * step + right];
-        } else {
-            const double srcPos = f * ratio;
-            const size_t i0 = static_cast<size_t>(srcPos);
-            if (i0 + 1 >= raw.frames)
-                break;   // ran out of real samples this chunk — leave the rest silent, never repeat
-            const float t = static_cast<float>(srcPos - i0);
-            const float l0 = raw.samples[i0 * step], r0 = raw.samples[i0 * step + right];
-            const float l1 = raw.samples[(i0 + 1) * step], r1 = raw.samples[(i0 + 1) * step + right];
-            l = l0 + (l1 - l0) * t;
-            r = r0 + (r1 - r0) * t;
+    // The source's own effects and delay, once per sample however many listen (at the device's rate).
+    if (device.head > feed.done) {
+        const size_t count = static_cast<size_t>(device.head - feed.done);
+        blockScratch_.resize(count * 2);
+        SourceDspState &dsp = dspState_[sourceNodeId];   // creates on first use; fine, small and rare
+        const size_t right = device.channels == 1 ? 0 : 1;
+        for (size_t i = 0; i < count; ++i) {
+            const size_t at = static_cast<size_t>((feed.done + i) % kFeedFrames) * device.channels;
+            float l = device.ring[at];
+            float r = device.ring[at + right];
+            ApplyProcessing(node.processing, dsp, l, r, device.rateHz);
+            blockScratch_[i * 2] = l;
+            blockScratch_[i * 2 + 1] = r;
         }
-        ApplyProcessing(node, dsp, l, r, outRateHz);
+        HoldBack(dsp.holdLine, dsp.holdPos, blockScratch_.data(), count, 2,
+                 static_cast<size_t>(NodeDelayMs(node)) * device.rateHz / 1000);
+        for (size_t i = 0; i < count; ++i) {
+            const size_t at = static_cast<size_t>((feed.done + i) % kFeedFrames) * 2;
+            feed.ring[at] = blockScratch_[i * 2];
+            feed.ring[at + 1] = blockScratch_[i * 2 + 1];
+        }
+        feed.done = device.head;
+    }
+
+    for (size_t f = 0; f < listening.frames && f < frames; ++f) {
+        const double position = listening.start + static_cast<double>(f) * listening.step;
+        const auto first = static_cast<uint64_t>(position);
+        const float t = static_cast<float>(position - static_cast<double>(first));
+        if (first >= feed.done || (t > 0.0f && first + 1 >= feed.done))
+            break;
+        const size_t a = static_cast<size_t>(first % kFeedFrames) * 2;
+        float l = feed.ring[a], r = feed.ring[a + 1];
+        if (t > 0.0f) {
+            const size_t b = static_cast<size_t>((first + 1) % kFeedFrames) * 2;
+            l += (feed.ring[b] - l) * t;
+            r += (feed.ring[b + 1] - r) * t;
+        }
         chunk.stereo[f * 2] = l;
         chunk.stereo[f * 2 + 1] = r;
         ++chunk.frames;
     }
-    HoldBack(dsp.holdLine, dsp.holdPos, chunk.stereo.data(), chunk.frames, 2,
-             static_cast<size_t>(NodeDelayMs(node)) * outRateHz / 1000);
     return chunk;
+}
+
+bool AudioMixer::ApplySend(const SendSettings &send, const std::string &stateKey, float *stereo, size_t frames,
+                           uint32_t rateHz)
+{
+    if (send.mute || (!send.left && !send.right))
+        return false;
+    SourceDspState &state = sendState_[stateKey];
+    const float gain = DbToLinear(static_cast<float>(send.gainDb));
+    for (size_t f = 0; f < frames; ++f) {
+        float l = stereo[f * 2];
+        float r = stereo[f * 2 + 1];
+        ApplyProcessing(send.processing, state, l, r, rateHz);
+        if (!send.right) {            // the whole source on the left
+            l = (l + r) * 0.5f;
+            r = 0.0f;
+        } else if (!send.left) {      // ...or on the right
+            r = (l + r) * 0.5f;
+            l = 0.0f;
+        }
+        stereo[f * 2] = l * gain;
+        stereo[f * 2 + 1] = r * gain;
+    }
+    HoldBack(state.holdLine, state.holdPos, stereo, frames, 2,
+             static_cast<size_t>(std::clamp(send.delayMs, 0, 1000)) * rateHz / 1000);
+    return true;
+}
+
+void AudioMixer::AddShaped(const NodeInfo &dest, const std::string &sourceId, const float *in, float *out,
+                           uint32_t frames, uint32_t channels, uint32_t rateHz)
+{
+    const auto send = dest.sends.find(sourceId);
+    if (send == dest.sends.end()) {
+        for (size_t s = 0; s < static_cast<size_t>(frames) * channels; ++s)
+            out[s] += in[s];
+        return;
+    }
+    shapeScratch_.resize(static_cast<size_t>(frames) * 2);
+    for (size_t f = 0; f < frames; ++f) {
+        shapeScratch_[f * 2] = in[f * channels];
+        shapeScratch_[f * 2 + 1] = in[f * channels + (channels > 1 ? 1 : 0)];
+    }
+    if (!ApplySend(send->second, listener_ + '|' + dest.id + '|' + sourceId, shapeScratch_.data(), frames, rateHz))
+        return;
+    for (size_t f = 0; f < frames; ++f) {
+        if (channels == 1) {
+            out[f] += (shapeScratch_[f * 2] + shapeScratch_[f * 2 + 1]) * 0.5f;
+        } else {
+            out[f * channels] += shapeScratch_[f * 2];
+            out[f * channels + 1] += shapeScratch_[f * 2 + 1];
+        }
+    }
+}
+
+bool AudioMixer::AddMediaAt(const NodeInfo *dest, float *out, uint32_t frames, uint32_t channels,
+                            uint32_t rateHz)
+{
+    const SendSettings *send = nullptr;
+    if (dest != nullptr) {
+        const auto it = dest->sends.find(kMediaSoundNodeId);
+        if (it != dest->sends.end())
+            send = &it->second;
+    }
+    if (send == nullptr)
+        return AddMedia(out, channels);
+    // A delayed file is still owed its last moments after it stops, so the line runs on silence too.
+    if (mediaChunkFrames_ == 0 && send->delayMs == 0)
+        return false;
+    shapeScratch_.assign(static_cast<size_t>(frames) * 2, 0.0f);
+    std::copy_n(mediaChunk_.data(), mediaChunkFrames_ * 2, shapeScratch_.data());
+    if (!ApplySend(*send, listener_ + '|' + dest->id + '|' + kMediaSoundNodeId, shapeScratch_.data(), frames, rateHz))
+        return false;
+    for (size_t f = 0; f < frames; ++f) {
+        if (channels == 1) {
+            out[f] += (shapeScratch_[f * 2] + shapeScratch_[f * 2 + 1]) * 0.5f;
+        } else {
+            out[f * channels] += shapeScratch_[f * 2];
+            out[f * channels + 1] += shapeScratch_[f * 2 + 1];
+        }
+    }
+    return true;
 }
 
 bool AudioMixer::SumSource(const GraphSnapshot &snap,
@@ -387,10 +552,36 @@ bool AudioMixer::SumSource(const GraphSnapshot &snap,
     const float sampleGainL = gain * panL * busGainL * routeOpenL;
     const float sampleGainR = gain * panR * busGainR * routeOpenR;
 
+    // Channel 1 / 2 → L / R (ChannelMatrixFor). A mono source's chunk carries its one channel on both sides;
+    // only the first is channel 1, so it has no channel 2 to route.
+    const unsigned matrix = ChannelMatrixFor(node, fmt.channels);
+    const bool mono = fmt.channels == 1;
+    const float c1L = (matrix & 0x1u) ? 1.0f : 0.0f, c1R = (matrix & 0x2u) ? 1.0f : 0.0f;
+    const float c2L = (matrix & 0x4u) ? 1.0f : 0.0f, c2R = (matrix & 0x8u) ? 1.0f : 0.0f;
+
     const SourceChunk &chunk = PullSource(sourceNodeId, node, deviceId, fmt, frames, outRateHz);
+    sendScratch_.assign(static_cast<size_t>(frames) * 2, 0.0f);
     for (size_t f = 0; f < chunk.frames; ++f) {
-        const float l = chunk.stereo[f * 2] * sourceGainL;
-        const float r = chunk.stereo[f * 2 + 1] * sourceGainR;
+        const float ch1 = chunk.stereo[f * 2] * sourceGainL;
+        const float ch2 = mono ? 0.0f : chunk.stereo[f * 2 + 1] * sourceGainR;
+        sendScratch_[f * 2] = ch1 * c1L + ch2 * c2L;
+        sendScratch_[f * 2 + 1] = ch1 * c1R + ch2 * c2R;
+    }
+    size_t count = chunk.frames;
+    const auto busNode = snap.nodes.find(busNodeId);
+    if (busNode != snap.nodes.end()) {
+        const auto send = busNode->second.sends.find(sourceNodeId);
+        if (send != busNode->second.sends.end()) {
+            if (send->second.delayMs > 0)
+                count = frames;   // what the delay still holds comes out even when nothing new arrived
+            if (!ApplySend(send->second, listener_ + '|' + busNodeId + '|' + sourceNodeId, sendScratch_.data(),
+                           count, outRateHz))
+                return false;
+        }
+    }
+    for (size_t f = 0; f < count; ++f) {
+        const float l = sendScratch_[f * 2];
+        const float r = sendScratch_[f * 2 + 1];
         if (channels == 1)
             out[f] += (l * sampleGainL + r * sampleGainR) * 0.5f;
         else {
@@ -398,7 +589,7 @@ bool AudioMixer::SumSource(const GraphSnapshot &snap,
             out[f * channels + 1] += r * sampleGainR;
         }
     }
-    return chunk.frames > 0;
+    return count > 0;
 }
 
 void AudioMixer::PublishLevels(const float *out, uint32_t frames, uint32_t channels)
@@ -448,6 +639,12 @@ void AudioMixer::PublishSpeakerFeed(const float *out, uint32_t frames, uint32_t 
 std::vector<std::string> AudioMixer::SourcesOnSpeakers(const GraphSnapshot &snap)
 {
     constexpr float kSilentDb = -100.0f;
+    const auto arrives = [](const NodeInfo &dest, const std::string &source) {
+        const auto send = dest.sends.find(source);
+        return send == dest.sends.end()
+            || (!send->second.mute && (send->second.left || send->second.right)
+                && send->second.gainDb > -100.0);
+    };
     const auto silenced = [](const NodeInfo &node) {
         return !node.enabled || node.volume.mute || node.volume.gainDb <= kSilentDb;
     };
@@ -458,10 +655,10 @@ std::vector<std::string> AudioMixer::SourcesOnSpeakers(const GraphSnapshot &snap
     for (const auto &[id, bus] : snap.nodes) {
         if (bus.kind != NodeKind::Bus || bus.signalType != SignalType::Audio || silenced(bus))
             continue;
-        const auto wired = snap.edges.find(id);
-        if (wired == snap.edges.end())
+        const auto &targets = SoundTargetsOf(snap, id);   // by the bus's kind (see SoundTargetsOf)
+        if (targets.empty())
             continue;
-        const bool heard = std::any_of(wired->second.begin(), wired->second.end(),
+        const bool heard = std::any_of(targets.begin(), targets.end(),
             [&snap](const std::string &to) {
                 if (to == kSpeakersOutputId)
                     return true;
@@ -469,12 +666,12 @@ std::vector<std::string> AudioMixer::SourcesOnSpeakers(const GraphSnapshot &snap
                 return target != snap.nodes.end() && target->second.kind == NodeKind::Output
                     && OutputOnSpeakers(target->second);
             });
-        if (!heard)
+        if (!heard || !arrives(speakers->second, id))
             continue;
         for (const std::string &up : FeedsForBus(snap, id)) {
             const auto source = snap.nodes.find(up);
             if (source != snap.nodes.end() && source->second.kind == NodeKind::Source
-                && !silenced(source->second)
+                && !silenced(source->second) && arrives(bus, up)
                 && std::find(out.begin(), out.end(), up) == out.end())
                 out.push_back(up);
         }
@@ -489,16 +686,17 @@ void AudioMixer::PushMedia(const float *stereo, size_t frames, uint32_t rateHz)
     const std::lock_guard<std::mutex> lock(media_.mutex);
     if (media_.rateHz != rateHz) {
         media_.stereo.clear();
+        media_.base = 0;
         media_.rateHz = rateHz;
-        media_.offset = 0.0;
-        media_.started = false;
+        ++media_.epoch;
     }
     media_.stereo.insert(media_.stereo.end(), stereo, stereo + frames * 2);
     const auto most = static_cast<size_t>(kMediaMostSeconds * rateHz);
-    if (media_.stereo.size() / 2 > most) {
-        const size_t keep = static_cast<size_t>(kMediaHeadStartSeconds * 2 * rateHz);
+    const size_t held = media_.stereo.size() / 2;
+    if (held > most) {
         media_.stereo.erase(media_.stereo.begin(),
-                            media_.stereo.end() - static_cast<std::ptrdiff_t>(keep * 2));
+                            media_.stereo.begin() + static_cast<std::ptrdiff_t>((held - most) * 2));
+        media_.base += held - most;
     }
 }
 
@@ -506,41 +704,56 @@ void AudioMixer::PullMedia(uint32_t frames, uint32_t rateHz)
 {
     mediaChunkFrames_ = 0;
     const std::lock_guard<std::mutex> lock(media_.mutex);
-    const size_t waiting = media_.stereo.size() / 2;
-    if (waiting == 0 || rateHz == 0) {
-        media_.started = false;
+    if (rateHz == 0 || media_.rateHz == 0)
+        return;
+    // Every listener (the program, each output with sound) reads the same feed at its own place.
+    const bool first = media_.listeners.empty();
+    MediaFeed::Listener &listener = media_.listeners[listener_];
+    const size_t held = media_.stereo.size() / 2;
+    const double head = static_cast<double>(media_.base + held);
+    const double headStart = kMediaHeadStartSeconds * media_.rateHz;
+    if (listener.epoch != media_.epoch || listener.at < 0.0) {
+        listener.epoch = media_.epoch;
+        listener.started = false;
+        // The first listener takes the file from what is held; one that joins later takes it from now.
+        listener.at = first ? static_cast<double>(media_.base)
+                            : std::max(static_cast<double>(media_.base), head - headStart);
+    } else if (listener.at < static_cast<double>(media_.base)) {
+        // Fallen too far behind: cut the backlog rather than let the sound trail the picture.
+        listener.at = std::max(static_cast<double>(media_.base), head - 2.0 * headStart);
+    }
+    const double waiting = head - listener.at;
+    if (waiting < 1.0) {
+        listener.started = false;
         return;
     }
-    if (!media_.started) {
-        if (waiting < static_cast<size_t>(kMediaHeadStartSeconds * media_.rateHz))
+    if (!listener.started) {
+        if (waiting < headStart)
             return;
-        media_.started = true;
+        listener.started = true;
     }
     mediaChunk_.assign(static_cast<size_t>(frames) * 2, 0.0f);
     const double step = static_cast<double>(media_.rateHz) / static_cast<double>(rateHz);
-    double position = media_.offset;
+    double position = listener.at - static_cast<double>(media_.base);
     uint32_t added = 0;
     for (; added < frames; ++added) {
-        const auto first = static_cast<size_t>(position);
-        const float t = static_cast<float>(position - static_cast<double>(first));
-        if (first >= waiting || (t > 0.0f && first + 1 >= waiting))
+        const auto at = static_cast<size_t>(position);
+        const float t = static_cast<float>(position - static_cast<double>(at));
+        if (at >= held || (t > 0.0f && at + 1 >= held))
             break;
         float side[2];
         for (size_t c = 0; c < 2; ++c) {
-            side[c] = media_.stereo[first * 2 + c];
+            side[c] = media_.stereo[at * 2 + c];
             if (t > 0.0f)
-                side[c] += (media_.stereo[(first + 1) * 2 + c] - side[c]) * t;
+                side[c] += (media_.stereo[(at + 1) * 2 + c] - side[c]) * t;
         }
         mediaChunk_[static_cast<size_t>(added) * 2] = side[0];
         mediaChunk_[static_cast<size_t>(added) * 2 + 1] = side[1];
         position += step;
     }
-    const size_t used = std::min(waiting, static_cast<size_t>(position));
-    media_.stereo.erase(media_.stereo.begin(),
-                        media_.stereo.begin() + static_cast<std::ptrdiff_t>(used * 2));
-    media_.offset = position - static_cast<double>(static_cast<size_t>(position));
+    listener.at = static_cast<double>(media_.base) + position;
     if (added < frames)
-        media_.started = false;   // ran dry: gather the head start again
+        listener.started = false;   // ran dry: gather the head start again
     mediaChunkFrames_ = added;
 }
 
@@ -573,7 +786,7 @@ void AudioMixer::ApplySpeakerStage(const NodeInfo &speakers, const std::string &
         float *frame = out + static_cast<size_t>(f) * channels;
         float l = frame[0];
         float r = channels > 1 ? frame[1] : frame[0];
-        ApplyProcessing(speakers, state, l, r, rateHz);
+        ApplyProcessing(speakers.processing, state, l, r, rateHz);
         frame[0] = l * left;
         if (channels > 1)
             frame[1] = r * right;
@@ -610,6 +823,7 @@ bool AudioMixer::Render(float *out, uint32_t frameCount, uint32_t channelCount, 
     bool mixed = false;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
+        listener_.clear();
         PullMedia(frameCount, sampleRateHz);
         if (snap) {
             mixed = MixInto(*snap, out, frameCount, channelCount, sampleRateHz);
@@ -638,11 +852,18 @@ bool AudioMixer::RenderOutput(std::string_view outputNodeId, float *out, uint32_
         std::memset(out, 0, sizeof(float) * total);
         return false;
     }
+    listener_.assign(outputNodeId);
     BuildPlanes(*snap, frameCount, channelCount, sampleRateHz);
-    bool any = MixSelected(*snap, outputNodeId, out, frameCount, channelCount);
+    const auto target = snap->nodes.find(std::string(outputNodeId));
+    const NodeInfo *shape = target == snap->nodes.end() ? nullptr : &target->second;
+    bool any = MixSelected(*snap, outputNodeId, out, frameCount, channelCount, shape, sampleRateHz);
+    // A played file whose sound is wired here plays on this output's device too.
+    if (shape != nullptr && shape->enabled && MediaReaches(*snap, outputNodeId)) {
+        PullMedia(frameCount, sampleRateHz);
+        any |= AddMediaAt(shape, out, frameCount, channelCount, sampleRateHz);
+    }
 
     // AN EXTRA SPEAKER OUTPUT is shaped like the Speakers card: its own volume, sides, effects and delay.
-    const auto target = snap->nodes.find(std::string(outputNodeId));
     if (target != snap->nodes.end() && target->second.enabled) {
         const auto flag = target->second.meta.find(kSpeakerOutputMeta);
         if (flag != target->second.meta.end() && flag->second == "1") {
@@ -709,7 +930,7 @@ void AudioMixer::NotifyTaps(const GraphSnapshot *snap, uint32_t frames, uint32_t
                                                               : std::string_view(entry.nodeId);
         if (snap == nullptr || !MixSelected(*snap, target, tapScratch_.data(), frames, channels))
             std::memset(tapScratch_.data(), 0, sizeof(float) * samples);
-        if (snap != nullptr && CarriesMedia(*snap, target) && AddMedia(tapScratch_.data(), channels))
+        if (snap != nullptr && MediaReaches(*snap, target) && AddMedia(tapScratch_.data(), channels))
             for (size_t s = 0; s < samples; ++s)
                 tapScratch_[s] = std::clamp(tapScratch_[s], -1.0f, 1.0f);
         entry.tap(tapScratch_.data(), frames, channels, rateHz, startFrame);
@@ -718,8 +939,7 @@ void AudioMixer::NotifyTaps(const GraphSnapshot *snap, uint32_t frames, uint32_t
 
 bool AudioMixer::BusIsHeard(const GraphSnapshot &snap, const std::string &busId)
 {
-    const auto wired = snap.edges.find(busId);
-    if (wired != snap.edges.end() && !wired->second.empty())
+    if (!SoundTargetsOf(snap, busId).empty())
         return true;
     // The caller holds mutex_; tapMutex_ is taken inside it, the one order the mixer uses.
     const std::lock_guard<std::mutex> lock(tapMutex_);
@@ -752,9 +972,27 @@ void AudioMixer::BuildPlanes(const GraphSnapshot &snap, uint32_t frameCount,
         plane.id = id;
         plane.samples.assign(total, 0.0f);
         plane.any = false;
-        for (const auto &upstream : FeedsForBus(snap, id))
+        const auto feeds = FeedsForBus(snap, id);
+        for (const auto &upstream : feeds)
             plane.any |= SumSource(snap, upstream, id, node.volume, busGainL, busGainR,
                                    plane.samples.data(), frameCount, channelCount, sampleRateHz);
+        // THE BUS'S OWN EFFECTS AND DELAY, over everything on it (and on through silence, for what they still hold).
+        const int busDelayMs = NodeDelayMs(node);
+        if ((busDelayMs > 0 || !node.processing.empty()) && !feeds.empty()) {
+            SourceDspState &state = sendState_[listener_ + '|' + id];
+            for (uint32_t f = 0; f < frameCount; ++f) {
+                float *frame = plane.samples.data() + static_cast<size_t>(f) * channelCount;
+                float l = frame[0];
+                float r = channelCount > 1 ? frame[1] : frame[0];
+                ApplyProcessing(node.processing, state, l, r, sampleRateHz);
+                frame[0] = l;
+                if (channelCount > 1)
+                    frame[1] = r;
+            }
+            HoldBack(state.holdLine, state.holdPos, plane.samples.data(), frameCount, channelCount,
+                     static_cast<size_t>(busDelayMs) * sampleRateHz / 1000);
+            plane.any = true;
+        }
         if (plane.any)
             ++planeCount_;
     }
@@ -771,19 +1009,22 @@ bool AudioMixer::MixInto(const GraphSnapshot &snap, float *out, uint32_t frameCo
     const size_t total = static_cast<size_t>(frameCount) * channelCount;
     BuildPlanes(snap, frameCount, channelCount, sampleRateHz);
 
-    // The speaker endpoint is the sum of the planes wired to it.
-    bool any = MixSelected(snap, kSpeakersOutputId, out, frameCount, channelCount);
+    const auto speakerNode = snap.nodes.find(kSpeakersOutputId);
+    const NodeInfo *speakers = speakerNode == snap.nodes.end() ? nullptr : &speakerNode->second;
+
+    // The speaker endpoint is the sum of the planes wired to it, each as the speakers are set to take it.
+    bool any = MixSelected(snap, kSpeakersOutputId, out, frameCount, channelCount, speakers, sampleRateHz);
 
     for (size_t p = 0; p < planeCount_; ++p) {
         const PlaneBuffer &plane = planes_[p];
         if (!plane.any)
             continue;
-        const auto wired = snap.edges.find(plane.id);
-        if (wired == snap.edges.end())
+        const auto &targets = SoundTargetsOf(snap, plane.id);   // by the bus's kind
+        if (targets.empty())
             continue;
         bool onSpeakers = false;
         bool onLocalOutput = false;
-        for (const std::string &to : wired->second) {
+        for (const std::string &to : targets) {
             if (to == kSpeakersOutputId) {
                 onSpeakers = true;
                 break;
@@ -796,14 +1037,16 @@ bool AudioMixer::MixInto(const GraphSnapshot &snap, float *out, uint32_t frameCo
         if (onSpeakers || !onLocalOutput)
             continue;
         any = true;
-        for (size_t s = 0; s < total; ++s)
-            out[s] += plane.samples[s];
+        if (speakers) {
+            AddShaped(*speakers, plane.id, plane.samples.data(), out, frameCount, channelCount, sampleRateHz);
+        } else {
+            for (size_t s = 0; s < total; ++s)
+                out[s] += plane.samples[s];
+        }
     }
 
-    const auto speakerNode = snap.nodes.find(kSpeakersOutputId);
-    const NodeInfo *speakers = speakerNode == snap.nodes.end() ? nullptr : &speakerNode->second;
     if (speakers && speakers->enabled && mediaOnSpeakers_.load(std::memory_order_relaxed))
-        any |= AddMedia(out, channelCount);
+        any |= AddMediaAt(speakers, out, frameCount, channelCount, sampleRateHz);
     PublishSpeakerFeed(out, frameCount, channelCount);
 
     // A delay or a reverb on the speakers still has sound to give when nothing new
@@ -835,7 +1078,8 @@ bool AudioMixer::MixInto(const GraphSnapshot &snap, float *out, uint32_t frameCo
 }
 
 bool AudioMixer::MixSelected(const GraphSnapshot &snap, std::string_view nodeId, float *dst,
-                             uint32_t frameCount, uint32_t channelCount)
+                             uint32_t frameCount, uint32_t channelCount, const NodeInfo *shape,
+                             uint32_t rateHz)
 {
     const size_t total = static_cast<size_t>(frameCount) * channelCount;
     std::memset(dst, 0, sizeof(float) * total);
@@ -850,9 +1094,7 @@ bool AudioMixer::MixSelected(const GraphSnapshot &snap, std::string_view nodeId,
         // A bus target means that bus alone; any other target means the buses wired to it.
         bool heard = std::string_view(plane.id) == nodeId;
         if (!heard) {
-            const auto wired = snap.edges.find(plane.id);
-            if (wired != snap.edges.end())
-                for (const std::string &to : wired->second)
+            for (const std::string &to : SoundTargetsOf(snap, plane.id))   // by the bus's kind
                     if (std::string_view(to) == nodeId) {
                         heard = true;
                         break;
@@ -860,8 +1102,12 @@ bool AudioMixer::MixSelected(const GraphSnapshot &snap, std::string_view nodeId,
         }
         if (!heard)
             continue;
-        for (size_t s = 0; s < total; ++s)
-            dst[s] += plane.samples[s];
+        if (shape != nullptr && std::string_view(plane.id) != nodeId) {
+            AddShaped(*shape, plane.id, plane.samples.data(), dst, frameCount, channelCount, rateHz);
+        } else {
+            for (size_t s = 0; s < total; ++s)
+                dst[s] += plane.samples[s];
+        }
         any = true;
     }
     return any;

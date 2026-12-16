@@ -177,9 +177,11 @@ Item {
         }
         Component.onDestruction: AppCursor.pop(handle)
         onPressed: (mouse) => {
+            // THE PRESS DECIDES THE SHAPE: `moving` first, then the cursor. The other way round the cursor was the
+            // PREVIOUS press's (a plain press after a Shift-move showed the grab hand, a Shift-press the resize arrow).
+            moving = (mouse.modifiers & Qt.ShiftModifier) !== 0
             syncCursor()
             root.forceActiveFocus()
-            moving = (mouse.modifiers & Qt.ShiftModifier) !== 0
             dragMoved = false
             pressModifiers = mouse.modifiers
             pressX = root.x
@@ -191,6 +193,8 @@ Item {
             pressMouseY = g.y
         }
         onReleased: {
+            // A move lasts only while the button is down: left set, the grab hand stayed on the handle after the drop.
+            moving = false
             syncCursor()
             if (!dragMoved)
                 root.selectedRequested(pressModifiers)

@@ -144,7 +144,7 @@ public:
         (void)live;
     }
 
-    // ---- Screen-capture taps (monitor id = IMonitor's "\\\.\DISPLAY1") ----
+    // ---- Screen-capture taps (monitor id = IMonitor's display key) ----
     virtual Result<void> StartScreenPreview(const std::string &monitorId)
     {
         (void)monitorId;

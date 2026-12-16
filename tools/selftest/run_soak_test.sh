@@ -40,7 +40,7 @@ LOG="$BUILD/soak_test.log"
 CSV="$BUILD/soak_samples.csv"
 if [ -d /c/msys64/ucrt64/bin ]; then
     MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 else
     MINGW_BIN=""; QT_BIN=""
 fi
@@ -68,6 +68,9 @@ echo "== soak: ${MINUTES} min, ${BURNERS} CPU burner(s) of ${CORES} cores, query
 cd "$BUILD" || exit 2
 SOAK_KIND="soak"
 [ -n "${SOAK_MIX:-}" ] && SOAK_KIND="soakmix"   # SOAK_MIX=1: rotate Table row / Scripture via search / Show via search
+# SOAK_STRESS=1: the mixed soak PLUS a recording, the cameras and a media-library audio file (run_stress_test.sh).
+[ -n "${SOAK_STRESS:-}" ] && SOAK_KIND="soakstress"
+STRESS_MIN_FREE_MB="${STRESS_MIN_FREE_MB:-2500}"   # a recording writes to C:; stop the run before the disk is full
 VGR_SELFTEST=1 VGR_TABLEWALK_TEST=1 VGR_TABLEWALK_QUERY="live:${QUERY}~${SOAK_KIND}${MINUTES}" \
     PATH="$MINGW_BIN:$QT_BIN:$PATH" "./$APP" > "$LOG" 2>&1 < /dev/null &
 APP_PID=$!
@@ -123,6 +126,14 @@ while :; do
         HUNG=1
         break
     fi
+    if [ -n "${SOAK_STRESS:-}" ]; then
+        FREE_MB="$(df -m /c 2>/dev/null | awk 'NR==2{print $4}')"
+        if [ -n "$FREE_MB" ] && [ "$FREE_MB" -lt "$STRESS_MIN_FREE_MB" ]; then
+            echo "== DISK GUARD: only ${FREE_MB} MB free on C: (limit ${STRESS_MIN_FREE_MB}) — stopping the run before a recording fills it =="
+            DISKLOW=1
+            break
+        fi
+    fi
     SAMPLE="$(powershell -NoProfile -Command "\$p = Get-Process appVGRPresenterUI -ErrorAction SilentlyContinue | Where-Object { \$_.Path -and \$_.Path.StartsWith('$BUILD_WIN') } | Select-Object -First 1; if (\$p) { '{0:F1},{1:F1},{2},{3},{4:F1}' -f (\$p.PrivateMemorySize64/1MB), (\$p.WorkingSet64/1MB), \$p.HandleCount, \$p.Threads.Count, \$p.TotalProcessorTime.TotalSeconds }" 2>/dev/null | tr -d '\r')"
     [ -n "$SAMPLE" ] && echo "$((NOW - START)),$SAMPLE" >> "$CSV"
     sleep 15
@@ -132,6 +143,10 @@ kill "$WATCH_PID" 2>/dev/null
 trap - EXIT
 
 echo "== scenario lines =="
+if [ -n "${DISKLOW:-}" ]; then
+    echo "SOAK: FAIL disk — stopped on purpose, C: ran low; free space and run again (this is not an app fault)"
+    exit 1
+fi
 if [ -n "${HUNG:-}" ]; then
     echo "SOAK: FAIL hang — the interface thread stopped responding; see the capture named above"
     exit 1

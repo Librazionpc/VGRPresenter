@@ -58,7 +58,7 @@ usable, and the app opens the moment the engine settles.
 
 Prerequisites:
 
-- [Qt 6.11.1](https://www.qt.io/download-open-source) — the **mingw_64** build
+- [Qt 6.12.1 LTS](https://www.qt.io/download-open-source) — the **mingw_64** build, with Qt Multimedia and Qt Shader Tools
 - [MSYS2](https://www.msys2.org/) with the **ucrt64** MinGW toolchain (`gcc`, on PATH)
 - CMake + Ninja (both ship inside the Qt install under `Tools/`)
 - Git
@@ -66,7 +66,7 @@ Prerequisites:
 ```bash
 cmake -S . -B build -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_PREFIX_PATH="C:/Qt/6.11.1/mingw_64"
+      -DCMAKE_PREFIX_PATH="C:/Qt/6.12.1/mingw_64"
 cmake --build build
 ```
 

@@ -294,12 +294,15 @@ void LiveOutputService::applyMediaAudio()
     }
     if (mediaAudio_->device() != device)
         mediaAudio_->setDevice(device);
-    const qreal level = mediaLevel_ * speakers->level() / 100.0;
+    // THE MEDIA CARD'S OWN FADER (Settings · Routing / the Media tab), the bus fader curve: it scales the file
+    // everywhere it is heard — the Speakers and every output its sound is wired to — like a bus's fader.
+    const double card = routing && routing->mediaSoundKnown() ? routing->mediaSoundGain() : 1.0;
+    const qreal level = mediaLevel_ * card * speakers->level() / 100.0;
     mediaAudio_->setVolume(static_cast<float>(level));
-    const bool silent = mediaMuted_ || !speakersAudible_ || !routedForPlayback;
+    const bool silent = mediaMuted_ || card <= 0.0 || !speakersAudible_ || !routedForPlayback;
     // (the Speakers volume is the mixer's to apply on that path; only the file's own goes in,
     // and muting the speakers does not take the file out of a recording)
-    mediaFeedGain_.store(mediaMuted_ ? 0.0f : static_cast<float>(mediaLevel_));
+    mediaFeedGain_.store(mediaMuted_ ? 0.0f : static_cast<float>(mediaLevel_ * card));
     bps::audio::AudioEngine::Instance().SetMediaOnSpeakers(throughMixer && !silent);
     mediaAudio_->setMuted(silent || throughMixer);
     const QString note = QStringLiteral("media audio: level %1%, %2 (transport mute %3, Speakers output %4, routed %5) on %6%7")
@@ -459,11 +462,14 @@ void LiveOutputService::EnsureMediaPlayer()
         connect(SpeakerService::instance(), &SpeakerService::changed, this,
                 &LiveOutputService::applyMediaAudio, Qt::UniqueConnection);
         // Switching the Speakers output on or off on the Routing screen changes what is heard at once.
-        if (RoutingService *routing = RoutingService::instance())
+        if (RoutingService *routing = RoutingService::instance()) {
             connect(routing, &RoutingService::routingChanged, this, [this] {
                 refreshSpeakersAudible();
                 applyMediaAudio();
             });
+            // The Media card's fader / mute (the Media tab's volume) is heard at once.
+            connect(routing, &RoutingService::mediaSoundChanged, this, &LiveOutputService::applyMediaAudio);
+        }
         connect(mediaPlayer_, &QMediaPlayer::positionChanged, this, [this](qlonglong p) {
             mediaPosition_ = p;
             emit mediaTick();          // transport readout AND the tiles' rev bump

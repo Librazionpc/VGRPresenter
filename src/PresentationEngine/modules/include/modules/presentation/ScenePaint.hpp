@@ -77,7 +77,7 @@ void ReportLayerState(const std::string& sceneId, const std::string& label, std:
 // spec): false paints no media plane at all, so the file reaches only the outputs it is routed to.
 void AddCompositorLayers(rendering::RenderEngine& engine, const std::string& sceneId,
                          const rendering::Size& size, bool showOverlay = true,
-                         bool showMedia = true);
+                         bool showMedia = true, bool showInput = true);
 
 // ---- a scene was just (re)created ------------------------------------------
 // The render engine retires slide scenes nobody draws (SceneGraph), and the builder makes them again

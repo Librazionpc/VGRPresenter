@@ -7,11 +7,6 @@
 #include <ctime>
 #include <format>
 
-#if defined(_WIN32)
-#include <windows.h>
-#include <mmsystem.h>   // timeBeginPeriod/timeEndPeriod (links winmm, already linked for WindowsAudio)
-#endif
-
 namespace bps {
 TaskScheduler& TaskScheduler::Instance() {
     static TaskScheduler instance;
@@ -22,9 +17,6 @@ Result<void> TaskScheduler::Initialize() {
     if (running_.load()) return Ok();
     running_.store(true);
     shuttingDown_.store(false);
-#if defined(_WIN32)
-    timeBeginPeriod(1);
-#endif
     thread_ = QtThread(&TaskScheduler::TimerLoop, this);
     return Ok();
 }
@@ -40,9 +32,6 @@ Result<void> TaskScheduler::Shutdown() {
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
     running_.store(false);
-#if defined(_WIN32)
-    timeEndPeriod(1);   // pairs with Initialize()'s timeBeginPeriod(1)
-#endif
     return Ok();
 }
 

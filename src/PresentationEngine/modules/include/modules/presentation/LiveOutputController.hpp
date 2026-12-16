@@ -85,6 +85,9 @@ public:
     // The operator's pointer into the reading on air (rendering::ReadingPointer); empty `words` remove it. The loop
     // composes a new frame when it moves. Any thread.
     void SetReadingPointer(std::string before, std::string words, std::string after, uint32_t rgb = 0xFFC208);
+    // The stretches the operator kept (rendering::ReadingPointer::kept): drawn with the pointer, wherever their words
+    // show, until the operator takes them off. Replaces the whole list. Any thread.
+    void SetKeptMarks(std::vector<rendering::ReadingPointer> kept);
 
     // ---- A READING PAGE COMMIT IS AN OFFSET UPDATE, NOT A NEW PICK ----------
     Result<void> UpdateReadingSlide(std::string_view name, const presentation::Slide& slide);
@@ -214,6 +217,9 @@ private:
 
     std::mutex pointerMutex_;
     std::shared_ptr<const rendering::ReadingPointer> pointer_;     // pointerMutex_
+    std::shared_ptr<const rendering::ReadingPointer> pointed_;     // pointerMutex_: the moving mark alone (null = none)
+    std::shared_ptr<const std::vector<rendering::ReadingPointer>> kept_;   // pointerMutex_ (null = none)
+    void PublishPointerLocked();                                   // pointer_ = pointed_ + kept_
     std::atomic<uint64_t> pointerRev_{0};
     uint64_t lastPointerRev_ = 0;                                  // the loop's own
     std::shared_ptr<const rendering::ReadingPointer> framePointer_; // the loop's own: this iteration's copy

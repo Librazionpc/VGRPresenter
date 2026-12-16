@@ -1,10 +1,10 @@
-// QtFrameSource — the Linux/macOS picture decoder behind media::IFrameSource.
+// QtFrameSource — the picture decoder behind media::IFrameSource, on every OS.
 //
 // WHAT NEEDS IT. Every still the engine paints that its own PNG codec cannot read (JPEG, WebP, GIF,
 // BMP, TIFF…), every video poster frame, every Media-pane thumbnail and every audio file's cover art
-// comes through IFrameSource::Grab. On Windows that is Media Foundation + WIC (WindowsFrameSource.cpp).
-// Until this file existed the other two OSes answered "Unsupported" to all of it — a JPEG background or
-// a video's first frame simply did not appear on the output, and the Media pane showed placeholder tiles.
+// comes through IFrameSource::Grab. Windows had its own Media Foundation + WIC decoder until the Qt 6.12
+// migration; the formats only Windows' codecs know (HEIC, AVIF, JPEG XR, camera RAW…) now reach
+// QImageReader through the app's own `qwicimage` image plugin (qml/services/imageformats/wicimage.cpp).
 //
 // WHY Qt. Decoding a picture is an OS-generic service, so it belongs to Qt, written once:
 //   * stills      QImageReader (decodes JPEG/PNG/WebP/GIF/BMP/TIFF/… with the plugins Qt ships, applies the
@@ -14,7 +14,7 @@
 //                 on Linux and macOS alike; the same decoder the live output uses)
 //   * audio       the cover art Qt reads from the file's tags (QMediaMetaData)
 //
-// The contract is WindowsFrameSource's, so callers cannot tell the backends apart: RGBA8, row 0 on top,
+// The contract (IFrameSource's, shared with the test fakes): RGBA8, row 0 on top,
 // width = min(source, targetWidth) (never upscaled), an Err::Unsupported Error when nothing can be shown.
 //
 // THREADS. Grab() is called from worker threads (the thumbnail pool) and from the engine's loaders.
@@ -136,8 +136,8 @@ protected:
                 if (st == QMediaPlayer::InvalidMedia) { loop.quit(); return; }
                 if (st != QMediaPlayer::LoadedMedia && st != QMediaPlayer::BufferedMedia) return;
                 const QMediaMetaData md = player.metaData();
-                QImage art = md.value(QMediaMetaData::ThumbnailImage).value<QImage>();
-                if (art.isNull()) art = md.value(QMediaMetaData::CoverArtImage).value<QImage>();
+                // CoverArtImage only: Qt 6.12 deprecated ThumbnailImage and the backends no longer fill it.
+                const QImage art = md.value(QMediaMetaData::CoverArtImage).value<QImage>();
                 s.image = art;
                 if (art.isNull()) s.failure = QStringLiteral("this audio file has no cover art");
                 loop.quit();

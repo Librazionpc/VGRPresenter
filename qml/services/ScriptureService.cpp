@@ -900,7 +900,10 @@ void ScriptureService::searchAsync(const QString &text, const QString &bibleId,
 // Templates
 // ---------------------------------------------------------------------------
 
-QString ScriptureService::defaultTemplateId() const { return QString::fromLatin1(kDefaultTemplate); }
+QString ScriptureService::defaultTemplateId() const
+{
+    return TemplateLibraryService::instance().defaultFor(QStringLiteral("scripture"), QString::fromLatin1(kDefaultTemplate));
+}
 
 QStringList ScriptureService::parallelBibles() const
 {

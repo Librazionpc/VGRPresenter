@@ -61,6 +61,14 @@ public:
     // Reads the file (a missing file is just the defaults; a damaged one is reported and the defaults are used).
     Result<void> Load();
 
+    // ONE-TIME UPGRADE OF THE PRIVACY GRANTS (run right after the first Load). Microphone and camera are off on
+    // a fresh install, but a setup that ALREADY routes a microphone or a camera from before Privacy & Sensors
+    // existed would go silent / dark after the update. So, once: a stored audio roster with a microphone gets
+    // privacy.microphone on, a stored video roster with a camera gets privacy.camera on, and
+    // session.privacyGrantsSeeded records that it ran — the operator's later choice is never overridden.
+    // Returns which grants it turned on ("microphone", "camera"), empty when it did nothing.
+    std::vector<std::string> SeedSensorGrantsOnce();
+
     // ---- the schema ----
     static const std::vector<SettingDef>& Definitions();
     static const SettingDef* Find(std::string_view key);

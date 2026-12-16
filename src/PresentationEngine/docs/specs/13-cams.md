@@ -58,7 +58,6 @@ See `docs/architecture/CAMS.md` for the architecture; `docs/architecture/Conform
 | AssetLoader | `AssetLoader.hpp/.cpp` | Sync/async loads, progress, cancellation |
 | ImportManager | `ImportManager.hpp/.cpp` | Importer registry + pipeline |
 | ExportManager | `ExportManager.hpp/.cpp` | Exporter registry |
-| AssetWatcher | `AssetWatcher.hpp/.cpp` | FS change detection → events + DB sync |
 | AssetIndexer | `AssetIndexer.hpp/.cpp` | Inverted index + search |
 | AssetValidator | `AssetValidator.hpp/.cpp` | Missing/corrupt/dup/invalid checks |
 | AssetSerializer | `AssetSerializer.hpp/.cpp` | Metadata JSON round-trip + migration |
@@ -76,7 +75,18 @@ Loaded → Referenced → Modified → Saved → Exported → Archived → Delet
 
 - `AssetDatabase`, `AssetRegistry`, `AssetCache`, `AssetIndexer` are mutex-guarded.
 - `AssetLoader::LoadAsync` dispatches to the Core ThreadPool (06).
-- `AssetWatcher` runs a polling heartbeat via the Core TaskScheduler (07).
+- `ContentManager::WatchRoot` subscribes to `IFilesystem::Watch` (a 250 ms stamp poll in the PAL); the
+  callback runs on the watcher's thread, and no module owns a timer.
+
+## Library root (`cams.roots`)
+
+CAMS watches a folder only when a configuration file names one in `cams.roots`, and **there is no default**.
+
+The root fills CAMS's asset registry. No screen reads that registry today: the media pane is `MediaLibrary`
+with its own `media-folders.json`. A default root would scan a folder at boot and stat it every 250 ms into a
+list nothing shows, and it would read a folder the operator never chose. So the mount and its watch stay
+opt-in, and the engine log says one line when they are idle (`CAMS: no cams.roots configured`). The watch
+itself is not dead code: `TestCamsContentManager` exercises it on a real folder.
 
 ## Events Published
 

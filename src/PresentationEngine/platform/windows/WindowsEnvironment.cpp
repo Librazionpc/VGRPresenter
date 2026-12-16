@@ -1,11 +1,7 @@
 #include "platform/windows/WindowsEnvironment.hpp"
 #include "platform/windows/WinUtil.hpp"
-#include "platform/OsTag.hpp"
 
 #include <windows.h>
-
-#include <cstdlib>
-#include <thread>
 
 namespace bps::platform {
 namespace {
@@ -17,8 +13,6 @@ std::string RegistryString(HKEY root, const char* subKey, const char* value) {
         return {};
     return buf;
 }
-
-std::string ArchString() { return CompileArch(); }
 
 struct RawOsVersion {
     DWORD major = 0;
@@ -55,52 +49,32 @@ std::string FriendlyOsName(const RawOsVersion& v) {
     return "Windows";   // pre-Win10 or a future major bump — don't fabricate a name
 }
 
-std::string Timezone() {
-    DYNAMIC_TIME_ZONE_INFORMATION tz{};
-    if (GetDynamicTimeZoneInformation(&tz) == TIME_ZONE_ID_INVALID) return {};
-    return win::Utf8(tz.TimeZoneKeyName);
-}
-
-std::string Locale() {
-    wchar_t buf[LOCALE_NAME_MAX_LENGTH] = {0};
-    if (GetUserDefaultLocaleName(buf, LOCALE_NAME_MAX_LENGTH) == 0) return {};
-    return win::Utf8(buf);
-}
 } // namespace
 
+// ONLY WHAT Qt CANNOT SAY. QtEnvironment (QtComposed.cpp) wraps this and answers the OS name/version,
+// architecture, host name, user, locale, time zone and core count itself from QSysInfo / QLocale /
+// QTimeZone (Qt Core: no window needed). The Win32 reads of those were removed in the Qt 6.12 migration;
+// what is left is the OS build id, the CPU model, the GPU that renders and the installed RAM.
 EnvironmentInfo WindowsEnvironment::Current() const {
     EnvironmentInfo info;
     const RawOsVersion raw = QueryOsVersion();
     info.osName = FriendlyOsName(raw);
     info.osVersion = OsVersionString(raw);
-    info.arch = ArchString();
     info.buildNumber = info.osVersion;
 
     info.cpuModel = RegistryString(
         HKEY_LOCAL_MACHINE,
         "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString");
-    info.gpuName = RegistryString(
-        HKEY_LOCAL_MACHINE,
-        "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0000",
-        "DriverDesc");
-    // DXGI names the adapter the machine actually renders with (the registry's first entry can be an integrated one).
+    // The GPU until Qt's renderer names the one that draws (QtEnvironment::SetRendererGpuName): DXGI's strongest
+    // adapter. DXGI also lists every hardware adapter, so the encoder check sees the Intel AND the NVIDIA chip of
+    // a hybrid laptop. (The VRAM figure stays DXGI's: Qt does not report memory.)
     if (const auto& gpu = win::PrimaryGpu(); !gpu.name.empty()) info.gpuName = gpu.name;
+    for (const auto& adapter : win::HardwareAdapters())
+        if (!adapter.name.empty()) info.gpuNames.push_back(adapter.name);
 
     MEMORYSTATUSEX ms{};
     ms.dwLength = sizeof(ms);
     if (GlobalMemoryStatusEx(&ms)) info.totalRamBytes = ms.ullTotalPhys;
-    SYSTEM_INFO si{};
-    GetNativeSystemInfo(&si);
-    info.coreCount = si.dwNumberOfProcessors > 0 ? si.dwNumberOfProcessors : 1;
-
-    char buf[256] = {0};
-    DWORD len = sizeof(buf);
-    if (GetComputerNameA(buf, &len) != 0) info.hostname = buf;
-    len = sizeof(buf);
-    if (GetUserNameA(buf, &len) != 0) info.username = buf;
-
-    info.locale = Locale();
-    info.timezone = Timezone();
     return info;
 }
 } // namespace bps::platform

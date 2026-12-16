@@ -76,7 +76,7 @@ fi
 echo "== launching the app (VGR_SELFTEST=1: arms the tab/live scenario) =="
 (
     cd "$BUILD" || exit 1
-    VGR_SELFTEST=1 PATH="C:/msys64/ucrt64/bin:C:/Qt/6.11.1/mingw_64/bin:$PATH" \
+    VGR_SELFTEST=1 PATH="C:/msys64/ucrt64/bin:C:/Qt/6.12.1/mingw_64/bin:$PATH" \
         "./$APP" > "$PROBE_LOG" 2>&1
 ) &
 RUN_PID=$!

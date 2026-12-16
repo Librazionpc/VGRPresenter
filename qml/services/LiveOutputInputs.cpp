@@ -88,8 +88,11 @@ bool StartTap(const QString &kind, const QString &label, const QString &mode, co
 {
     if (kind == QLatin1String("screen"))
         return EngineBridge::instance().startScreenPreview(label, role);
-    if (kind == QLatin1String("ndi"))
+    if (kind == QLatin1String("ndi")) {
+        // The source's saved size / rate (applied to its frames; ignored if the source cannot give it).
+        EngineBridge::instance().setNdiMode(label, mode);
         return EngineBridge::instance().startNdiPreview(label, role);
+    }
     return EngineBridge::instance().startVideoPreview(label, mode, role);
 }
 
@@ -884,7 +887,7 @@ QString LiveOutputService::PickSelfTestInputLabel() const
     }
     label.clear();
     for (const QVariant &v : screen) {
-        // Any monitor entry — Windows names them "\\.\DISPLAYn", the other OSes use their own ids; a
+        // Any monitor entry — named by Qt's display list (the model name on Windows, the connector on Linux); a
         // window source ("win:") is not one, and the first monitor is as good a source as any here.
         const QVariantMap d = v.toMap();
         if (!d.value("id").toString().startsWith(QStringLiteral("win:"))

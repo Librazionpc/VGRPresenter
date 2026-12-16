@@ -1,5 +1,9 @@
 {
-    "Keys": ["webp"],
-    "MimeTypes": ["image/webp"],
+    "Keys": ["webp", "heic", "heif", "avif", "tif", "tiff", "jxr", "wdp", "hdp", "dds",
+             "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf"],
+    "MimeTypes": ["image/webp", "image/heic", "image/heif", "image/avif", "image/tiff", "image/tiff",
+                  "image/jxr", "image/vnd.ms-photo", "image/vnd.ms-photo", "image/vnd.ms-dds",
+                  "image/x-adobe-dng", "image/x-canon-cr2", "image/x-canon-cr3", "image/x-nikon-nef",
+                  "image/x-sony-arw", "image/x-olympus-orf", "image/x-panasonic-rw2", "image/x-fuji-raf"],
     "Capabilities": ["CanRead"]
 }

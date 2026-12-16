@@ -85,9 +85,9 @@ endif()
 # (qml/shaders/slidefilter.frag) into the .qsb package a Qt 6 ShaderEffect
 # requires — Qt 6 dropped inline GLSL source strings, so the effect has to be
 # built at build time like every other shader in a Qt 6 app.
-find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui GuiPrivate Quick QuickControls2 QuickShapes QuickEffects Multimedia Network ShaderTools)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui GuiPrivate Quick QuickControls2 QuickShapes QuickEffects Multimedia MultimediaPrivate Network ShaderTools)
 
-qt_standard_project_setup(REQUIRES 6.11)
+qt_standard_project_setup(REQUIRES 6.12)
 
 # =============================================================================
 # Backend engine (src/PresentationEngine/) — was its own separate project
@@ -143,6 +143,8 @@ set(BPS_CORE_SOURCES
     ${BPS_ROOT}/platform/Platform.cpp
     ${BPS_ROOT}/platform/PlatformAccessor.cpp
     ${BPS_ROOT}/platform/common/Timer.cpp
+    # TCP sockets: one BSD-socket implementation, Winsock spellings behind #ifdef _WIN32 (was WindowsSocket + PosixSocket).
+    ${BPS_ROOT}/platform/common/Socket.cpp
     ${BPS_ROOT}/modules/presentation/PresentationModule.cpp
     ${BPS_ROOT}/modules/songs/SongsModule.cpp
     ${BPS_ROOT}/modules/media/MediaModule.cpp
@@ -159,7 +161,6 @@ set(BPS_CORE_SOURCES
     ${BPS_ROOT}/modules/content/IExporter.cpp
     ${BPS_ROOT}/modules/content/AssetIndexer.cpp
     ${BPS_ROOT}/modules/content/AssetValidator.cpp
-    ${BPS_ROOT}/modules/content/AssetWatcher.cpp
     ${BPS_ROOT}/modules/content/ThumbnailManager.cpp
     ${BPS_ROOT}/modules/content/ContentManager.cpp
     # Notification Service (Phase 4, docs/specs/14)
@@ -185,10 +186,8 @@ set(BPS_CORE_SOURCES
     ${BPS_ROOT}/modules/adaptive/AdaptiveRuntime.cpp
     # Rendering Engine (Phase 6, docs/specs/17)
     ${BPS_ROOT}/modules/rendering/GraphicsBackends.cpp
-    # The D3D11 backend: the GPU rasterizer behind the same IGraphicsBackend seam
-    # (the whole file is _WIN32-gated; elsewhere the factory returns nullptr and the
-    # engine keeps the software backend). Links d3d11 + d3dcompiler on Windows only.
-    ${BPS_ROOT}/modules/rendering/D3D11Backend.cpp
+    # The GPU rasterizer behind the IGraphicsBackend seam, on every OS: QRhi (Direct3D 11 on
+    # Windows, Metal on macOS, Vulkan / OpenGL on Linux). The hand-written D3D11 backend is gone.
     ${BPS_ROOT}/platform/qt/QtRhiBackend.cpp
     ${BPS_ROOT}/platform/qt/QtClipboard.cpp   # QClipboard: one clipboard class on every OS
     ${BPS_ROOT}/platform/qt/QtComposed.cpp    # Qt-first network / environment / input / notifications
@@ -248,7 +247,6 @@ set(BPS_CORE_SOURCES
     ${BPS_ROOT}/modules/media/MediaLibrary.cpp
     ${BPS_ROOT}/modules/media/ThumbnailCache.cpp
     ${BPS_ROOT}/modules/media/FrameSource.cpp
-    ${BPS_ROOT}/modules/media/WindowsFrameSource.cpp
     # Design libraries: the user's overlays and templates, filed in categories (the dock's Overlays / Templates tabs)
     ${BPS_ROOT}/modules/library/DesignLibrary.cpp
     ${BPS_ROOT}/modules/library/DesignCatalogs.cpp
@@ -290,9 +288,10 @@ set(BPS_CORE_SOURCES
     ${BPS_ROOT}/modules/production/AudioMixer.cpp
     # Playout engine: renders the graph's audio buses to the default output device
     ${BPS_ROOT}/modules/audio/AudioEngine.cpp
+    # The one place a source's sound (media / NDI) is opened, shared by the meters and the mixer
+    ${BPS_ROOT}/modules/audio/SourceSound.cpp
     # Recording, Replay & Media Capture Engine (Phase 16, docs/specs/28)
     ${BPS_ROOT}/modules/recording/RecordingEngine.cpp
-    ${BPS_ROOT}/modules/recording/WaveAudioContainer.cpp
     # Streaming an output: RTMP and the encoded formats (portable), the per-output feed, and the Qt sender
     # (Qt Multimedia encodes, Qt Network sends — the same file on every OS)
     ${BPS_ROOT}/modules/streaming/StreamPackets.cpp
@@ -338,85 +337,156 @@ set(BPS_QT_PLATFORM_SOURCES
     ${BPS_ROOT}/platform/qt/QtPaths.cpp
     ${BPS_ROOT}/platform/qt/QtThreading.cpp
     ${BPS_ROOT}/platform/qt/QtLibrary.cpp
-    ${BPS_ROOT}/platform/qt/QtLocale.cpp)
+    ${BPS_ROOT}/platform/qt/QtLocale.cpp
+    ${BPS_ROOT}/platform/qt/QtProcess.cpp)   # child processes (QProcess) on every OS
 set(BPS_QT_MEDIA_SOURCES
     ${BPS_ROOT}/platform/qt/QtMediaDevices.cpp
     ${BPS_ROOT}/platform/qt/QtFrameSource.cpp
     ${BPS_ROOT}/platform/qt/QtRecordingContainer.cpp
     ${BPS_ROOT}/platform/qt/QtDialogs.cpp
-    ${BPS_ROOT}/platform/qt/QtAudio.cpp)
+    ${BPS_ROOT}/platform/qt/QtAudio.cpp
+    # Displays through QScreen, keyed like the HDMI output windows (QtScreens): the engine's display
+    # list on Windows; built everywhere, as the output roster's naming rule lives in QtScreens.
+    ${BPS_ROOT}/platform/qt/QtScreens.cpp
+    ${BPS_ROOT}/platform/qt/QtMonitor.cpp)
 
 # Platform-specific PAL backends (headers live under platform/include — added
 # to the include path below; .cpp files stay in their backend directory).
 if(WIN32)
     list(APPEND BPS_CORE_SOURCES
         ${BPS_ROOT}/platform/windows/WindowsPlatform.cpp
-        ${BPS_ROOT}/platform/windows/WindowsGpu.cpp
         ${BPS_ROOT}/platform/windows/WindowsThreading.cpp
-        ${BPS_ROOT}/platform/windows/WindowsProcess.cpp
-        ${BPS_ROOT}/platform/windows/WindowsMonitor.cpp
-        ${BPS_ROOT}/platform/windows/WindowsAudio.cpp
-        ${BPS_ROOT}/platform/windows/WindowsVideo.cpp
-        ${BPS_ROOT}/platform/windows/WindowsNetwork.cpp
+        ${BPS_ROOT}/platform/windows/WindowsFirewall.cpp
         ${BPS_ROOT}/platform/windows/WindowsPower.cpp
-        ${BPS_ROOT}/platform/windows/WindowsEnvironment.cpp
-        ${BPS_ROOT}/platform/windows/WindowsSocket.cpp
-        ${BPS_ROOT}/platform/windows/WindowsInput.cpp
-        ${BPS_ROOT}/platform/windows/WindowsDialogs.cpp
-        ${BPS_ROOT}/platform/windows/WindowsNotifications.cpp)
+        ${BPS_ROOT}/platform/windows/WindowsEnvironment.cpp)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     enable_language(OBJCXX)
     list(APPEND BPS_CORE_SOURCES
-        ${BPS_ROOT}/platform/common/PosixProcess.cpp
-        ${BPS_ROOT}/platform/common/PosixSocket.cpp
         ${BPS_ROOT}/platform/macos/MacOSPlatform.mm)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND BPS_CORE_SOURCES
-        ${BPS_ROOT}/platform/common/PosixProcess.cpp
         ${BPS_ROOT}/platform/linux/LinuxPlatform.cpp
         ${BPS_ROOT}/platform/linux/LinuxThreading.cpp
-        ${BPS_ROOT}/platform/linux/LinuxMonitor.cpp
-        ${BPS_ROOT}/platform/linux/LinuxNetwork.cpp
+        ${BPS_ROOT}/platform/linux/LinuxFirewall.cpp
         ${BPS_ROOT}/platform/linux/LinuxPower.cpp
-        ${BPS_ROOT}/platform/linux/LinuxEnvironment.cpp
-        ${BPS_ROOT}/platform/linux/LinuxInput.cpp
-        ${BPS_ROOT}/platform/linux/LinuxDialogs.cpp
-        ${BPS_ROOT}/platform/linux/LinuxNotifications.cpp
-        ${BPS_ROOT}/platform/linux/LinuxExec.cpp
-        ${BPS_ROOT}/platform/common/PosixSocket.cpp)
+        ${BPS_ROOT}/platform/linux/LinuxEnvironment.cpp)
 else()
     message(FATAL_ERROR
         "VGR Presenter supports Windows, Linux, and macOS; "
         "CMAKE_SYSTEM_NAME='${CMAKE_SYSTEM_NAME}' is not supported.")
 endif()
 
+# Hardware sensors (hwinfo, third_party/hwinfo — MIT): GPU engine load, and a battery the OS read missed, on
+# Linux and macOS. Not built on Windows — its own PDH counters already answer there.
+#
+# OPTIONAL, and there are three ways to end up on the stub (platform/sensors/HwinfoProbeStub.cpp), all of
+# them a working build:
+#   * third_party/hwinfo is not in this checkout;
+#   * CMake is older than 3.22, which hwinfo's own CMakeLists.txt asks for (ours still allows 3.21);
+#   * the compiler has no C++23 library. hwinfo's PUBLIC headers include <expected> and <format>, so a version
+#     number is not proof: a compile test decides. GCC 13+, Clang 17+ and Apple Clang 16+ pass it.
+#
+# ON BY DEFAULT IS NOT A REQUEST. If the toolchain cannot build hwinfo, CMake warns and the stub is compiled,
+# so a plain Linux or macOS configure never stops over a sensor. An EXPLICIT -DBPS_WITH_HWINFO=ON IS a request:
+# if the toolchain cannot build it, configure stops with one sentence and the flag to change — a silent
+# downgrade is exactly what that command asked not to get.
+if(NOT DEFINED CACHE{BPS_HWINFO_EXPLICIT})
+    if(DEFINED BPS_WITH_HWINFO)
+        set(BPS_HWINFO_EXPLICIT ON CACHE INTERNAL "BPS_WITH_HWINFO was given on the command line")
+    else()
+        set(BPS_HWINFO_EXPLICIT OFF CACHE INTERNAL "")
+    endif()
+endif()
+option(BPS_WITH_HWINFO "Use third_party/hwinfo for GPU load and battery on Linux and macOS" ON)
+
+set(BPS_HAVE_HWINFO OFF)
+if(BPS_WITH_HWINFO AND NOT WIN32)
+    set(BPS_HWINFO_BLOCKER "")
+    if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/hwinfo/CMakeLists.txt)
+        set(BPS_HWINFO_BLOCKER "third_party/hwinfo is not in this checkout")
+    elseif(CMAKE_VERSION VERSION_LESS 3.22)
+        set(BPS_HWINFO_BLOCKER "hwinfo's CMakeLists.txt needs CMake 3.22, this is CMake ${CMAKE_VERSION}")
+    else()
+        include(CheckCXXSourceCompiles)
+        include(CMakePushCheckState)
+        cmake_push_check_state(RESET)
+        set(CMAKE_CXX_STANDARD 23)
+        set(CMAKE_CXX_STANDARD_REQUIRED ON)
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)   # compile only: no link, no run, no entry point
+        check_cxx_source_compiles("
+            #include <expected>
+            #include <format>
+            #include <string>
+            static std::expected<int, int> bps_hwinfo_probe(int v) {
+                return v > 0 ? std::expected<int, int>(v) : std::unexpected(-1);
+            }
+            static const std::string bps_hwinfo_probe_text = std::format(\"{}\", 1);
+        " BPS_HWINFO_CXX23)
+        cmake_pop_check_state()
+        if(NOT BPS_HWINFO_CXX23)
+            # string(CONCAT): adjacent quoted arguments to set() would make a LIST and print a stray ';'.
+            string(CONCAT BPS_HWINFO_BLOCKER
+                "the compiler has no C++23 library (<expected> / <format> do not compile; "
+                "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION})")
+        endif()
+    endif()
+
+    if(BPS_HWINFO_BLOCKER STREQUAL "")
+        # hwinfo's own switch names, set as NORMAL variables so CMP0077 keeps them: static, no examples and NO
+        # tests (a test build fetches GoogleTest from the network at configure time).
+        set(HWINFO_SHARED OFF)
+        set(HWINFO_STATIC ON)
+        set(BUILD_EXAMPLES OFF)
+        set(BUILD_TESTING OFF)
+        add_subdirectory(third_party/hwinfo EXCLUDE_FROM_ALL)
+        set(BPS_HAVE_HWINFO ON)
+        message(STATUS "hwinfo: on — GPU load and battery read from third_party/hwinfo")
+    elseif(BPS_HWINFO_EXPLICIT)
+        message(FATAL_ERROR
+            "BPS_WITH_HWINFO=ON cannot be used: ${BPS_HWINFO_BLOCKER}.\n"
+            "Use -DBPS_WITH_HWINFO=OFF to build the stub instead, or build with a C++23 compiler "
+            "(GCC 13+, Clang 17+, Apple Clang 16+) and CMake 3.22 or newer.")
+    else()
+        message(WARNING "hwinfo: off — ${BPS_HWINFO_BLOCKER}. The stub is compiled. "
+                        "Pass -DBPS_WITH_HWINFO=OFF to stop this warning.")
+    endif()
+
+    if(BPS_HAVE_HWINFO)
+        list(APPEND BPS_CORE_SOURCES ${BPS_ROOT}/platform/sensors/HwinfoProbe.cpp)
+    else()
+        list(APPEND BPS_CORE_SOURCES ${BPS_ROOT}/platform/sensors/HwinfoProbeStub.cpp)
+    endif()
+endif()
+
+# The operator's sensor grants (Settings > Privacy & Sensors): no vendor tree, no Qt, always compiled — the
+# Windows and Linux/macOS backends all ask it before a device read.
+list(APPEND BPS_CORE_SOURCES ${BPS_ROOT}/platform/sensors/SensorsPolicy.cpp)
+
 add_library(engine_core STATIC ${BPS_CORE_SOURCES})
+if(BPS_HAVE_HWINFO)
+    # Only the two components the probe uses; the rest of hwinfo is not linked.
+    target_link_libraries(engine_core PRIVATE lfreist-hwinfo::gpu lfreist-hwinfo::battery)
+endif()
 add_library(platform_qt_services STATIC ${BPS_QT_PLATFORM_SOURCES})
 target_include_directories(platform_qt_services PUBLIC ${BPS_ROOT}
     ${BPS_ROOT}/core/include ${BPS_ROOT}/modules/include
     ${BPS_ROOT}/interfaces/include ${BPS_ROOT}/platform/include)
 target_link_libraries(platform_qt_services PUBLIC Threads::Threads Qt6::Core)
 bps_enable_warnings(platform_qt_services)
-if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_library(platform_qt_media STATIC ${BPS_QT_MEDIA_SOURCES})
-    target_include_directories(platform_qt_media PUBLIC ${BPS_ROOT}
-        ${BPS_ROOT}/core/include ${BPS_ROOT}/modules/include
-        ${BPS_ROOT}/interfaces/include ${BPS_ROOT}/platform/include)
-    # QtDialogs reaches the platform theme's dialog helpers (Qt's semi-public QPA API: private Gui headers).
-    target_link_libraries(platform_qt_media PUBLIC Qt6::Multimedia PRIVATE Qt6::GuiPrivate)
-    set_source_files_properties(${BPS_ROOT}/platform/qt/QtDialogs.cpp PROPERTIES COMPILE_OPTIONS "-Wno-pedantic")
-    bps_enable_warnings(platform_qt_media)
-endif()
-if(WIN32)
-    # Recording is Qt Multimedia on every OS (one container implementation, valid files everywhere).
-    # Windows keeps its native audio/camera paths, so only the recording container is built here.
-    add_library(platform_qt_recording STATIC ${BPS_ROOT}/platform/qt/QtRecordingContainer.cpp)
-    target_include_directories(platform_qt_recording PUBLIC ${BPS_ROOT}
-        ${BPS_ROOT}/core/include ${BPS_ROOT}/modules/include
-        ${BPS_ROOT}/interfaces/include ${BPS_ROOT}/platform/include)
-    target_link_libraries(platform_qt_recording PUBLIC Qt6::Multimedia Qt6::Gui)
-    bps_enable_warnings(platform_qt_recording)
-endif()
+
+# Media is Qt Multimedia on EVERY OS (docs/platform/qt612_migration.md, wave 1): cameras, displays and
+# windows (QtVideoDevices), audio (QtAudioDevices), recording containers, still/video frames for
+# thumbnails (QtFrameSource) and the native file dialogs (QtDialogs). Windows used to keep Media
+# Foundation / GDI / COM paths of its own (WindowsVideo, WindowsFrameSource, WindowsDialogs).
+add_library(platform_qt_media STATIC ${BPS_QT_MEDIA_SOURCES})
+target_include_directories(platform_qt_media PUBLIC ${BPS_ROOT}
+    ${BPS_ROOT}/core/include ${BPS_ROOT}/modules/include
+    ${BPS_ROOT}/interfaces/include ${BPS_ROOT}/platform/include)
+# QtDialogs reaches the platform theme's dialog helpers (Qt's semi-public QPA API: private Gui headers).
+# MultimediaPrivate: a capturable window's native id (QtMediaDevices.cpp's "win:<id>" window sources).
+target_link_libraries(platform_qt_media PUBLIC Qt6::Multimedia Qt6::Gui PRIVATE Qt6::GuiPrivate Qt6::MultimediaPrivate)
+set_source_files_properties(${BPS_ROOT}/platform/qt/QtDialogs.cpp PROPERTIES COMPILE_OPTIONS "-Wno-pedantic")
+bps_enable_warnings(platform_qt_media)
 if(BPS_ENGINE_FALLBACK_OPT)
     target_compile_options(engine_core PRIVATE ${BPS_ENGINE_FALLBACK_OPT})
 endif()
@@ -432,9 +502,9 @@ target_include_directories(engine_core PUBLIC ${BPS_ROOT}
                                                 ${BPS_ROOT}/modules/include
                                                 ${BPS_ROOT}/interfaces/include
                                                 ${BPS_ROOT}/platform/include)
-# The engine's shared Qt-backed PAL services use Qt Core. Linux and macOS also
-# link Qt Multimedia adapters for audio I/O and camera preview; Windows keeps
-# its existing native WASAPI and Media Foundation paths.
+# The engine's shared Qt-backed PAL services use Qt Core; every OS also links the
+# Qt Multimedia adapters (platform_qt_media: audio, cameras/screens/windows,
+# recording, frames, dialogs).
 #
 # Qt6::Gui is the ENGINE's own dependency, separate from the platform services: the text engine
 # (rendering/TextEngine, presentation/SceneBuilder) lays out text with QFont/QTextLayout/QImage, and the
@@ -442,21 +512,17 @@ target_include_directories(engine_core PUBLIC ${BPS_ROOT}
 # left engine_core with only Qt Core's include path ("QFont: No such file or directory"). The recorded
 # Qt-header sites in tools/platform_boundary_baseline.json are exactly these.
 target_link_libraries(engine_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS}
-    Qt6::Gui Qt6::Network platform_qt_services)
-if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_libraries(engine_core PUBLIC platform_qt_media)
-endif()
-if(WIN32)
-    target_link_libraries(engine_core PUBLIC platform_qt_recording)
-endif()
+    Qt6::Gui Qt6::Network platform_qt_services platform_qt_media)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set_property(TARGET engine_core PROPERTY OBJCXX_STANDARD 23)
     set_property(TARGET engine_core PROPERTY OBJCXX_STANDARD_REQUIRED ON)
     find_library(BPS_APPKIT_FRAMEWORK AppKit REQUIRED)
     find_library(BPS_COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
     find_library(BPS_IOKIT_FRAMEWORK IOKit REQUIRED)
+    # Metal: the GPU memory budget and what the app has allocated (MacOSPlatform::Sample's VRAM figures).
+    find_library(BPS_METAL_FRAMEWORK Metal REQUIRED)
     target_link_libraries(engine_core PUBLIC
-        ${BPS_APPKIT_FRAMEWORK} ${BPS_COREGRAPHICS_FRAMEWORK} ${BPS_IOKIT_FRAMEWORK})
+        ${BPS_APPKIT_FRAMEWORK} ${BPS_COREGRAPHICS_FRAMEWORK} ${BPS_IOKIT_FRAMEWORK} ${BPS_METAL_FRAMEWORK})
 endif()
 
 # zlib powers the DeflateCompressor (AssetCompressor) when available; the
@@ -486,20 +552,16 @@ else()
     message(STATUS "PresentationEngine: zlib not found — DeflateCompressor disabled (stored fallback)")
 endif()
 if(WIN32)
-    # Win32 subsystem libraries used by the Windows PAL backends (COM dialogs
-    # need ole32; IPC needs ws2_32; MF video enumeration needs mfplat/mfuuid
-    # + runtimeobject for the activation factory; the live health counters in
-    # WindowsPlatform.cpp need pdh).
-    target_link_libraries(engine_core PUBLIC ws2_32 iphlpapi winmm shell32 user32 shcore ole32 mfplat mf mfuuid mfreadwrite runtimeobject gdi32 gdiplus dwmapi uuid windowscodecs pdh cfgmgr32)
-    # The D3D11 backend's two system imports: d3d11 (the device; both DLLs ship
-    # with Windows 10+) and d3dcompiler (the HLSL the backend compiles at device
-    # creation). Nothing else in the engine links a graphics API.
-    target_link_libraries(engine_core PUBLIC d3d11 d3dcompiler)
+    # Win32 subsystem libraries used by the Windows PAL backends (IPC needs ws2_32;
+    # WindowsPlatform's covered-window check needs dwmapi; the live health counters
+    # need pdh). Media Foundation, WIC, GDI+ and WinRT left with WindowsVideo /
+    # WindowsFrameSource / WindowsDialogs: media is Qt Multimedia now.
+    target_link_libraries(engine_core PUBLIC ws2_32 iphlpapi winmm shell32 user32 shcore ole32 gdi32 dwmapi uuid pdh)
     # _WIN32_WINNT/WINVER gate which Win32 APIs <windows.h> and friends
     # actually declare — left undefined, MinGW's headers default to an old
     # baseline and silently omit Vista+ APIs the Windows PAL backends use
-    # (GetIfTable2/MIB_IF_TABLE2 in WindowsPlatform.cpp, GetAdaptersAddresses
-    # in WindowsNetwork.cpp). 0x0A00 = Windows 10, the floor Qt 6.11 itself
+    # (GetIfTable2/MIB_IF_TABLE2 in WindowsPlatform.cpp). 0x0A00 = Windows 10,
+    # the floor Qt itself
     # targets, so this doesn't narrow the app's own supported range.
     target_compile_definitions(engine_core PUBLIC _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 endif()
@@ -527,7 +589,7 @@ endif()
 
 # ---- CLI demo app (apps/cli) ----
 add_executable(bps_cli ${BPS_ROOT}/apps/cli/main.cpp)
-target_link_libraries(bps_cli PRIVATE engine_core)
+target_link_libraries(bps_cli PRIVATE engine_core Qt6::Core)
 # The msys2 GCC 15.2 MinGW libstdc++ DLL lacks the terminal exports std::print
 # needs (see the shim in the CLI's main) — force the shim on this toolchain.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 15)
@@ -538,7 +600,15 @@ bps_enable_warnings(bps_cli)
 # ---- Remote control app (apps/remote) — the "Remote App" frontend over the
 # TCP + JSON IPC transport. ----
 add_executable(bps_remote ${BPS_ROOT}/apps/remote/main.cpp)
-target_link_libraries(bps_remote PRIVATE engine_core)
+# platform_qt_media (QtMonitor) logs through the Logger that lives in engine_core, and engine_core links the media
+# library: two static archives that point at each other. The app and the tests pull Logger.o early because their own
+# code calls it; this small tool does not, so the linker needs a rescan to find it.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+    target_link_libraries(bps_remote PRIVATE
+        $<LINK_GROUP:RESCAN,engine_core,platform_qt_services,platform_qt_media>)
+else()
+    target_link_libraries(bps_remote PRIVATE engine_core platform_qt_media engine_core)
+endif()
 bps_enable_warnings(bps_remote)
 
 # ---- Unit tests (tests/unit) ----
@@ -682,6 +752,8 @@ qt_add_executable(appVGRPresenterUI
     qml/services/RoutingService.cpp
     qml/services/include/services/SpeakerService.h
     qml/services/SpeakerService.cpp
+    qml/services/include/services/MixService.h
+    qml/services/MixService.cpp
     qml/services/include/services/MediaThumbnailProvider.h
     qml/services/MediaThumbnailProvider.cpp
     qml/services/include/services/TextFormatService.h
@@ -701,6 +773,8 @@ qt_add_executable(appVGRPresenterUI
     qml/services/ImportService.cpp
     qml/services/include/services/ProjectService.h
     qml/services/ProjectService.cpp
+    qml/services/include/services/DrawnDialogs.h
+    qml/services/DrawnDialogs.cpp
     qml/models/include/models/SlideListModel.h
     qml/models/SlideListModel.cpp
     qml/models/include/models/OutputListModel.h
@@ -733,6 +807,10 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/Theme.qml"
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/ListRows.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/AppCursor.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/Db.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
+# ONE sound rule for every meter (bus cards, output tiles, Audio & Video) — the engine's SumSource arithmetic.
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/SoundLevels.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
+# ONE status-light rule for every source and bus dot (Media > Buses, New bus, Audio & Video, the Edit canvas).
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/SourceHealth.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/AppScale.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/ScreenHelpers.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 # The Edit stage's grid (754x428) and the mapping from it to a target frame — the
@@ -1033,7 +1111,7 @@ endif()
 # QML BINDING or signal handler — i.e. the interface thread — reach a call that
 # parks it? Recorded stalls name the cost: TelemetryService::poll ->
 # WindowsPlatform::Sample (GetIfTable2/GetSystemTimes), pumpMeterSnapshot ->
-# WindowsAudio::InputLevels (a contended mutex), SettingsService::setValue ->
+# IAudio::InputLevels (a contended mutex), SettingsService::setValue ->
 # ApplyToEngine -> AdaptiveRuntime::ApplyOptimization, EngineBridge::write ->
 # Logger::Log. Each is a Q_INVOKABLE or bound property, and each froze the
 # window until the call returned.

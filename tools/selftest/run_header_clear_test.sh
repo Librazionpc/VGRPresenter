@@ -56,10 +56,10 @@ WAIT_SECS="${1:-70}"
 
 if [ -d /c/msys64/ucrt64/bin ]; then
     MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 else
     MINGW_BIN="${MINGW_BIN:-C:/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-C:/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-C:/Qt/6.12.1/mingw_64/bin}"
 fi
 
 . "$HERE/../agent_env.sh"
@@ -109,7 +109,9 @@ if [ -z "$LINES" ]; then
 fi
 echo "$LINES"
 
-BAD="$(printf '%s\n' "$LINES" | grep -v "clear=true")"
+# The closing "summary … bad=N" line carries no clear= field: it is judged by its own count, not as a
+# failed measurement (it used to read as one on every run, so the test failed with every size clear).
+BAD="$(printf '%s\n' "$LINES" | grep -v "clear=true" | grep -v "\] summary .* bad=0 ")"
 if [ -n "$BAD" ] && printf '%s\n' "$BAD" | grep -q .; then
     echo "== a caption-clearance measurement failed =="
     printf '%s\n' "$BAD"
@@ -150,7 +152,7 @@ fi
 
 echo "== pixel check (whole window at the smallest size) =="
 if ! node "$HERE/corner_empty_pixels.mjs" "$PNG" "$WINW" "$WINH" \
-        "$CX" "$CY" "$CWD" "$CH" "$US" --max 40; then
+        "$CX" "$CY" "$CWD" "$CH" "$US" --max 40 --within; then
     echo "HEADER_CLEAR: FAIL pixels"
     exit 7
 fi

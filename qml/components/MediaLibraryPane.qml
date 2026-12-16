@@ -343,6 +343,13 @@ Item {
         const b = BusListModel.getBus(row)
         return b && b.id !== undefined ? Number(b.id) : -1
     }
+    // A bus-monitor notice whose fix is in Settings · Audio & Video (route a source, unmute, raise a volume):
+    // it carries a button that opens that page. (The action itself is registered in AppBehaviors.)
+    function notifyBusNeedsSource(message, level, channel, bus) {
+        EventBus.notify(message, level, qsTr("Bus monitor"), channel,
+                        [String(bus && bus.name !== undefined ? bus.name : "")],
+                        { id: "av.open", label: qsTr("Open Audio & Video") })
+    }
     function toggleBusMonitorPreview(busIndex) {
         const bus = BusListModel.getBus(busIndex)
         if (!bus || Object.keys(bus).length === 0)
@@ -358,13 +365,13 @@ Item {
         const audioRows = bus.routedAudioInputs || []
         const videoRows = bus.routedVideoSources || []
         if (needsVideo && videoRows.length === 0) {
-            EventBus.notify(qsTr("This bus is ready for video monitoring. Add a video source and route it here in Settings - Audio & Video."),
-                            "info", qsTr("Bus monitor"), "media.bus.preview.missing-video-route")
+            root.notifyBusNeedsSource(qsTr("This bus is ready for video monitoring. Add a video source and route it here in Settings - Audio & Video."),
+                                      "info", "media.bus.preview.missing-video-route", bus)
             return
         }
         if (needsAudio && audioRows.length === 0) {
-            EventBus.notify(qsTr("This bus needs an audio input routed in Settings - Audio & Video before it can monitor audio."),
-                            "warning", qsTr("Bus monitor"), "media.bus.preview.missing-audio-route")
+            root.notifyBusNeedsSource(qsTr("This bus needs an audio input routed in Settings - Audio & Video before it can monitor audio."),
+                                      "warning", "media.bus.preview.missing-audio-route", bus)
             return
         }
 
@@ -393,15 +400,15 @@ Item {
             }
         }
         if (needsAudio && audioLabels.length === 0) {
-            EventBus.notify(qsTr("This bus has no available routed audio input. Check its routes in Settings - Audio & Video."),
-                            "warning", qsTr("Bus monitor"), "media.bus.preview.audio-unavailable")
+            root.notifyBusNeedsSource(qsTr("This bus has no available routed audio input. Check its routes in Settings - Audio & Video."),
+                                      "warning", "media.bus.preview.audio-unavailable", bus)
             return
         }
 
         const meterAudio = needsAudio || audioLabels.length > 0;
         if (needsVideo && (!video || videoLabel === "")) {
-            EventBus.notify(qsTr("This bus is ready to monitor video once you route an available camera, screen, or NDI source in Settings - Audio & Video."),
-                            "info", qsTr("Bus monitor"), "media.bus.preview.video-unavailable")
+            root.notifyBusNeedsSource(qsTr("This bus is ready to monitor video once you route an available camera, screen, or NDI source in Settings - Audio & Video."),
+                                      "info", "media.bus.preview.video-unavailable", bus)
             return
         }
 
@@ -428,14 +435,14 @@ Item {
             })
             if (!hasAudibleInput) reasons.push(qsTr("every routed audio input is muted or has volume at 0"))
             if (reasons.length > 0) {
-                EventBus.notify(qsTr("Audio will be silent because %1. Unmute the bus and raise the routed input volume in Settings - Audio & Video.")
-                                    .arg(reasons.join(qsTr("; "))),
-                                "warning", qsTr("Bus monitor"), "media.bus.preview.silent-route")
+                root.notifyBusNeedsSource(qsTr("Audio will be silent because %1. Unmute the bus and raise the routed input volume in Settings - Audio & Video.")
+                                              .arg(reasons.join(qsTr("; "))),
+                                          "warning", "media.bus.preview.silent-route", bus)
                 return
             }
         } else if (needsVideo && bus.muted === true) {
-            EventBus.notify(qsTr("This video bus is muted. Unmute it in Settings - Audio & Video before monitoring it."),
-                            "warning", qsTr("Bus monitor"), "media.bus.preview.muted-video")
+            root.notifyBusNeedsSource(qsTr("This video bus is muted. Unmute it in Settings - Audio & Video before monitoring it."),
+                                      "warning", "media.bus.preview.muted-video", bus)
             return
         }
 
@@ -467,6 +474,7 @@ Item {
             }
             root.busMonitorVideoBusId = busId
             root.busMonitorVideoLabel = videoLabel
+            root.busMonitorVideoKind = String(video.kind)
         }
         console.log("[BUSMON] opened bus=" + busIndex + " id=" + busId + " type=" + type
                     + " audioTaps=" + root.busMonitorAudioLabels.length
@@ -952,63 +960,11 @@ Item {
                                              ? String(root.busMonitorVideoLabel).trim() : ""
                                 return held !== "" ? held : busVideoLabel
                             }
-                            // ---- THE BUS STATUS: one fact, three states ----
                             readonly property string busStatus: {
-                                void root.modelsRev
-                                void root.devicesRev
-                                void LiveOutputService.inputRev
-                                void root.meterList.length
-                                if (!busCard)
-                                    return ""
-                                const b = BusListModel.getBus(index)
-                                const audio = b.routedAudioInputs !== undefined ? b.routedAudioInputs : []
-                                const video = b.routedVideoSources !== undefined ? b.routedVideoSources : []
-                                const wantsAudio = busType !== "video"
-                                const wantsVideo = busType !== "audio"
-                                const routedVideo = wantsVideo ? video.length : 0
-                                const routedAudio = wantsAudio ? audio : []
-                                if (routedVideo === 0 && routedAudio.length === 0)
-                                    return "none"
-                                let starved = false
-                                if (routedVideo > 0) {
-                                    const vkind = busVideoSource.kind !== undefined
-                                        ? String(busVideoSource.kind) : ""
-                                    if (LiveOutputService.inputAvailable(busVideoLabel, vkind)) {
-                                        if (LiveOutputService.inputDelivery(busVideoLabel, vkind) === "starved")
-                                            starved = true
-                                        else
-                                            return "connected"
-                                    }
-                                }
-                                for (const r of routedAudio) {
-                                    const data = AudioInputListModel.getInput(r)
-                                    if (!data)
-                                        continue
-                                    const label = data.sublabel !== undefined ? String(data.sublabel) : ""
-                                    if (LiveOutputService.inputAvailable(label, "audio")) {
-                                        if (LiveOutputService.inputDelivery(label, "audio") === "starved")
-                                            starved = true
-                                        else
-                                            return "connected"
-                                    }
-                                }
-                                // Routed, and the device is there — but a source the
-                                // app IS pulling from is handing nothing over.
-                                if (starved)
-                                    return "starved"
-                                // Routed, but every source it names is gone.
-                                return "offline"
+                                Deps.on(root.modelsRev)
+                                Deps.on(SourceHealth.rev)
+                                return busCard ? SourceHealth.bus(BusListModel.getBus(index)) : ""
                             }
-                            readonly property color busStatusColor: busStatus === "connected" ? Theme.success
-                                : (busStatus === "offline" || busStatus === "starved") ? Theme.warning
-                                : Theme.dangerLight
-                            readonly property string busStatusText: busStatus === "connected"
-                                ? qsTr("Bus connected")
-                                : busStatus === "offline"
-                                  ? qsTr("Bus connected · source not available")
-                                : busStatus === "starved"
-                                  ? qsTr("Bus connected · source is not delivering")
-                                  : qsTr("Bus not connected")
 
                             // ---- WHAT THE WINDOW SAYS ----------------
                             readonly property string previewFailure: {
@@ -1058,44 +1014,10 @@ Item {
                                         || (root.busMonitorAudioBusId !== card.busStableId
                                             && root.busMonitorVideoBusId !== card.busStableId))
                                     return [0, 0]
-                                const b = BusListModel.getBus(index)
-                                const mix = [0, 0]
-                                for (const r of b.routedAudioInputs) {
-                                    const data = AudioInputListModel.getInput(r)
-                                    if (!data || data.muted) continue
-                                    const s = root.meterSnapshot(data.sublabel)
-                                    if (!s || s.peaks === undefined || s.peaks.length === 0) continue
-                                    const sourceLevel = Math.max(0, Math.min(1, Number(data.level || 0) / 100))
-                                    for (let c = 0; c < 2; ++c) {
-                                        const sourceChannel = s.peaks.length === 1 ? 0 : c
-                                        if (sourceChannel >= s.peaks.length) continue
-                                        const gainChannel = s.peaks.length === 1 ? 0 : c
-                                        const gain = AudioInputListModel.channelGain(r, gainChannel)
-                                        const level = Math.max(0, Math.min(1, s.peaks[sourceChannel]))
-                                                     * gain * sourceLevel
-                                        if (level > mix[c]) mix[c] = level
-                                    }
-                                }
-                                // ...and a held MEDIA/NDI video source: its own stream meter (the file's sound).
-                                if (card.busMediaPlaying) {
-                                    const vs = card.busVideoSource
-                                    const sv = root.meterSnapshot(card.busVideoLabel)
-                                    if (vs && vs.muted !== true && sv && sv.peaks !== undefined && sv.peaks.length > 0) {
-                                        const srcLevel = Math.max(0, Math.min(1, Number(vs.level || 0) / 100))
-                                        for (let c = 0; c < 2; ++c) {
-                                            const sc = sv.peaks.length === 1 ? 0 : c
-                                            if (sc >= sv.peaks.length) continue
-                                            const g = VideoSourceListModel.channelGain(card.busVideoSourceIndex, sv.peaks.length === 1 ? 0 : c)
-                                            const lv = Math.max(0, Math.min(1, sv.peaks[sc])) * g * srcLevel
-                                            if (lv > mix[c]) mix[c] = lv
-                                        }
-                                    }
-                                }
-                                if (card.busMuted) return [0, 0]
-                                const busLevel = Math.max(0, Math.min(1, Number(b.level || 0) / 100))
-                                const sideL = BusListModel.channelGain(index, 0)
-                                const sideR = BusListModel.channelGain(index, 1)
-                                return [mix[0] * busLevel * sideL, mix[1] * busLevel * sideR]
+                                // THE BUS'S OWN SOUND, by the one rule (SoundLevels.busLevels = the engine's mix):
+                                // every routed source — microphone, media file, NDI feed — through its knobs, its
+                                // channel matrix and its fader, then the bus's fader, mute and L/R switches.
+                                return SoundLevels.busLevels(root.meterList, index)
                             }
                             readonly property bool healthy: {
                                 void root.modelsRev
@@ -1285,37 +1207,15 @@ Item {
                                     fit: LiveOutputService.mediaFit
                                     sizeToItem: false
                                 }
-                                Item {
-                                    id: busDot
+                                StatusDot {
                                     visible: busCard
                                     anchors.top: parent.top
                                     anchors.right: parent.right
                                     anchors.topMargin: 6
                                     anchors.rightMargin: 6
-                                    width: 10; height: 10
-
-                                    Rectangle {
-                                        anchors.centerIn: parent
-                                        width: 18; height: 18; radius: 9
-                                        color: "transparent"
-                                        border.width: 2
-                                        border.color: card.busStatusColor
-                                        opacity: 0.35
-                                    }
-                                    Rectangle {
-                                        anchors.centerIn: parent
-                                        width: 10; height: 10; radius: 5
-                                        color: card.busStatusColor
-                                    }
-                                    PositionHoverArea {
-                                        anchors.fill: parent
-                                        anchors.margins: -6
-                                        showCursor: false
-                                        clickEnabled: false
-                                        onEntered: TipService.show(card.busStatusText, busDot)
-                                        onExited: TipService.hide(busDot)
-                                    }
-                                    Component.onDestruction: TipService.forget(busDot)
+                                    halo: true
+                                    isBus: true
+                                    status: card.busStatus
                                 }
                                 Row {
                                     id: pillsRow

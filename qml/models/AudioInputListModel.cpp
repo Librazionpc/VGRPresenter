@@ -19,6 +19,8 @@
 #include <QJsonObject>
 
 #include <algorithm>
+#include <QFileInfo>
+
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -39,6 +41,10 @@ static void publishDeviceName(const AudioInputItem &item)
 // The one instance, for C++ AND QML — see the header for why this is eager.
 AudioInputListModel *AudioInputListModel::Instance()
 {
+    // Whichever object the QML engine made (it builds its own; create() is not used): C++ must write and read the
+    // one the screens show. Only before that exists is one made here.
+    if (s_instance)
+        return s_instance;
     static AudioInputListModel s;
     return &s;
 }
@@ -214,6 +220,8 @@ AudioInputListModel::AudioInputListModel(QObject *parent)
                "a second AudioInputListModel was constructed — Instance() "
                "would silently rebind and every C++ reader would hold the "
                "wrong one");
+    if (s_instance && s_instance != this)
+        s_instance->deactivate();   // one made for C++ before the engine's: it stops writing
     s_instance = this;
     for (int attempt = 0; attempt < 20; ++attempt) {
         QTimer::singleShot(attempt == 0 ? 0 : 100, this, [this]() {
@@ -433,6 +441,7 @@ void AudioInputListModel::setKind(int index, const QString &kind)
     const QModelIndex changed = this->index(index);
     emit dataChanged(changed, changed, { KindRole });
     scheduleSave();
+    pushEffectsOffThread(index);   // what the node plays (soundKind / soundSource) moved with it
 }
 
 void AudioInputListModel::setSublabel(int index, const QString &sublabel)
@@ -447,6 +456,7 @@ void AudioInputListModel::setSublabel(int index, const QString &sublabel)
     const QModelIndex changed = this->index(index);
     emit dataChanged(changed, changed, { SublabelRole });
     scheduleSave();
+    pushEffectsOffThread(index);   // the feed / file it plays moved with it
 }
 
 QString AudioInputListModel::pickAudioFile() const
@@ -511,8 +521,16 @@ void AudioInputListModel::pushEffectsOffThread(int index)
     const int delayMs = item.delayMs;
     const QList<qreal> channelGains = item.channelGains;
     const QList<AudioEffect> effects = item.effects;
+    const int channelMatrix = item.channelMatrix;
+    // THE SHARED SOUND PATH: what the source's sound is when it is not a capture device — an NDI feed or a media
+    // file. The audio engine opens it through SourceSound when the source's bus plays, exactly as for an NDI /
+    // media VIDEO source (VideoSourceListModel); a device row leaves both empty and is captured by device name.
+    const std::string soundKind = (item.kind == QLatin1String("media") || item.kind == QLatin1String("ndi"))
+        ? item.kind.toStdString() : std::string();
+    const QString soundSourceQ = soundKind.empty() ? QString() : item.sublabel.trimmed();
 
-    vgr::EngineWorker::instance().runOffThread([node, level, muted, delayMs, channelGains, effects] {
+    vgr::EngineWorker::instance().runOffThread([node, level, muted, delayMs, channelGains, effects,
+                                                channelMatrix, soundKind, soundSourceQ] {
         const std::string nodeStd = node.toStdString();
         auto &graph = bps::production::ProductionEngine::Instance().Graph();
         // Unrouted source: its node is never created (nodes appear with the
@@ -539,6 +557,14 @@ void AudioInputListModel::pushEffectsOffThread(int index)
         }
 
         (void)graph.SetMeta(nodeStd, bps::production::kDelayMeta, std::to_string(delayMs));
+        // The Routing… matrix ("" = the default; the mixer's ChannelMatrixFor).
+        (void)graph.SetMeta(nodeStd, "uiChannelMatrix",
+                            channelMatrix < 0 ? std::string() : std::to_string(channelMatrix));
+        // (a media row whose pick is not a file yet — "Select Playlist…" — names nothing to open)
+        const bool named = soundKind == "ndi" ? !soundSourceQ.isEmpty()
+                         : soundKind == "media" && QFileInfo(soundSourceQ).isFile();
+        (void)graph.SetMeta(nodeStd, "soundKind", named ? soundKind : std::string());
+        (void)graph.SetMeta(nodeStd, "soundSource", named ? soundSourceQ.toStdString() : std::string());
 
         // ---- Processing chain: rebuilt from the rack on every write ---------
         writeProcessing(graph, nodeStd, effects);
@@ -653,6 +679,25 @@ bool AudioInputListModel::writeChannelTrim(int index, int channel, qreal trim)
                                         channeltrim::closed());
 }
 
+int AudioInputListModel::channelMatrix(int index) const
+{
+    if (index < 0 || index >= m_inputs.size())
+        return -1;
+    return m_inputs[index].channelMatrix;
+}
+
+void AudioInputListModel::setChannelMatrix(int index, int matrix)
+{
+    if (index < 0 || index >= m_inputs.size())
+        return;
+    const int value = std::clamp(matrix, -1, 15);
+    if (m_inputs[index].channelMatrix == value)
+        return;
+    m_inputs[index].channelMatrix = value;
+    scheduleSave();
+    pushEffectsOffThread(index);   // the node's meta (gains, delay, matrix) is written there
+}
+
 qreal AudioInputListModel::channelGain(int index, int channel) const
 {
     if (index < 0 || index >= m_inputs.size() || channel < 0)
@@ -703,6 +748,7 @@ QString AudioInputListModel::serializeRoster() const
             { "trims", trims },
             { "routingAuto", it.routingAuto },
             { "routes", routes },
+            { "channelMatrix", it.channelMatrix },
             { "effects", effectsToJson(it.effects) },
         });
     }
@@ -772,6 +818,7 @@ int AudioInputListModel::restoreRoster()
         for (const QJsonValue &t : o.value(QStringLiteral("trims")).toArray())
             it.channelTrims.append(std::clamp(t.toDouble(0.0), 0.0, 1.0));
         it.routingAuto = o.value(QStringLiteral("routingAuto")).toBool();
+        it.channelMatrix = std::clamp(o.value(QStringLiteral("channelMatrix")).toInt(-1), -1, 15);
         for (const QJsonValue &cell : o.value(QStringLiteral("routes")).toArray()) {
             QList<int> buses;
             for (const QJsonValue &b : cell.toArray()) buses.append(b.toInt());
@@ -1034,6 +1081,7 @@ QVariantMap AudioInputListModel::getInput(int index) const
         { "channelTrims", trims },
         { "routingAuto", item.routingAuto },
         { "routing", routingVariant(item.channelRoutes) },
+        { "channelMatrix", item.channelMatrix },
         { "effects", effects },
     };
 }

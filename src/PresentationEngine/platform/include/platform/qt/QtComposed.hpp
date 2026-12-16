@@ -5,47 +5,45 @@
 #include "platform/INetwork.hpp"
 #include "platform/INotifications.hpp"
 
+class QRhi;
+
 namespace bps::platform {
 
 // QT FIRST, NATIVE FOR THE REMAINDER.
 //
 // These four services used to exist once per OS (Windows IP Helper / Linux /proc + sysfs / macOS
 // getifaddrs + AF_LINK; three notification mechanisms; three input enumerators; three environment
-// readers). Qt answers most of each question identically on every OS, so the answer now comes from ONE
-// Qt implementation, and the per-OS class (passed in as `native`) is asked only for what Qt cannot say:
+// readers). Qt answers each question identically on every OS, so the answer now comes from ONE Qt
+// implementation; a per-OS piece is left only where Qt has no API:
 //
-//   QtNetwork         adapters, MACs, addresses, hostname, internet reachability      <- QNetworkInterface
-//                     default gateway, DNS servers, firewall rule, proxy from the env  <- native
+//   QtNetwork         adapters, MACs, addresses, hostname, reachability, proxy         <- QNetworkInterface
+//                     the firewall rule NDI needs                                      <- IFirewall (Windows, Linux)
+//                     (gateway and DNS servers are not read: nothing in the app needs them)
 //   QtEnvironment     OS name/version/arch, hostname, user, locale, time zone, cores    <- QSysInfo, QLocale
-//                     CPU model, GPU name, total RAM, OS build id                       <- native
-//   QtInput           keyboards, mice, touch, pen (with Qt's own names)                 <- QInputDevice
-//                     gamepads and /dev/input device nodes                              <- native
-//   QtNotifications   the desktop notification                                          <- the platform theme's tray icon
-//                     (toast / Notification Center / freedesktop)  — native when the theme has no tray
-//
-// If Qt has nothing to say (no GUI application yet, an empty list) the native answer is returned
-// unchanged, so a service never reports LESS than it did before.
+//                     GPU name (the adapter that draws)                                 <- QRhiDriverInfo
+//                     CPU model, every GPU, VRAM, total RAM, OS build id               <- native (`native`)
+//   QtInput           keyboards, mice, touch, pen (with Qt's own names)                 <- QInputDevice alone
+//   QtNotifications   the desktop notification (toast / Notification Center /           <- the platform theme's
+//                     freedesktop)                                                          tray icon alone
 
 class QtNetwork final : public INetwork {
 public:
-    explicit QtNetwork(INetwork& native) : native_(native) {}
+    // `firewall`: the OS firewall adapter (Windows, Linux); none on macOS, where the rules belong to the OS.
+    explicit QtNetwork(IFirewall* firewall = nullptr) : firewall_(firewall) {}
     std::string Hostname() const override;
     std::vector<NetworkAdapterInfo> Adapters() const override;
     Result<std::string> IpAddress() const override;
     Result<bool> InternetAvailable() const override;
-    Result<std::string> Gateway() const override { return native_.Gateway(); }
-    std::vector<std::string> DnsServers() const override { return native_.DnsServers(); }
-    std::string Proxy() const override { return native_.Proxy(); }
-    FirewallAccess ProbeInboundAccess(const std::string& appPath, const std::string& ruleName) const override {
-        return native_.ProbeInboundAccess(appPath, ruleName);
-    }
+    // Qt has no default-route or resolver API, and nothing in the app needs either: not read on any OS.
+    Result<std::string> Gateway() const override;
+    std::vector<std::string> DnsServers() const override { return {}; }
+    std::string Proxy() const override;   // https_proxy / http_proxy / all_proxy, read by Qt on every OS
+    FirewallAccess ProbeInboundAccess(const std::string& appPath, const std::string& ruleName) const override;
     FirewallRequestOutcome RequestInboundAccess(const std::string& appPath, const std::string& ruleName,
-                                                const std::string& description, std::string* diag) override {
-        return native_.RequestInboundAccess(appPath, ruleName, description, diag);
-    }
+                                                const std::string& description, std::string* diag) override;
 
 private:
-    INetwork& native_;
+    IFirewall* firewall_;
 };
 
 class QtEnvironment final : public IEnvironment {
@@ -53,29 +51,32 @@ public:
     explicit QtEnvironment(IEnvironment& native) : native_(native) {}
     EnvironmentInfo Current() const override;
 
+    // The GPU name on every OS: Qt's renderer (QRhiDriverInfo::deviceName of the main window, published once its
+    // scene graph is up) names the adapter that actually draws. Until then — and with Qt Quick's software
+    // backend, which has no QRhi — the OS reader's name stands. Process-wide; any thread.
+    static void SetRendererGpuName(const std::string& name);
+    static std::string RendererGpuName();
+    // QRhiDriverInfo::deviceName of `rhi`, trimmed ("" for none). Here, not in the caller, because QRhi's header
+    // is Qt's semi-private GUI API, which only the engine links. Call on the thread that owns `rhi`.
+    static std::string GpuNameOf(QRhi* rhi);
+
 private:
     IEnvironment& native_;
 };
 
+// Qt's input-device list is the whole answer on every OS (no native lister is left).
 class QtInput final : public IInput {
 public:
-    explicit QtInput(IInput& native) : native_(native) {}
     std::vector<InputDeviceInfo> Enumerate() const override;
     bool HasKeyboard() const override;
     bool HasPointer() const override;
-
-private:
-    IInput& native_;
 };
 
+// The platform theme's tray message on every OS (no native fallback is left: notify-send went with Linux's).
 class QtNotifications final : public INotifications {
 public:
-    explicit QtNotifications(INotifications& native) : native_(native) {}
     bool Supported() const override;
     Result<void> Show(std::string_view title, std::string_view body) override;
-
-private:
-    INotifications& native_;
 };
 
 } // namespace bps::platform

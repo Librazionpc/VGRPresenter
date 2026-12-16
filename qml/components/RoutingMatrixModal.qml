@@ -12,6 +12,19 @@ ModalCard {
     // Consumer-bound revision of BusListModel (modelsRev) — the buses
     // list re-reads through it.
     property int busRev: 0
+    // ---- CHANNELS: which of the source's channels feed which side (the mixer's ChannelMatrixFor) ----
+    // Bits: 1 = ch1→L, 2 = ch1→R, 4 = ch2→L, 8 = ch2→R; -1 = the default (mono in both ears, stereo straight).
+    property int matrix: -1
+    // What the source SENDS right now (1 = mono): channel 2's row is shown greyed and inert for a mono source.
+    property int sourceChannels: 2
+    // The bus Patch section (audio inputs patch each channel to buses; a video source is routed whole).
+    property bool showPatch: true
+    readonly property int shownMatrix: root.matrix >= 0 ? root.matrix
+        : (root.sourceChannels === 1 ? 0x3 : 0x9)
+    function toggleMatrix(sourceChannel, side) {
+        const bit = 1 << (sourceChannel * 2 + side)
+        root.matrix = root.shownMatrix ^ bit
+    }
 
     readonly property var busList: {
         root.busRev
@@ -30,14 +43,105 @@ ModalCard {
     cancelText: qsTr("Discard")
 
     // { channelIndex: [busIndex, ...] } — the consumer writes this back
-    // wherever its state lives (model row or Add-dialog buffer).
-    signal applied(bool autoRoute, var routes)
+    // wherever its state lives (model row or Add-dialog buffer) — and the channel matrix beside it.
+    signal applied(bool autoRoute, var routes, int matrix)
 
     onAccepted: {
-        root.applied(root.autoRoute, root.routes)
+        root.applied(root.autoRoute, root.routes, root.matrix)
         root.close()
     }
     onCancelled: root.close()
+
+    FormSection {
+        width: parent.width
+        title: qsTr("Channels")
+        bodySpacing: Theme.space3
+
+        Text {
+            width: parent.width
+            text: root.sourceChannels === 1
+                  ? qsTr("This source sends one channel (mono). Choose which side of the mix it plays on.")
+                  : qsTr("Click a cell to send that channel to the side — copy one channel to both, swap, or drop one.")
+            color: Theme.textMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.textXs
+            wrapMode: Text.WordWrap
+        }
+
+        Row {
+            spacing: 18
+
+            Column {
+                spacing: 4
+                Row {
+                    spacing: 4
+                    Item { width: 84; height: 22 }
+                    Repeater {
+                        model: [qsTr("L"), qsTr("R")]
+                        delegate: Text {
+                            required property string modelData
+                            width: 40; height: 22
+                            text: modelData
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+                Repeater {
+                    model: 2
+                    delegate: Row {
+                        id: srcRow
+                        required property int index
+                        // Channel 2 of a mono source does not exist: shown, greyed, inert.
+                        readonly property bool absent: srcRow.index >= root.sourceChannels
+                        spacing: 4
+                        opacity: srcRow.absent ? 0.35 : 1
+                        Text {
+                            width: 84; height: 34
+                            text: qsTr("Channel %1").arg(srcRow.index + 1)
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.textSm
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        Repeater {
+                            model: 2
+                            delegate: Rectangle {
+                                id: mCell
+                                required property int index
+                                readonly property bool on: !srcRow.absent
+                                    && (root.shownMatrix & (1 << (srcRow.index * 2 + mCell.index))) !== 0
+                                objectName: "selfTestChannelMatrix_" + srcRow.index + "_" + mCell.index
+                                width: 40; height: 34; radius: 2
+                                color: mCell.on ? Theme.info : Theme.inset
+                                border.width: 1
+                                border.color: Theme.border
+                                Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    anchors.margins: -2
+                                    enabled: !srcRow.absent
+                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: root.toggleMatrix(srcRow.index, mCell.index)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            AppButton {
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Default")
+                variant: "secondary"
+                enabled: root.matrix >= 0
+                onClicked: root.matrix = -1
+            }
+        }
+    }
 
     function toggle(channel, bus) {
         if (root.autoRoute) return
@@ -53,6 +157,7 @@ ModalCard {
 
     FormSection {
         width: parent.width
+        visible: root.showPatch
         title: qsTr("Patch")
         bodySpacing: Theme.space4
 

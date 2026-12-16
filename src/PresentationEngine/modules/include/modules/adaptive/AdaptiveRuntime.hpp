@@ -65,6 +65,9 @@ public:
 
     // --- Hardware & capabilities ---
     const HardwareInfo& Hardware() const;
+    // Re-read the hardware view after something outside the event bus changed what the platform reports (the
+    // renderer naming the GPU it draws with). The same refresh a monitor connect does; call it off the GUI thread.
+    void HardwareChanged(const std::string& reason);
     bool Supports(Capability c) const;
     std::vector<Capability> Capabilities() const;
 

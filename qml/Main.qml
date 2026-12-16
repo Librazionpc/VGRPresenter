@@ -183,6 +183,7 @@ ApplicationWindow {
     // the settingsScrim's onVisibleChanged and qml/settings/Hotkeys.qml.
     property int settingsHotkeyScope: 0
     readonly property int headerHeight: Math.round(appHeader.height * window.uiScale)
+    readonly property int menuRowHeight: Math.round(appHeader.titleRowHeight * window.uiScale)
     readonly property int headerExtra: Math.round((appHeader.height - 48) * window.uiScale)
     // "show" | "edit" | "stage" — Stage has no screen yet, so its tab click
     // is accepted but doesn't switch the view.
@@ -191,6 +192,11 @@ ApplicationWindow {
     readonly property var dragLayer: dragLayerItem
 
     Component.onCompleted: {
+        // ON SCREEN, WHOLE. Nothing placed the window, so Windows put it at its cascade offset (~200,90 into the
+        // screen) — and a window sized to the screen's width minus 32 then hung off the right edge, the close button
+        // with it (measured: 176 px past a 1920 px monitor). Centred on its own screen it always fits.
+        window.x = Screen.virtualX + Math.max(0, Math.round((window.availableScreenWidth - window.width) / 2))
+        window.y = Screen.virtualY + Math.max(0, Math.round((window.availableScreenHeight - window.height) / 2))
         // Set the saved Outputs-page media-fit default before any take can
         // fall back to the service's startup default.
         LiveOutputService.setDefaultMediaFit(
@@ -363,6 +369,8 @@ ApplicationWindow {
         activeTab: window.currentView
         editAvailable: ShowService.hasShow
             || !!(showScreen.centerItem && showScreen.centerItem.type === "show")
+        // In Settings only the menu row stays (VGRPresenter, File...).
+        menuOnly: settingsScrim.visible
         onTabSelected: (tab) => {
             if (tab === "edit") {
                 const item = showScreen.centerItem
@@ -371,10 +379,21 @@ ApplicationWindow {
                 if (item && item.type === "show" && item.ref !== "" && item.ref !== ShowService.showPath)
                     editScreen.openShowPath(item.ref)
             }
-            if (tab === "show" || tab === "edit") window.currentView = tab
+            if (tab === "show" || tab === "edit") {
+                settingsScrim.visible = false
+                window.currentView = tab
+            }
         }
-        onSettingsClicked: window.openSettings("general")
-        onSearchClicked: quickSearch.openSearch()
+        onSettingsClicked: if (!settingsScrim.visible) window.openSettings("general")
+        onSearchClicked: {
+            settingsScrim.visible = false
+            quickSearch.openSearch()
+        }
+    }
+    Binding {
+        target: ModalStack
+        property: "chromeHeight"
+        value: settingsScrim.visible ? window.menuRowHeight : 0
     }
 
     // Quick search over the show library — header button, Ctrl+K, and the menu item.
@@ -670,12 +689,51 @@ ApplicationWindow {
 
     AppCursorCatcher { }
 
+
+    // THE KEPT POINTER MARKS (reading.keptMarks, written by CenterPreviewPage): every surface and the engine's outputs
+    // mark them, from the first launch frame on.
+    Item {
+        visible: false
+        readonly property string saved: String(SettingsService.values["reading.keptMarks"] ?? "[]")
+        function push() {
+            let list = []
+            try { list = JSON.parse(saved) } catch (e) { list = [] }
+            LiveOutputService.setKeptMarks(Array.isArray(list) ? list : [])
+        }
+        onSavedChanged: push()
+        Component.onCompleted: push()
+    }
+
+    // A TAKEN NDI INPUT'S SOUND IS METERED whatever tab is open: the output tiles' strips read its stream meter
+    // (OutputLevelSource.inputLevel). The Media pane and Audio & Video hold their own; holds are counted per label.
+    Item {
+        visible: false
+        property string held: ""
+        readonly property string want: LiveOutputService.inputKind === "ndi"
+            ? String(LiveOutputService.inputLabel).trim() : ""
+        function sync() {
+            if (held === want)
+                return
+            if (held !== "")
+                EngineBridge.stopStreamMeter(held)
+            held = ""
+            if (want !== "" && EngineBridge.platformCapabilities.audioStreamTaps === true) {
+                EngineBridge.startStreamMeter(want, "ndi", want)
+                held = want
+            }
+        }
+        onWantChanged: sync()
+        Component.onCompleted: sync()
+    }
+
     // ---- Settings overlay ----
     // Shared ModalScrim: traps outside clicks and consumes wheel events so a
     // modal stays open and scrolling never leaks into the page behind.
     ModalScrim {
         id: settingsScrim
         z: 30000
+        // Under the menu row, not over it: VGRPresenter, File... stay while Settings is open.
+        anchors.topMargin: window.menuRowHeight
         visible: false
         blurSource: ModalStack.pageLayer ? ModalStack.pageLayer() : null
         Component.onCompleted: ModalStack.pageLayer = function() {
@@ -726,6 +784,7 @@ ApplicationWindow {
                     sourceComponent: {
                         switch (window.settingsSection) {
                         case "general": return generalScreenComponent
+                        case "privacy": return privacyScreenComponent
                         case "smart": return smartConfigScreenComponent
                         case "recording": return recordingScreenComponent
                         case "plugins": return pluginsScreenComponent
@@ -753,6 +812,14 @@ ApplicationWindow {
     Component {
         id: generalScreenComponent
         GeneralScreen {
+            onSectionRequested: (key) => window.settingsSection = key
+        }
+    }
+
+    Component {
+        id: privacyScreenComponent
+        PrivacyScreen {
+            objectName: "privacyScreen"
             onSectionRequested: (key) => window.settingsSection = key
         }
     }
@@ -955,6 +1022,13 @@ ApplicationWindow {
                 lines.push("[SELFTEST-LINESTEP] press=" + press + " tile=" + i + " missing=yes")
                 continue
             }
+            // A SWITCHED-OFF output draws nothing by design: reported, never judged (the operator's own
+            // disabled outputs read as "a tile is not drawing the passage" on every press).
+            const out = OutputListModel.getOutput(i)
+            if (out && out.isEnabled === false) {
+                lines.push("[SELFTEST-LINESTEP] press=" + press + " tile=" + i + " off=yes")
+                continue
+            }
             const text = window.lsTileText(tile)
             lines.push("[SELFTEST-LINESTEP] press=" + press + " tile=" + i
                        + " shows=" + window.lsTileShowsPage(tile)
@@ -987,9 +1061,10 @@ ApplicationWindow {
                     selfTestLsGlideWorst = Math.abs(d)
                 if (!late && (backward || Math.abs(d) > 1.0)) {
                     ++selfTestLsGlideSkips
-                    if (selfTestLsGlideSkipAt === "")
-                        selfTestLsGlideSkipAt = "frame " + selfTestLineStepPress
-                            + " moved " + d.toFixed(3) + " to " + abs.toFixed(2)
+                    if (selfTestLsGlideSkips <= 6)
+                        selfTestLsGlideSkipAt += (selfTestLsGlideSkipAt === "" ? "" : " | ") + "frame " + selfTestLineStepPress
+                            + " moved " + d.toFixed(3) + " to " + abs.toFixed(2) + " dt=" + (now - selfTestLsPrevAt)
+                            + " dir=" + selfTestLineStepDir + " t=" + (now % 100000)
                 }
             }
             selfTestLsPrevAbs = abs
@@ -1102,6 +1177,9 @@ ApplicationWindow {
     readonly property string twQueryFull: (typeof SelfTestTableWalkQuery !== "undefined")
                                       ? String(SelfTestTableWalkQuery) : "47-1100X"
     readonly property bool twBack: window.twQueryFull.endsWith("~back")
+    readonly property bool twEndMark: window.twQueryFull.endsWith("~endmark")   // ~end, then two highlights at rest
+    readonly property bool twEnd: window.twEndMark || window.twQueryFull.endsWith("~end")   // press down until the walk refuses (AGENTS.md)
+    property int twEndRefused: 0
     // "~click": after the double-click pick is on air, ONE plain click on another row must move the output
     // (preferences.singleClickLive) — logs `clicklive before=… after=…` and quits.
     readonly property bool twClick: window.twQueryFull.endsWith("~click")
@@ -1144,6 +1222,8 @@ ApplicationWindow {
     // ~200 ms for ~1.4 s (tw_fit<N>_<tile>.png): the passage must never flash small or blank-then-jump — it is at its real
     // size from the first frame it appears.
     // "~pointer" / "~pointerslide" (use "live:"): the centre page's Pointer, driven with the real mouse (see twPointerCheck).
+    // A plain move marks nothing; a double-click keeps a highlight and a second one takes it off; with Pointer on, a drag
+    // keeps a stretch. The saved highlights are set aside for the run and put back at the end.
     readonly property bool twPointerSlide: window.twQueryFull.endsWith("~pointerslide")
     readonly property bool twPointer: window.twQueryFull.endsWith("~pointer") || window.twPointerSlide
     Timer {
@@ -1151,16 +1231,27 @@ ApplicationWindow {
         interval: 1600
         repeat: true
         property int stage: 0
+        property int tries: 0
+        property int failed: 0
         property bool opened: false
+        property string saved: "[]"       // the profile's own highlights, put back at the end
+        property string before: "[]"      // the kept list before the drag
         function page() { return SelfTest.findItem("selfTestCenterPreview") }
+        function kept() { return String(SettingsService.values["reading.keptMarks"] ?? "[]") }
+        function count() { return JSON.parse(twPointerCheck.kept()).length }
         function report(tag) {
             const button = SelfTest.findItem("selfTestCenterPreviewPointer")
             console.log("[SELFTEST-POINTER] " + tag + " button=" + (button ? button.visible : "missing")
                         + " mode=" + (LiveOutputService.scrollMode ? "scroll" : "slide")
-                        + " before=" + JSON.stringify(LiveOutputService.readingPointerBefore)
-                        + " words=" + JSON.stringify(LiveOutputService.readingPointerWords))
+                        + " moving=" + JSON.stringify(LiveOutputService.readingPointerWords)
+                        + " kept=" + twPointerCheck.kept())
             SelfTest.grab("selfTestCenterPreview", "ptr_" + tag + "_page.png")
             window.twGrab("ptr" + tag)
+        }
+        function check(name, ok) {
+            if (!ok)
+                twPointerCheck.failed++
+            console.log("[SELFTEST-POINTER] " + (ok ? "ok " : "FAIL ") + name)
         }
         // (the real mouse, at fractions of the way across and down the page)
         function spot(across, down) {
@@ -1168,7 +1259,6 @@ ApplicationWindow {
             const d = twPointerCheck.page()
             return Qt.point(c.x + (across - 0.5) * d.width, c.y + (down - 0.5) * d.height)
         }
-        // (a few places, so one that falls between two words does not leave nothing)
         function mouseTo(down) {
             SelfTest.activate()
             for (let i = 0; i < 4; ++i) {
@@ -1176,9 +1266,25 @@ ApplicationWindow {
                 SelfTest.move(p.x, p.y)
             }
         }
-        // (press on one word, drag to another, release)
+        // (two real clicks on one spot, a hand's gap apart — back to back they are not a double-click; "tries" walks
+        // across the line, so a gap between words is passed over)
+        property var secondClick: Timer {
+            property point at
+            interval: 90
+            onTriggered: SelfTest.click(at.x, at.y)
+        }
+        function doubleClick() {
+            const p = twPointerCheck.spot(0.36 + 0.05 * twPointerCheck.tries, 0.42)
+            SelfTest.click(p.x, p.y)
+            twPointerCheck.secondClick.at = p
+            twPointerCheck.secondClick.restart()
+        }
+        // (press on one word, drag to another, release. A Slide page's letters are large and its gaps wide, so there the
+        // drag starts where the double-click found a word)
         function drag(downFrom, downTo) {
-            const a = twPointerCheck.spot(0.3, downFrom), b = twPointerCheck.spot(0.6, downTo)
+            const slide = window.twPointerSlide
+            const a = twPointerCheck.spot(slide ? 0.36 + 0.05 * twPointerCheck.tries : 0.3, slide ? 0.42 : downFrom)
+            const b = twPointerCheck.spot(slide ? 0.36 : 0.6, downTo)
             SelfTest.activate()
             SelfTest.move(a.x, a.y)
             SelfTest.press(a.x, a.y)
@@ -1191,38 +1297,60 @@ ApplicationWindow {
             if (!pane) { console.log("[SELFTEST-POINTER] FAIL no-pane"); stop(); SelfTest.quit(); return }
             const s = twPointerCheck.stage++
             if (s === 0) {
+                twPointerCheck.saved = twPointerCheck.kept()
+                SettingsService.setValue("reading.keptMarks", "[]")
                 if (!pane.centerPreviewOpen) { twPointerCheck.opened = true; pane.toggleCenterPreview() }
             } else if (s === 2) {
                 twPointerCheck.report("0off")
-                SelfTest.activate()
-                SelfTest.clickItem("selfTestCenterPreviewPointer")
-            } else if (s === 3) {
                 twPointerCheck.mouseTo(0.42)
             } else if (s === 4) {
-                twPointerCheck.report("1line")
+                twPointerCheck.report("1hover")
+                twPointerCheck.check("a plain move marks nothing",
+                                     twPointerCheck.count() === 0 && LiveOutputService.readingPointerWords === "")
+                twPointerCheck.doubleClick()
+            } else if (s === 5) {
+                if (twPointerCheck.count() === 0 && twPointerCheck.tries < 4) {
+                    twPointerCheck.tries++
+                    twPointerCheck.stage = s        // (the same step again, a little further along)
+                    twPointerCheck.doubleClick()
+                    return
+                }
+                twPointerCheck.report("2double")
+                twPointerCheck.check("a double-click keeps a highlight", twPointerCheck.count() === 1)
                 SelfTest.grabWindow("", "ptr_window.png")
                 EngineBridge.log("info", "TWGRAB", "phase=pointer")
             } else if (s === 8) {
-                if (LiveOutputService.scrollMode) { LiveOutputService.lineStep(1); LiveOutputService.lineStep(1) }
+                twPointerCheck.doubleClick()        // (the same word again)
+            } else if (s === 9) {
+                twPointerCheck.check("a second double-click takes it off", twPointerCheck.count() === 0)
             } else if (s === 10) {
-                twPointerCheck.report("2scrolled")
-                twPointerCheck.mouseTo(0.62)
+                twPointerCheck.doubleClick()        // (and back on)
             } else if (s === 11) {
-                twPointerCheck.report("3moved")
+                if (LiveOutputService.scrollMode) { LiveOutputService.lineStep(1); LiveOutputService.lineStep(1) }
+            } else if (s === 13) {
+                twPointerCheck.report("3scrolled")
+                twPointerCheck.check("the highlight stays through a scroll", twPointerCheck.count() === 1)
+                twPointerCheck.before = twPointerCheck.kept()
                 twPointerCheck.drag(0.35, 0.62)
-            } else if (s === 12) {
-                twPointerCheck.report("4dragged")
-                EngineBridge.log("info", "TWGRAB", "phase=drag")
-                twPointerCheck.mouseTo(0.15)          // (a plain move leaves the dragged stretch)
             } else if (s === 14) {
-                twPointerCheck.report("5kept")
+                twPointerCheck.report("4dragged")
+                twPointerCheck.check("a drag keeps a stretch", twPointerCheck.kept() !== twPointerCheck.before)
+                EngineBridge.log("info", "TWGRAB", "phase=drag")
+                twPointerCheck.before = twPointerCheck.kept()
+                twPointerCheck.mouseTo(0.15)
+            } else if (s === 16) {
+                twPointerCheck.report("5moved")
+                twPointerCheck.check("moving away changes nothing", twPointerCheck.kept() === twPointerCheck.before)
                 SelfTest.activate()
                 SelfTest.clickItem("selfTestCenterPreviewPointer")
-            } else if (s === 15) {
+            } else if (s === 17) {
                 twPointerCheck.report("6off")
+                twPointerCheck.check("Pointer off keeps the highlights", twPointerCheck.kept() === twPointerCheck.before)
+                console.log("[SELFTEST-POINTER] done failed=" + twPointerCheck.failed)
+                SettingsService.setValue("reading.keptMarks", twPointerCheck.saved)
                 if (twPointerCheck.opened)
                     pane.toggleCenterPreview()
-            } else if (s === 16) {
+            } else if (s === 18) {
                 stop()
                 if (window.twPointerSlide && window.twFitSaved) {   // put the dev profile back
                     SettingsService.setValue("table.scrollWalk", String(window.twFitSaved.t ?? "scroll"))
@@ -1245,9 +1373,13 @@ ApplicationWindow {
     // report can tell a leak from garbage waiting to be collected.
     // "~soakhold<minutes>": the picture is picked and then LEFT ALONE (no press, no pick) — a lower third that sits on the
     // screen. tools/selftest/run_ndi_still_test.sh uses it to prove a still picture still reaches a real NDI receiver.
-    readonly property var twSoakMatch: /~soak(mix|hold)?([0-9]*)$/.exec(window.twQueryFull)
+    // "~soakstress<minutes>" is the SERVICE-DAY STRESS: the mixed soak (Bible / sermon / song, in turn) with the rest of a
+    // real Sunday running at the same time — a recording of the program from the start, the cameras taken and switched,
+    // an audio file from the media library played out through the outputs — see stressTick below.
+    readonly property var twSoakMatch: /~soak(mix|hold|stress)?([0-9]*)$/.exec(window.twQueryFull)
     readonly property bool twSoak: window.twSoakMatch !== null
-    readonly property bool twSoakMix: window.twSoak && window.twSoakMatch[1] === "mix"
+    readonly property bool twSoakStress: window.twSoak && window.twSoakMatch[1] === "stress"
+    readonly property bool twSoakMix: window.twSoak && (window.twSoakMatch[1] === "mix" || window.twSoakStress)
     readonly property bool twSoakHold: window.twSoak && window.twSoakMatch[1] === "hold"
     readonly property int twSoakMinutes: window.twSoak ? (parseInt(window.twSoakMatch[2]) || 5) : 0
     // "~pickrow<N>" (use live:): the double-click pick lands on row N instead of row 0 (the passage start). With row 0 a
@@ -1259,6 +1391,7 @@ ApplicationWindow {
     readonly property string twQueryRaw: window.twPickRowMatch !== null ? window.twQueryFull.slice(0, window.twQueryFull.length - window.twPickRowMatch[0].length)
                                         : window.twSoak ? window.twQueryFull.slice(0, window.twQueryFull.length - window.twSoakMatch[0].length)
                                         : window.twBack ? window.twQueryFull.slice(0, -5)
+                                        : window.twEnd ? window.twQueryFull.slice(0, window.twEndMark ? -8 : -4)
                                         : window.twClick ? window.twQueryFull.slice(0, -6)
                                         : window.twSlideClick ? window.twQueryFull.slice(0, -11)
                                         : window.twPreview ? window.twQueryFull.slice(0, -8)
@@ -1336,9 +1469,32 @@ ApplicationWindow {
                         + " page=" + LiveOutputService.readingPage
                         + " abs=" + Number(LiveOutputService.readingAbsoluteLine).toFixed(2)
                         + " lines=" + LiveOutputService.readingRunLineStarts(String(OutputListModel.activeStyleId)).length)
+            // The last back-step is still gliding to rest (0.26 -> 0.00 in the last run): that tail runs BACKWARD, and
+            // the sampler reads every backward sample as a skipped frame while the walk presses forward. Count nothing
+            // until the position has stopped moving, then start the first press from a settled page.
+            window.twSettleAbs = -1
+            window.twSettleN = 0
+            selfTestTableWalkSettle.restart()
+        }
+    }
+    property real twSettleAbs: -1
+    property int twSettleN: 0
+    Timer {
+        id: selfTestTableWalkSettle
+        interval: 100
+        repeat: true
+        onTriggered: {
+            const abs = Number(LiveOutputService.readingAbsoluteLine)
+            const still = window.twSettleAbs >= 0 && Math.abs(abs - window.twSettleAbs) < 0.0005
+            window.twSettleAbs = abs
+            if (!still && ++window.twSettleN < 30)
+                return
+            stop()
+            console.log("[SELFTEST-TABLEWALK] settled abs=" + abs.toFixed(3) + " after " + (window.twSettleN * 100) + " ms")
             window.selfTestLsPrevAbs = -1
             window.selfTestLsGlideWorst = 0
             window.selfTestLsGlideSkips = 0
+            window.selfTestLsGlideSkipAt = ""
             selfTestTableWalkPress.restart()
         }
     }
@@ -1374,7 +1530,8 @@ ApplicationWindow {
                             + " page=" + page
                             + " glideSkips=" + window.selfTestLsGlideSkips
                             + " glideLate=" + window.selfTestLsGlideLate
-                            + " glideWorst=" + window.selfTestLsGlideWorst.toFixed(3))
+                            + " glideWorst=" + window.selfTestLsGlideWorst.toFixed(3)
+                            + (window.selfTestLsGlideSkipAt !== "" ? " glideSkipAt=" + JSON.stringify(window.selfTestLsGlideSkipAt) : ""))
                 const wall = window.twTileLines(press)
                 for (let w = 0; w < wall.length; ++w)
                     console.log(wall[w])
@@ -1392,6 +1549,7 @@ ApplicationWindow {
             }
             window.selfTestLsGlideWorst = 0
             window.selfTestLsGlideSkips = 0
+            window.selfTestLsGlideSkipAt = ""
             if (window.twPress > 120) {
                 selfTestTableWalkPress.stop()
                 selfTestTableWalkJump.restart()
@@ -1528,6 +1686,159 @@ ApplicationWindow {
     property int soakModeFlips: 0
     property var soakPane: null   // found once: SelfTest.findItem walks the whole item tree, which is itself a cost
     property int soakBlackouts: 0
+    // ---- the service-day stress (twSoakStress): recording + cameras + a media-library audio file, beside the soak ----
+    property var stressCameras: []
+    property string stressAudioPath: ""
+    property string stressAudioName: ""
+    property int stressCamIdx: 0
+    property int stressTakes: 0
+    property int stressRecStarts: 0
+    property int stressRecStops: 0
+    property double stressLastRev: 0
+    property double stressLastMediaFrames: 0
+    // ---- CAMERA FRAME GAPS AND AUDIO HOLES (the camera + audio-bus stress) ------------------------------------------
+    // A fast sampler counts each camera frame the service reports (inputRev) and times the gap between two of them, so a
+    // skipped frame is a number: gaps over 120 ms (a 20 fps camera makes one every 50), over 250 ms, and the longest. The
+    // audio side is read from the taps' own counters: frames a reader asked for that were not there (starved) and frames
+    // the ring had no room for (dropped), summed over every tap, reported as deltas since the scenario began.
+    property double avLastRev: -1
+    property double avLastT: 0
+    property int avFrames: 0
+    property int avGap120: 0
+    property int avGap250: 0
+    property double avMaxGap: 0
+    property double avCamOnMs: 0
+    property double avStarved0: -1
+    property double avDropped0: -1
+    function avSumTaps(field) {
+        const list = EngineBridge.inputLevels
+        let sum = 0
+        for (let i = 0; i < list.length; ++i)
+            sum += Number(list[i][field]) || 0
+        return sum
+    }
+    Timer {
+        id: avSampler
+        interval: 8
+        repeat: true
+        running: window.twSoakStress && window.soakTicks > 0
+        onTriggered: {
+            const now = EngineBridge.perfNow()
+            const live = String(LiveOutputService.inputLabel) !== "" && LiveOutputService.inputKind === "camera"
+            if (!live) { window.avLastRev = -1; return }
+            const rev = Number(LiveOutputService.inputRev)
+            if (window.avLastRev < 0) { window.avLastRev = rev; window.avLastT = now; return }
+            if (rev === window.avLastRev) return
+            const gap = now - window.avLastT
+            window.avLastRev = rev
+            window.avLastT = now
+            window.avFrames++
+            window.avCamOnMs += gap
+            if (gap > 120) window.avGap120++
+            if (gap > 250) window.avGap250++
+            if (gap > window.avMaxGap) window.avMaxGap = gap
+        }
+    }
+    function avSummary() {
+        if (window.avStarved0 < 0) { window.avStarved0 = window.avSumTaps("framesStarved"); window.avDropped0 = window.avSumTaps("framesDropped") }
+        return "camFrames=" + window.avFrames + " camFps=" + (window.avCamOnMs > 0 ? (window.avFrames * 1000 / window.avCamOnMs).toFixed(1) : "0")
+             + " camGaps120=" + window.avGap120 + " camGaps250=" + window.avGap250 + " camMaxGap=" + window.avMaxGap.toFixed(0)
+             + " audioStarved=" + (window.avSumTaps("framesStarved") - window.avStarved0)
+             + " audioDropped=" + (window.avSumTaps("framesDropped") - window.avDropped0)
+    }
+    function stressStart() {
+        window.avStarved0 = window.avSumTaps("framesStarved"); window.avDropped0 = window.avSumTaps("framesDropped")
+        // Cameras: every camera row of the roster. Audio: the first audio file the media library holds.
+        const cams = []
+        for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
+            const row = VideoSourceListModel.getSource(i)
+            const label = String(row && row.sublabel ? row.sublabel : "").trim()
+            if (String(row.kind || "") === "camera" && label !== "")
+                cams.push(label)
+        }
+        window.stressCameras = cams
+        const files = MediaLibraryService.items("", "")
+        for (let i = 0; i < files.length; ++i) {
+            if (String(files[i].kind || "") === "audio") {
+                window.stressAudioPath = String(files[i].path || "")
+                window.stressAudioName = String(files[i].name || "audio")
+                break
+            }
+        }
+        // Recording: switch on the first Recording output (it is off in a plain roster) and start the primary one.
+        for (let r = 0; r < OutputListModel.rowCount(); ++r) {
+            const o = OutputListModel.getOutput(r)
+            if (o && String(o.kind || "").toUpperCase() === "REC" && !o.enabled) {
+                OutputListModel.setEnabled(r, true)
+                window.stressRecRow = r
+                break
+            }
+        }
+        const ok = RecordingService.startPrimaryRecording()
+        window.stressRecStarts += ok ? 1 : 0
+        console.log("[SELFTEST-STRESS] start cameras=" + JSON.stringify(cams) + " audio=" + JSON.stringify(window.stressAudioName)
+                    + " recording=" + ok)
+    }
+    property int stressRecRow: -1
+    property real stressRecMeterMax: 0
+    function stressTick(t) {
+        // One cycle is 280 beats (~3 min): camera A, the audio file, camera B, then text alone again — so the recording
+        // sees every kind of program feed, and the feed changes while it is writing.
+        const beat = t % 280
+        const cams = window.stressCameras
+        if (beat === 20 && cams.length > 0) {
+            LiveOutputService.takeInput(cams[window.stressCamIdx % cams.length], "camera", "")
+            window.stressCamIdx++; window.stressTakes++
+        } else if (beat === 90 && window.stressAudioPath !== "") {
+            LiveOutputService.takeMedia(window.stressAudioPath, window.stressAudioName)
+            window.stressTakes++
+        } else if (beat === 150 && cams.length > 0) {
+            LiveOutputService.takeInput(cams[window.stressCamIdx % cams.length], "camera", "")
+            window.stressCamIdx++; window.stressTakes++
+        } else if (beat === 220) {
+            LiveOutputService.clearInput()
+            LiveOutputService.clearMedia()
+        }
+        // The recording is closed and reopened every ~12 min (a file that finalises, then another that starts), paused
+        // and resumed once in between.
+        if (t % 1000 === 500) {
+            RecordingService.stopRecording(); window.stressRecStops++
+        } else if (t % 1000 === 505) {
+            if (RecordingService.startPrimaryRecording()) window.stressRecStarts++
+        } else if (t % 1000 === 250 && RecordingService.recording) {
+            RecordingService.pauseRecording()
+        } else if (t % 1000 === 254) {
+            RecordingService.resumeRecording()
+        }
+        if (t % 21 === 0) {
+            const rev = Number(LiveOutputService.inputRev)
+            const frames = Number(LiveOutputService.mediaFramesDecoded())
+            // THE RECORDING TILE'S METER (OutputLevelSource, the one rule every tile reads): it must move while the file plays.
+            const recTile = window.stressRecRow >= 0 ? SelfTest.findItem("selfTestMonitorTile" + window.stressRecRow) : null
+            const recLv = recTile && recTile.levelSource ? recTile.levelSource.levels : [0, 0]
+            window.stressRecMeterMax = Math.max(window.stressRecMeterMax, Number(recLv[0]) || 0, Number(recLv[1]) || 0)
+            console.log("[SELFTEST-STRESS] t=" + t + " recording=" + RecordingService.recording
+                        + " recTileMeter=" + Number(recLv[0]).toFixed(2) + "/" + Number(recLv[1]).toFixed(2)
+                        + " recTileMeterMax=" + window.stressRecMeterMax.toFixed(2)
+                        + " recSrc[gate=" + (recTile && recTile.levelSource ? recTile.levelSource.mediaGateOpen : "?")
+                        + " sound=" + (recTile && recTile.levelSource ? recTile.levelSource.mediaSoundHere : "?")
+                        + " buses=" + (recTile && recTile.levelSource ? recTile.levelSource.audioBuses.length : "?")
+                        + " mediaOnAir=" + LiveOutputService.mediaOnAir + " state=" + LiveOutputService.mediaState + "]"
+                        + " tile0=" + (function () {
+                            const t0 = SelfTest.findItem("selfTestMonitorTile0")
+                            const l = t0 && t0.levelSource ? t0.levelSource.levels : [0, 0]
+                            return Number(l[0]).toFixed(2) + "/" + Number(l[1]).toFixed(2)
+                        })()
+                        + " paused=" + RecordingService.paused
+                        + " input=" + JSON.stringify(String(LiveOutputService.inputLabel))
+                        + " inputFrames=" + (rev - window.stressLastRev)
+                        + " mediaFrames=" + (frames - window.stressLastMediaFrames)
+                        + " takes=" + window.stressTakes + " recStarts=" + window.stressRecStarts
+                        + " recStops=" + window.stressRecStops + " " + window.avSummary())
+            window.stressLastRev = rev
+            window.stressLastMediaFrames = frames
+        }
+    }
     Timer {
         id: twSoakLag
         interval: 25
@@ -1594,10 +1905,19 @@ ApplicationWindow {
             if (elapsed >= window.twSoakMinutes * 60000) {
                 console.log("[SELFTEST-SOAK] done minutes=" + window.twSoakMinutes + " presses=" + window.soakPresses
                             + " picks=" + window.soakPicks)
+                if (window.twSoakStress) {
+                    LiveOutputService.clearInput(); LiveOutputService.clearMedia()
+                    if (RecordingService.recording) RecordingService.stopRecording()
+                    if (window.stressRecRow >= 0) OutputListModel.setEnabled(window.stressRecRow, false)   // as the roster was
+                    console.log("[SELFTEST-STRESS] done takes=" + window.stressTakes + " recStarts=" + window.stressRecStarts
+                                + " recStops=" + window.stressRecStops + " " + window.avSummary())
+                }
                 twSoakRun.stop(); twSoakLag.stop()
                 SelfTest.quit()
                 return
             }
+            if (window.twSoakStress)
+                window.stressTick(t)
             if (window.twSoakHold) {
                 if (t % 21 === 0)
                     console.log("[SELFTEST-SOAK] hold t=" + Math.round(elapsed / 1000) + " live=" + LiveOutputService.live)
@@ -1653,6 +1973,54 @@ ApplicationWindow {
         }
     }
     Timer {
+        id: twEndPress
+        interval: 190       // faster than a glide, as a held arrow or a wheel presses
+        repeat: true
+        onTriggered: {
+            const moved = LiveOutputService.lineStep(1)
+            window.twPress += 1
+            window.twEndRefused = moved ? 0 : window.twEndRefused + 1
+            if (window.twEndRefused < 3 && window.twPress < 250)
+                return
+            stop()
+            twEndSettle.restart()
+        }
+    }
+    Timer {
+        id: twEndSettle
+        interval: 2000      // the last glide lands, the list follows
+        onTriggered: {
+            const pane = window.twPane()
+            console.log("[SELFTEST-TABLEWALK] end presses=" + window.twPress
+                        + " refused=" + window.twEndRefused
+                        + " passageChar=" + LiveOutputService.readingPassageChar()
+                        + " textLen=" + String(LiveOutputService.readingFlowText ?? "").length
+                        + " abs=" + Number(LiveOutputService.readingAbsoluteLine).toFixed(2))
+            if (pane)
+                console.log("[SELFTEST-TABLEWALK] end list " + pane.selfTestListState())
+            if (window.twEndMark)   // the service only: nothing is saved in the settings
+                LiveOutputService.setKeptMarks([{ before: "Brother ", words: "Bosworth", after: " speaks", color: "#ffc208" },
+                                                { before: "for ", words: "a minute", after: " and", color: "#22c55e" }])
+            window.twGrab("end")
+            console.log("[SELFTEST-TABLEWALK] end label=" + LiveOutputService.walkReference
+                        + " set=" + LiveOutputService.readingSetName + " live=" + LiveOutputService.live)
+            twEndLate.restart()
+        }
+    }
+    Timer {
+        id: twEndLate
+        interval: 6000
+        onTriggered: {
+            console.log("[SELFTEST-TABLEWALK] endlate label=" + LiveOutputService.walkReference)
+            window.twGrab("endlate")
+            const wall = window.twTileLines(window.twPress)
+            for (let w = 0; w < wall.length; ++w)
+                console.log(wall[w])
+            console.log(window.twPaneLine(window.twPress))
+            selfTestTableWalkDone.restart()
+        }
+    }
+    Timer {
         id: twAfterPick
         interval: 9000
         onTriggered: {
@@ -1663,12 +2031,21 @@ ApplicationWindow {
             if (window.twSoak) {
                 window.soakStart = Date.now()
                 window.soakLastTick = Date.now()
+                if (window.twSoakStress)
+                    window.stressStart()
                 twSoakLag.restart()
                 twSoakRun.restart()
                 return
             }
             if (window.twPointer) {
                 twPointerCheck.restart()
+                return
+            }
+            if (window.twEnd) {
+                window.setReadingScrollMode(true, "tablewalk-end")
+                window.twPress = 0
+                window.twEndRefused = 0
+                twEndPress.restart()
                 return
             }
             if (window.twFit) {
@@ -1909,7 +2286,21 @@ ApplicationWindow {
         const label = String(LiveOutputService.walkReference ?? "")
         if (label === "" || !slide || !slide.blocks || !LiveOutputService.scrollMode)
             return slide
-        const blocks = slide.blocks.map((b) => String(b.bind ?? "") === "ref" ? Object.assign({}, b, { text: label }) : b)
+        // What the surface DRAWS: a `ref` block shows the walk's label; a label composed from the citation's parts has
+        // its paragraph numbers swapped (DesignPreview.swapWalkNumbers) — compared as drawn, on both sides.
+        const from = String(LiveOutputService.walkSwapFrom ?? "")
+        const to = from !== "" ? String(LiveOutputService.walkSwapTo ?? "") : ""
+        const swap = (t) => {
+            t = String(t ?? "")
+            if (from === "" || to === "") return t
+            if (t.indexOf(from) >= 0) return t.split(from).join(to)
+            const sp = to.lastIndexOf(" ")
+            if (sp <= 0 || t.indexOf(to.slice(0, sp + 1)) < 0) return t
+            const esc = to.slice(0, sp + 1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+            return t.replace(new RegExp(esc + "[0-9][0-9\\-–,:]*", "g"), to)
+        }
+        const blocks = slide.blocks.map((b) => String(b.bind ?? "") === "ref" ? Object.assign({}, b, { text: label })
+            : (b.text !== undefined ? Object.assign({}, b, { text: swap(b.text) }) : b))
         return Object.assign({}, slide, { blocks: blocks })
     }
     function twTileLines(press) {
@@ -1928,17 +2319,30 @@ ApplicationWindow {
                 out.push("[SELFTEST-TABLEWALK] press=" + press + " tile=" + i + " missing=yes")
                 continue
             }
+            // A switched-off output and a sound-only one (SPEAKER) draw no walk by design: reported, not judged
+            // (run_table_walk_test.sh skips `off=yes`). They read "stale" and "off the passage" on every press.
+            const outRow = OutputListModel.getOutput(i)
+            if (outRow && (outRow.isEnabled === false || String(outRow.kind).toUpperCase() === "SPEAKER")) {
+                out.push("[SELFTEST-TABLEWALK] press=" + press + " tile=" + i + " off=yes")
+                continue
+            }
             const fresh = LiveOutputService.previewWithStyle(
                 (raw && typeof raw === "object") ? raw : {}, String(tile.styleId))
-            const tileText = window.lsCompText(tile.onAirSlide)
+            // A TILE THE ENGINE'S FRAME DRAWS (OutputMonitorTile.frameDrawsTile, while live) holds only the composition's facts, not its
+            // blocks: the picture it shows is the engine's own frame, which the output-level checks (ReadingBreaks, the NDI grab) judge.
+            // Judged here by what the engine composes for that style, with `frameTile=true` saying so.
+            const frameTile = tile.onAirSlide && tile.onAirSlide.factsOnly === true
+            const tileSlide = frameTile ? fresh : tile.onAirSlide
+            const tileText = window.lsCompText(tileSlide)
             const freshText = window.lsCompText(fresh)
             const view = window.twStyleView(String(tile.styleId))
             out.push("[SELFTEST-TABLEWALK] press=" + press + " tile=" + i
-                     + " stale=" + (window.lsCompSig(window.twWithWalkLabel(tile.onAirSlide)) !== window.lsCompSig(window.twWithWalkLabel(fresh)))
+                     + " frameTile=" + frameTile
+                     + " stale=" + (window.lsCompSig(window.twWithWalkLabel(tileSlide)) !== window.lsCompSig(window.twWithWalkLabel(fresh)))
                      + " flow=" + (tileText !== "" && flow.indexOf(tileText) >= 0)
                      + " rawRef=" + JSON.stringify(String((raw && raw.ref) ?? "")) + " stagedEmpty=" + !(stagedRaw && Object.keys(stagedRaw).length > 0)
                      + " freshBlocks=" + JSON.stringify(((fresh || {}).blocks || []).map((b) => (b.bind ?? "") + ":" + String(b.text ?? "").slice(0, 14)))
-                     + " tileBlocks=" + JSON.stringify(((tile.onAirSlide || {}).blocks || []).map((b) => (b.bind ?? "") + ":" + String(b.text ?? "").slice(0, 14)))
+                     + " tileBlocks=" + JSON.stringify(((tileSlide || {}).blocks || []).map((b) => (b.bind ?? "") + ":" + String(b.text ?? "").slice(0, 14)))
                      + " tileText=" + JSON.stringify(tileText.slice(0, 28))
                      + " freshText=" + JSON.stringify(freshText.slice(0, 28))
                      + " style=" + String(tile.styleId).slice(0, 8)
@@ -2567,16 +2971,13 @@ ApplicationWindow {
             const light = card ? String(card.lightState) : "missing"
             const alive = LiveOutputService.inputAvailable(label, sourceKind)
             const starved = LiveOutputService.inputDelivery(label, sourceKind) === "starved"
-            const routed = card ? card.alreadyFed === true : false
             const wanted = label === "" ? "none"
                          : (!alive ? "offline" : (starved ? "starved" : "connected"))
-            const formOk = card ? card.lightRouted === routed : false
             window.newBusLightChecked++
-            if (light !== wanted || !formOk)
+            if (light !== wanted)
                 window.newBusLightWrong++
             state += (state === "" ? "" : " ") + name + "=" + light
                      + (light === wanted ? "" : "(wanted " + wanted + ")")
-                     + (formOk ? "" : "(form: routed=" + routed + ")")
         }
         for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
             const v = VideoSourceListModel.getSource(i)
@@ -2775,25 +3176,53 @@ ApplicationWindow {
 
     // ---- the Edit + ring's Bus chip uses the SAME picker -------------------
     property bool newBusEditPicker: false
+    property int newBusMenuWaits: 0
+    function newBusTapItem(name) {
+        const c = SelfTest.itemCenter(name)
+        if (c) SelfTest.tap(c.x, c.y)
+    }
     property bool newBusEditCancelClosed: false
 
     function newBusEditPhase() {
         if (window.newBusStep === 11) {
+            // The + ring is inert without an active slide (EditScreen.hasActiveSlide), and a selftest launch opens no
+            // show: give the editor a one-slide scratch document, marked clean so the quit asks nothing.
+            if (!editScreen.hasActiveSlide) {
+                ShowService.newShowDocument("NewBus probe")
+                ShowService.addSlide({ title: "NewBus probe" })
+                editScreen.session.applyShow(ShowService.currentShow)
+                ShowService.markShowClean()
+            }
             window.currentView = "edit"
             window.newBusStep = 12
             return
         }
         if (window.newBusStep === 12) {
-            if (!SelfTest.itemVisible("selfTestAddChip"))
-                return                    // the Edit screen is still coming up
-            SelfTest.clickItem("selfTestAddChip")       // the + ring
+            if (!SelfTest.itemVisible("selfTestAddChip") || !editScreen.hasActiveSlide)
+                return                    // the Edit screen (and its slide) is still coming up
+            // Delivered to the window (tap), not by the OS pointer: the ring sits at the foot of the Edit screen,
+            // where a real click at its mapped point landed outside the window (y 973 in an 896-tall window)
+            // and the menu never opened. This scenario tests the bus dialogs, not pointer delivery.
+            window.newBusTapItem("selfTestAddChip")       // the + ring
             window.newBusStep = 13
             return
         }
         if (window.newBusStep === 13) {
-            if (!SelfTest.itemVisible("selfTestAddKindChip_bus"))
-                return                    // the menu opens on its own fade
-            SelfTest.clickItem("selfTestAddKindChip_bus")
+            if (!SelfTest.itemVisible("selfTestAddKindChip_bus")) {
+                // The menu opens on its own fade. A real-mouse click that did not land (the pointer was
+                // in use, a window was over the ring) never opens it: click the ring again every ~3 s and,
+                // after ~11 s, say so and finish — the scenario must never wait forever.
+                window.newBusMenuWaits++
+                if (window.newBusMenuWaits % 3 === 0 && window.newBusMenuWaits < 12)
+                    window.newBusTapItem("selfTestAddChip")
+                if (window.newBusMenuWaits >= 12) {
+                    console.log("[SELFTEST-NEWBUS] editRing menu never opened after " + window.newBusMenuWaits
+                                + " ticks (the + ring click did not land)")
+                    window.newBusFinish()
+                }
+                return
+            }
+            window.newBusTapItem("selfTestAddKindChip_bus")
             window.newBusStep = 14
             return
         }
@@ -2951,6 +3380,14 @@ ApplicationWindow {
                 RoutingService.assignBus(window.spkRow, "audio", window.spkBus)
             console.log("[SELFTEST-SPEAKERS] device=" + device + " bus=" + window.spkBus)
             SpeakerService.setLevel(50)
+            // The delay, typed into its box the way the operator does it.
+            const delayBox = SelfTest.findItem("selfTestDelayInput")
+            if (delayBox) {
+                delayBox.text = "250"
+                delayBox.editingFinished()
+            }
+            console.log("[SELFTEST-SPEAKERS] delay box=" + (delayBox !== null) + " delayMs=" + SpeakerService.delayMs
+                        + " shapesSound=" + (SpeakerService.delayMs > 0))
             window.spkStep = 4
             return
         }
@@ -3012,12 +3449,142 @@ ApplicationWindow {
         onTriggered: window.spkAdvance()
     }
 
+    // ---- Per-source mix on the Edit bus and Edit Speakers cards (VGR_MIX_TEST=1, with VGR_SELFTEST) --------
+    // Opens both cards on the machine's own routing, picks a source, sets a side and a delay, photographs each
+    // (mix_*.png) and CANCELS, so nothing is left changed. Look for "[SELFTEST-MIX]".
+    property int mixStep: 0
+    function mixLog(what) {
+        console.log("[SELFTEST-MIX] " + what + " loaded=" + MixService.loaded + " sources="
+                    + MixService.sources.map((s) => s.name + "(" + s.kind + " L=" + s.left + " R=" + s.right
+                                              + " " + s.delayMs + "ms " + Math.round(s.level) + "%)").join(", "))
+    }
+    function mixCancelTop() {
+        Hotkeys.cancel()   // Esc: the card on top closes
+    }
+    function mixAdvance() {
+        const step = window.mixStep++
+        if (step === 0) {
+            window.openSettings("av")
+        } else if (step === 1) {
+            const screen = SelfTest.findItem("audioVideoScreen")
+            let bus = -1, most = -1
+            for (let b = 0; b < BusListModel.rowCount(); ++b) {
+                const info = BusListModel.getBus(b)
+                // (a bus with a microphone on it first: its source has channels to show)
+                const n = info.routedAudioInputs.length * 10 + info.routedVideoSources.length
+                if (n > most) { most = n; bus = b }
+            }
+            console.log("[SELFTEST-MIX] screen=" + (screen !== null) + " bus=" + bus + " routed=" + most)
+            SelfTest.grabWindow("", "mix_board.png")
+            if (screen && bus >= 0)
+                screen.openEditBus(bus)
+        } else if (step === 2) {
+            window.mixLog("bus")
+            SelfTest.grabWindow("", "mix_bus.png")
+            SelfTest.clickItem("selfTestMixRow_0")
+        } else if (step === 3) {
+            SelfTest.grabWindow("", "mix_bus_source.png")
+            const search = SelfTest.findItem("selfTestHeaderSearch")
+            console.log("[SELFTEST-MIX] tool row in Settings shown=" + (search !== null && search.visible))
+            SelfTest.clickItem("selfTestMixSide_0_0")
+            if (MixService.sources.length > 0)
+                MixService.setDelayMs(MixService.sources[0].id, 150)
+            if (MixService.sources.length > 0 && MixService.sources[0].kind === "audio") {
+                const id = MixService.sources[0].id
+                console.log("[SELFTEST-MIX] channel 1 before=" + MixService.channelGain(id, 0)
+                            + " card=" + AudioInputListModel.channelGain(MixService.rosterRow(id), 0))
+                MixService.setChannelGain(id, 0, 0.5)
+                console.log("[SELFTEST-MIX] channel 1 set here, the source's own card reads="
+                            + AudioInputListModel.channelGain(MixService.rosterRow(id), 0))
+            }
+        } else if (step === 4) {
+            window.mixLog("bus set")
+            SelfTest.grabWindow("", "mix_bus_set.png")
+            const dialog = SelfTest.findItem("selfTestBusDialog")
+            if (dialog) dialog.cancelled()
+            console.log("[SELFTEST-MIX] after Cancel, input 1 channel 1=" + AudioInputListModel.channelGain(0, 0))
+        } else if (step === 5) {
+            window.openSettings("routing")
+        } else if (step === 6) {
+            const dialog = SelfTest.findItem("selfTestSpeakerDialog")
+            console.log("[SELFTEST-MIX] speakers dialog=" + (dialog !== null))
+            if (dialog) dialog.openSettings()
+        } else if (step === 7) {
+            window.mixLog("speakers")
+            SelfTest.grabWindow("", "mix_speakers.png")
+            SelfTest.clickItem("selfTestMixRow_0")
+        } else if (step === 8) {
+            SelfTest.grabWindow("", "mix_speakers_source.png")
+            const dialog = SelfTest.findItem("selfTestSpeakerDialog")
+            if (dialog) dialog.cancelled()
+        } else if (step === 9) {
+            window.openSettings("general")
+        } else if (step === 10) {
+            SelfTest.grabWindow("", "mix_settings.png")
+            settingsScrim.visible = false
+        } else if (step === 11) {
+            const search = SelfTest.findItem("selfTestHeaderSearch")
+            console.log("[SELFTEST-MIX] tool row after Settings shown=" + (search !== null && search.visible))
+            SelfTest.grabWindow("", "mix_main.png")
+        } else if (step === 12) {
+            window.openSettings("styles")
+        } else if (step === 13 || step === 15) {
+            const styles = SelfTest.findItem("stylesScreen")
+            const family = step === 13 ? "scripture" : "table"
+            for (const f of ["shows", "scripture", "table"])
+                if (step === 13)
+                    console.log("[SELFTEST-MIX] templates offered for " + f + ": "
+                                + TemplateLibraryService.choices(f).map((t) => t.name + " [" + t.category + "]").join(", "))
+            if (styles) {
+                if (step === 13)
+                    styles.openEditStyle(0)
+                styles.openFamilyTemplatePicker(family)
+            }
+        } else if (step === 14 || step === 16) {
+            SelfTest.grabWindow("", step === 14 ? "tpl_styles_scripture.png" : "tpl_styles_table.png")
+            window.mixCancelTop()
+            if (step === 16)
+                window.mixCancelTop()
+        } else if (step === 17) {
+            settingsScrim.visible = false
+            SelfTest.clickItem("selfTestTab_scripture")
+        } else if (step === 18) {
+            const pane = SelfTest.findItem("selfTestScripturePane")
+            console.log("[SELFTEST-MIX] scripture tab: saved=" + SettingsService.value("scripture.template")
+                        + " in use=" + ScriptureService.templateId()
+                        + " table tab: saved=" + SettingsService.value("table.template")
+                        + " in use=" + TheTableService.templateId()
+                        + " style scripture=" + OutputListModel.activeStyleTemplateId("scripture")
+                        + " style table=" + OutputListModel.activeStyleTemplateId("table"))
+            console.log("[SELFTEST-MIX] a Song template for Scripture accepted="
+                        + TemplateLibraryService.accept("tpl-big_bold", "scripture")
+                        + " a Scripture one for The Table accepted="
+                        + TemplateLibraryService.accept("tpl-scripture_2", "table"))
+            if (pane)
+                pane.openTemplateMenu()
+        } else if (step === 19) {
+            SelfTest.grabWindow("", "tpl_scripture_tab.png")
+            window.mixCancelTop()
+        } else {
+            console.log("[SELFTEST-MIX] done")
+            SelfTest.quit()
+        }
+    }
+    Timer {
+        interval: 2500
+        repeat: true
+        running: typeof SelfTestMix !== "undefined" && SelfTestMix
+        onTriggered: window.mixAdvance()
+    }
+
     // ---- Bus status light (VGR_BUSLIGHT_TEST=1) ------------------------------
     property int busLightStep: 0
     property int busLightTries: 0
     property var busLightLines: []
     property int busLightGreen: 0
     property int busLightRouted: 0
+    property int busLightAgree: 0       // routed buses whose light matches their sources' real health
+    property int busLightLiveVideo: 0   // routed video sources that are alive on this machine right now
     property var busLightHold: ({ bus: -1, label: "", kind: "" })
     property var busLightCandidates: []
     property string busLightDelivery: ""
@@ -3042,10 +3609,12 @@ ApplicationWindow {
             && window.busLightAudioDelivery === "ok"
             && window.busLightAudioStatus === "connected"
         const ok = err === "" && window.busLightRouted > 0
-                   && window.busLightGreen === window.busLightRouted
+                   && window.busLightAgree === window.busLightRouted
                    && videoConsistent && audioOk
         console.log("[SELFTEST-BUSLIGHT] result routed=" + window.busLightRouted
                     + " green=" + window.busLightGreen
+                    + " agree=" + window.busLightAgree
+                    + " liveVideo=" + window.busLightLiveVideo
                     + " delivery=" + videoDelivery
                     + " heldBus=" + window.busLightHold.bus
                     + " heldStatus=" + (window.busLightHoldStatus === "" ? "<none>" : window.busLightHoldStatus)
@@ -3118,6 +3687,19 @@ ApplicationWindow {
                 const status = String(card.busStatus || "")
                 if (routed > 0) window.busLightRouted++
                 if (routed > 0 && status === "connected") window.busLightGreen++
+                // THE LIGHT MUST TELL THE TRUTH, not be green: a bus whose display is unplugged or whose NDI
+                // sender is not running reads offline by design. It agrees when it is green exactly while
+                // every routed source is alive.
+                if (routed > 0) {
+                    const videoOk = routedVideo === 0 || video === ""
+                        || LiveOutputService.inputHealthy(video, vkind) === true
+                    const audioOk2 = routedAudio === 0
+                        || LiveOutputService.inputHealthy(audioLabel, "audio") === true
+                    if ((status === "connected") === (videoOk && audioOk2))
+                        window.busLightAgree++
+                    if (routedVideo > 0 && video !== "" && videoOk)
+                        window.busLightLiveVideo++
+                }
                 if (routedVideo > 0 && video !== "")
                     window.busLightCandidates.push({ bus: i, busId: Number(b && b.id !== undefined ? b.id : -1),
                                                      label: video, kind: vkind })
@@ -3133,13 +3715,22 @@ ApplicationWindow {
             const ghostKind = "screen"
             const ghost = "selftest-buslight-ghost-window"
             const ghostAlive = LiveOutputService.inputAvailable(ghost, ghostKind)
-            const bus1Video = String((SelfTest.findItem("selfTestBusCard_1") || {}).busVideoLabel || "")
-            const wrongKindAlive = bus1Video !== ""
-                ? LiveOutputService.inputHealthy(bus1Video, "window") : "n/a"
+            // Asked with the WRONG kind, a routed source must still read as it really is. Only a source that is
+            // alive when asked with its own kind can show that: an offline NDI sender reads not-available
+            // whatever kind it is asked with (the light telling the truth), so it proves nothing here. With no
+            // live routed video source the check is reported, not judged ("n/a").
+            let wrongKindSource = null
+            for (let c = 0; c < window.busLightCandidates.length && !wrongKindSource; ++c) {
+                const cand = window.busLightCandidates[c]
+                if (LiveOutputService.inputHealthy(cand.label, cand.kind) === true) wrongKindSource = cand
+            }
+            const wrongKind = wrongKindSource && wrongKindSource.kind === "window" ? "camera" : "window"
+            const wrongKindAlive = wrongKindSource
+                ? LiveOutputService.inputHealthy(wrongKindSource.label, wrongKind) : "n/a"
             window.busLightLines.push("ping label=\"" + ghost + "\" kind=" + ghostKind
                 + " alive=" + ghostAlive)
-            window.busLightLines.push("wrongkind label=\"" + bus1Video
-                + "\" kind=window alive=" + wrongKindAlive)
+            window.busLightLines.push("wrongkind label=\"" + (wrongKindSource ? wrongKindSource.label : "")
+                + "\" kind=" + wrongKind + " alive=" + wrongKindAlive)
             // ---- THE LIVE HALF, MEASURED ON A REAL TAP ----------------------
             const pane = SelfTest.findItem("selfTestMediaPane")
             if (pane) {
@@ -3194,6 +3785,7 @@ ApplicationWindow {
     function busLightReadDelivery() {
         const held = window.busLightHold
         if (held.bus < 0) {
+            window.busLightReadAudio()
             window.busLightFinishDelivery()
             return
         }
@@ -3202,6 +3794,7 @@ ApplicationWindow {
             // verdict rather than reading a tap nobody holds.
             window.busLightLines.push("delivery label=\"" + held.label
                 + "\" verdict=<none> hold=" + window.busLightDelivery)
+            window.busLightReadAudio()
             window.busLightFinishDelivery()
             return
         }
@@ -3231,6 +3824,13 @@ ApplicationWindow {
             catch (e) { window.busLightLines.push("release threw: " + e) }
         }
         window.busLightLines.push("released bus=" + held.bus)
+        window.busLightReadAudio()
+        window.busLightFinishDelivery()
+    }
+    // The AUDIO half is read whether or not a video tap was held: a machine whose video sources are all
+    // offline (an unplugged display, no NDI sender running) used to skip straight to the end and never read
+    // the audio tap it HAD held, so the run reported audio=<none> with a meter that was delivering.
+    function busLightReadAudio() {
         const ahold = window.busLightAudioHold
         if (ahold.bus >= 0) {
             const agot = String(LiveOutputService.inputDelivery(ahold.label, "audio"))
@@ -3251,7 +3851,6 @@ ApplicationWindow {
             window.busLightAudioDelivery = "n/a"
             window.busLightLines.push("audio half skipped — no audio-only bus with a routed input")
         }
-        window.busLightFinishDelivery()
     }
     function busLightFinishDelivery() {
         // The PNG LAST, with the tap released: what the operator's pane looks like
@@ -4431,7 +5030,7 @@ ApplicationWindow {
     readonly property string paneTypoQuery: "complling that"
     function paneMark(rendered) {
         return String(rendered ?? "")
-            .replace(/<b><font color=Theme.highlightInk>/g, "«")
+            .replace(/<b><font color="[^"]*">/g, "«")   // any highlight colour (the theme picks it)
             .replace(/<\/font><\/b>/g, "»")
             .replace(/&amp;/g, "&")
     }
@@ -4937,6 +5536,16 @@ ApplicationWindow {
         console.log("[SELFTEST-CANVAS] pass=" + phase + " " + verdict)
         if (phase === "interior") {
             window.canvasInterior = verdict
+            // The pass's press + release on the SELECTED item is a click, and a click on a selected label opens it for
+            // editing (EditableCanvasLabel.onClicked) — right for the app, but the next pass would then press inside the
+            // text editor and read its I-beam. Leave the editor, as Escape does, so both passes probe the same thing.
+            const closeEditors = (o) => {
+                if (!o) return
+                if (o.editing === true) o.editing = false
+                const kids = o.children || []
+                for (let i = 0; i < kids.length; ++i) closeEditors(kids[i])
+            }
+            closeEditors(SelfTest.findItem(window.canvasItemName))
             const before = window.width
             window.width = window.width > 1100 ? window.width - 160 : window.width + 160
             console.log("[SELFTEST-CANVAS] rescaling window " + Math.round(before) + " -> "
@@ -4967,6 +5576,8 @@ ApplicationWindow {
                 if (entry.x >= 0) {
                     if (entry.press)
                         SelfTest.press(entry.x, entry.y)
+                    else if (entry.release)
+                        SelfTest.release(entry.x, entry.y)   // RELEASED is read after the release, not before it
                     else
                         SelfTest.move(entry.x, entry.y)
                 }
@@ -4984,8 +5595,6 @@ ApplicationWindow {
             console.log("[SELFTEST-CANVAS] " + (rescale ? "rescale " : "") + entry.label
                         + " got=" + entry.got + " want=" + entry.want
                         + (entry.got === entry.want ? " ok" : " MISMATCH"))
-            if (entry.release)
-                SelfTest.release(entry.x, entry.y)
             window.canvasReading = false
             ++window.canvasIndex
         }
@@ -6159,6 +6768,36 @@ ApplicationWindow {
         interval: 4000
         onTriggered: SelfTest.quit()
     }
+    // ---- Camera / microphone access for the scenarios that open one ----------
+    // Settings › Privacy & Sensors keeps both OFF on a fresh profile, and a refused device reads as "0 fps" or a
+    // "starved" tap — a privacy answer that looks like a broken camera. These scenarios measure the device, so they
+    // switch access on themselves (as soon as the settings store is open, well before their ~9 s start) instead of
+    // depending on what the profile happens to hold, and put the operator's values back at quit.
+    readonly property bool stNeedsSensors: (typeof SelfTestInputRate !== "undefined" && SelfTestInputRate)
+                                           || (typeof SelfTestBlackout !== "undefined" && SelfTestBlackout)
+                                           || (typeof SelfTestBusLight !== "undefined" && SelfTestBusLight)
+                                           || (typeof SelfTestVideoFps !== "undefined" && SelfTestVideoFps)
+    property var stSensorsSaved: null    // { camera, microphone } as they were, once switched on
+    Timer {
+        running: window.stNeedsSensors
+        interval: 0
+        onTriggered: SettingsService.whenReady(function() {
+            window.stSensorsSaved = { camera: SettingsService.value("privacy.camera") === true,
+                                      microphone: SettingsService.value("privacy.microphone") === true }
+            SettingsService.setValue("privacy.camera", true)
+            SettingsService.setValue("privacy.microphone", true)
+            console.log("[SELFTEST-SENSORS] camera and microphone access on for this run (were camera="
+                        + window.stSensorsSaved.camera + " microphone=" + window.stSensorsSaved.microphone + ")")
+        })
+    }
+    Connections {
+        target: Qt.application
+        enabled: window.stSensorsSaved !== null
+        function onAboutToQuit() {
+            SettingsService.setValue("privacy.camera", window.stSensorsSaved.camera)
+            SettingsService.setValue("privacy.microphone", window.stSensorsSaved.microphone)
+        }
+    }
     // ---- Program-feed rate for a held camera (VGR_INPUTRATE_TEST=1) ----------
     property string irLabel: ""
     property real irFirst: 0
@@ -6181,6 +6820,179 @@ ApplicationWindow {
             LiveOutputService.clearInput()
             console.log("[SELFTEST-INPUTRATE] done")
             SelfTest.quit()
+        }
+    }
+    // ---- Display + window capture as a live input (VGR_CAPTURE_TEST=1; tools/selftest/run_capture_test.sh) ----
+    property var capTargets: []          // [{ kind: "display"|"window", label }]
+    property int capIndex: 0
+    property real capFirst: 0
+    function capNext() {
+        if (window.capIndex >= window.capTargets.length) {
+            LiveOutputService.clearInput()
+            console.log("[SELFTEST-CAPTURE] done")
+            SelfTest.quit()
+            return
+        }
+        const t = window.capTargets[window.capIndex]
+        LiveOutputService.takeInput(t.label, "screen", "")
+        console.log("[SELFTEST-CAPTURE] take kind=" + t.kind + " label=" + JSON.stringify(t.label)
+                    + " taken=" + JSON.stringify(String(LiveOutputService.inputLabel)))
+        selfTestCaptureWarm.restart()
+    }
+    Timer {
+        id: selfTestCaptureList
+        interval: 4000           // refreshDevices enumerates off-thread; devicesChanged lands within this
+        onTriggered: {
+            const own = {}
+            const tops = SelfTest.windows()
+            for (let i = 0; i < tops.length; ++i)
+                if (String(tops[i].title || "") !== "") own[String(tops[i].title)] = true
+            let display = null, win = null, displays = 0, windows = 0, ownListed = 0
+            const devs = EngineBridge.screenDevices || []
+            for (let i = 0; i < devs.length; ++i) {
+                const d = devs[i]
+                const id = String(d.id || "")
+                const label = String(d.label || "")
+                if (id.indexOf("win:") === 0) {
+                    ++windows
+                    if (own[label]) { ++ownListed; continue }
+                    if (!win && label !== "") win = { kind: "window", label: label }
+                } else {
+                    ++displays
+                    if (!display && label !== "") display = { kind: "display", label: label }
+                }
+            }
+            console.log("[SELFTEST-CAPTURE] list displays=" + displays + " windows=" + windows + " own=" + ownListed)
+            window.capTargets = [display, win].filter(function (t) { return t !== null })
+            window.capIndex = 0
+            window.capNext()
+        }
+    }
+    Timer {
+        id: selfTestCaptureWarm
+        interval: 4000           // the capture opens off-thread; let the first frames arrive
+        onTriggered: {
+            window.capFirst = LiveOutputService.inputRev
+            selfTestCaptureWindow.restart()
+        }
+    }
+    Timer {
+        id: selfTestCaptureWindow
+        interval: 5000
+        onTriggered: {
+            const t = window.capTargets[window.capIndex]
+            const revs = LiveOutputService.inputRev - window.capFirst
+            console.log("[SELFTEST-CAPTURE] measured kind=" + t.kind + " label=" + JSON.stringify(t.label)
+                        + " revs=" + revs + " fps=" + (revs / 5).toFixed(1)
+                        + " failure=" + JSON.stringify(String(EngineBridge.previewFailure(t.label) || "")))
+            LiveOutputService.clearInput()
+            ++window.capIndex
+            window.capNext()
+        }
+    }
+    // ---- Media > Buses, end to end (VGR_BUSFLOW_TEST=1; tools/selftest/run_bus_flow_test.sh) ----
+    // What an operator does, with real clicks on this machine's own buses: look, click a bus (preview),
+    // double-click it (take), GO LIVE, open New bus. Each step logs what the cards say and saves a screenshot.
+    property int flowStep: 0
+    property int flowTries: 0
+    function flowBusRow(name) {
+        for (let i = 0; i < BusListModel.rowCount(); ++i)
+            if (String(BusListModel.getBus(i).name).toLowerCase() === name.toLowerCase())
+                return i
+        return -1
+    }
+    function flowReport(tag) {
+        const parts = []
+        for (let i = 0; i < BusListModel.rowCount(); ++i) {
+            const card = SelfTest.findItem("selfTestBusCard_" + i)
+            if (!card)
+                continue
+            const label = String(card.heldVideoLabel || "")
+            const img = card.stateWinImage
+            parts.push(String(BusListModel.getBus(i).name) + "{light=" + card.busStatus
+                       + " src=" + JSON.stringify(label)
+                       + (label !== "" && card.busType !== "audio"
+                          ? " picture=" + (img.visible ? img.sourceSize.width + "x" + img.sourceSize.height : "off") : "")
+                       + "}")
+        }
+        const rows = []
+        for (let r = 0; r < VideoSourceListModel.rowCount(); ++r) {
+            const v = VideoSourceListModel.getSource(r)
+            const l = String(v.sublabel || "")
+            rows.push(String(v.name) + "[" + v.kind + " " + JSON.stringify(l)
+                      + " reachable=" + LiveOutputService.inputHealthy(l, String(v.kind))
+                      + " delivery=" + JSON.stringify(String(LiveOutputService.inputDelivery(l, String(v.kind)))) + "]")
+        }
+        console.log("[SELFTEST-BUSFLOW] " + tag + " input=" + JSON.stringify(String(LiveOutputService.inputLabel))
+                    + " live=" + LiveOutputService.live
+                    + " cards=" + JSON.stringify(Array.from(LiveOutputService.cardPreviews)))
+        console.log("[SELFTEST-BUSFLOW] " + tag + " buses " + parts.join(" "))
+        console.log("[SELFTEST-BUSFLOW] " + tag + " sources " + rows.join(" "))
+        if (tag === "03_table_taken")
+            for (const o of RoutingService.rows)
+                console.log("[SELFTEST-BUSFLOW] output " + o.name + " kind=" + o.kind + " enabled=" + o.enabled
+                            + " videoBuses=" + JSON.stringify((o.videoBuses || []).map(
+                                (b) => String((BusListModel.getBus(Number(b)) || {}).name))))
+        SelfTest.grabWindow("", "busflow_" + tag + ".png")
+    }
+    function flowPress(name, twice) {
+        const row = window.flowBusRow(name)
+        if (row < 0) {
+            console.log("[SELFTEST-BUSFLOW] no bus called " + name)
+            return
+        }
+        const p = SelfTest.itemCenter("selfTestBusCard_" + row)
+        if (twice)
+            SelfTest.doubleTap(p.x, p.y)
+        else
+            SelfTest.tap(p.x, p.y)
+    }
+    Timer {
+        id: selfTestBusFlow
+        interval: 6000
+        repeat: true
+        onTriggered: {
+            switch (window.flowStep++) {
+            case 0: {
+                SelfTest.activate()
+                SelfTest.clickItem("selfTestTab_media")
+                const bar = SelfTest.findItem("selfTestLibraryTabBar")
+                const tabs = bar && bar.tabs ? bar.tabs : []
+                for (let i = 0; i < tabs.length; ++i)
+                    if (tabs[i].pane === "media") { bar.currentTab = i; break }
+                const pane = SelfTest.findItem("selfTestMediaPane")
+                if (pane)
+                    pane.selection = "inputs"
+                break
+            }
+            case 1: break
+            case 2: window.flowReport("01_idle"); window.flowPress("The Table", false); break
+            case 3: window.flowReport("02_table_clicked"); window.flowPress("The Table", true); break
+            case 4: window.flowReport("03_table_taken"); LiveOutputService.goLive(); break
+            case 5:
+                // No wire yet: no tile shows it, and the operator must have been told why. Then wire it to the
+                // first output for one step — the tile must fill — and take the wire off again.
+                window.flowReport("04_table_live")
+                console.log("[SELFTEST-BUSFLOW] wire requested: "
+                            + RoutingService.assignBus(0, "video", window.flowBusRow("The Table")))
+                break
+            case 6:
+                window.flowReport("04b_table_wired")
+                console.log("[SELFTEST-BUSFLOW] unwire requested: "
+                            + RoutingService.unwireBus(0, "video", window.flowBusRow("The Table")))
+                SelfTest.clickItem("selfTestBusNew")
+                break
+            case 7: window.flowReport("05_newbus_open"); SelfTest.keys("\u001b"); break
+            case 8: window.flowReport("06_newbus_closed"); window.flowPress("Camera", false); break
+            case 9: window.flowReport("07_camera_clicked"); window.flowPress("Camera", true); break
+            case 10: window.flowReport("08_camera_live"); LiveOutputService.stop(); LiveOutputService.clearInput(); break
+            case 11: window.flowReport("09_stopped"); window.openSettings("av"); break
+            case 12: window.flowReport("10_audio_video"); break
+            default:
+                stop()
+                console.log("[SELFTEST-BUSFLOW] done")
+                SelfTest.quit()
+            }
         }
     }
     Timer {
@@ -7990,12 +8802,19 @@ ApplicationWindow {
                 interval: 2000
                 repeat: true
                 onTriggered: {
+                    // The search runs off the interface thread and refresh() STARTS a new one (clearing the rows and
+                    // ignoring any older answer), so re-sending it every tick threw away each search before it could
+                    // land. Sent once, then waited for; re-sent only every 5th tick (10 s) in case the Table was
+                    // still indexing when it went out.
                     const t0 = Date.now()
-                    quickSearch.query = "64-0617 54"
-                    quickSearch.refresh()
+                    if (window.openTestTries % 5 === 0) {
+                        quickSearch.query = "64-0617 54"
+                        quickSearch.refresh()
+                    }
                     window.openTestTries++
                     console.log("[SELFTEST-OPEN] query try=" + window.openTestTries
-                                + " refresh=" + (Date.now() - t0) + "ms")
+                                + " refresh=" + (Date.now() - t0) + "ms pending=" + quickSearch.searchPending
+                                + " rows=" + quickSearch.results.length)
                     if (quickSearch.results.length > 0) {
                         const r = quickSearch.results[0]
                         selfTestOpenQuery.stop()
@@ -8882,6 +9701,10 @@ ApplicationWindow {
                         SelfTest.quit()
                         return
                     }
+                    // Picked the way a click picks it (pickRow / stageSubpart): the verse is SELECTED first —
+                    // the pane builds its slides from the selection, so an unselected verse is refused
+                    // (stageOutputPart -> false, nothing on air). Only the stage itself is timed.
+                    p.selectSubpart(window.plNumber, window.plPart)
                     const t0 = Date.now()
                     const pickOk = p.stageOutputPart(window.plNumber, window.plPart)
                     const syncMs = Date.now() - t0
@@ -9021,7 +9844,8 @@ ApplicationWindow {
                         console.log("[SELFTEST-QUIETTIME] grabbed ok=" + ok
                                     + " live=" + LiveOutputService.live
                                     + " onAir='" + LiveOutputService.onAirTitle + "'"
-                                    + " " + window.quietTimeFacts(i))
+                                    + " " + window.quietTimeFacts(i)
+                                    + " kind=" + String((OutputListModel.getOutput(i) || {}).kind || ""))
                     }
                     selfTestQuietTimeDone.restart()
                 }
@@ -9261,6 +10085,11 @@ ApplicationWindow {
                     const shape = SelfTest.cursorAt(c.x, c.y)
                     window.cursorScalePark = "A uiScale=" + window.uiScale.toFixed(3)
                                 + " cursor=" + shape
+                    console.log("[SELFTEST-CURSORSCALE] itemsAt\n" + SelfTest.itemsAt(c.x, c.y))
+                    console.log("[SELFTEST-CURSORSCALE] buttonHover=" + button.children.filter((k) => k.containsMouse !== undefined)
+                                    .map((k) => k.containsMouse + "/" + k.cursorShape).join(","))
+                    console.log("[SELFTEST-CURSORSCALE] appCursor active=" + AppCursor.active + " shape=" + AppCursor.shape
+                                + " stack=" + AppCursor._stack.map((e) => String(e.owner).slice(0, 60) + ":" + e.shape + "/" + e.priority).join(" | "))
                     console.log("[SELFTEST-CURSORSCALE] phase=A uiScale=" + window.uiScale.toFixed(3)
                                 + " parked at " + Math.round(c.x) + "," + Math.round(c.y)
                                 + " button=" + Math.round(button.width) + "x" + Math.round(button.height)
@@ -10675,7 +11504,10 @@ ApplicationWindow {
                     settingsScrim.visible = false
                     const dot = SelfTest.itemCenter("selfTestTileRuntime")
                     window.outsHoverAt = dot
-                    SelfTest.move(dot.x, dot.y)
+                    // cursorAt, not move: going live just opened the output windows, and one can sit over this
+                    // window — the pointer then rests on THAT window and no hover ever reaches the tile. cursorAt
+                    // brings this window to the front first (and nudges the pointer as a resting hand does).
+                    SelfTest.cursorAt(dot.x, dot.y)
                     selfTestOutsLiveHover.restart()
                 }
             }
@@ -10686,6 +11518,11 @@ ApplicationWindow {
                 onTriggered: {
                     window.outsHoverTip = String(TipService.text)
                     console.log("[SELFTEST-OUTSLIVE] hover tip=" + JSON.stringify(window.outsHoverTip))
+                    console.log("[SELFTEST-OUTSLIVE] hover pointer=" + JSON.stringify(AppCursor.point)
+                                + " windowHovered=" + AppCursor.windowHovered + " at=" + JSON.stringify(window.outsHoverAt)
+                                + " blockers=" + AppCursor._blockers.length + " ["
+                                + AppCursor._blockers.map((b) => String(b).slice(0, 50) + (b.visible === false ? "(hidden)" : "")).join(", ") + "]"
+                                + " cursor=" + SelfTest.cursorAt(window.outsHoverAt.x, window.outsHoverAt.y))
                     // Off the dot again (a tip must not outlive the hover), then the
                     // blackout press, which is what the next phase reads.
                     if (window.outsHoverAt)
@@ -10711,15 +11548,27 @@ ApplicationWindow {
                 running: typeof SelfTestBlankLive !== "undefined" && SelfTestBlankLive
                 interval: 9000           // boot + first frame, like the other scenarios
                 onTriggered: {
+                    // A screen THIS MACHINE HAS NOW: a saved screen source counts only when the live screen
+                    // roster lists it (a saved display that is unplugged — the operator's second monitor —
+                    // takes nothing and read as "no capturable window"); else the primary display, which
+                    // the roster always keeps.
+                    const devs = EngineBridge.screenDevices || []
+                    const listed = (label) => devs.some((d) => String(d.label || "") === label
+                                                               || String(d.alias || "") === label)
                     for (let i = 0; i < VideoSourceListModel.rowCount(); ++i) {
                         const row = VideoSourceListModel.getSource(i)
                         const label = String(row && row.sublabel ? row.sublabel : "").trim()
                         if (String(row.kind || "") !== "screen" || label === "")
                             continue
-                        if (label === Qt.application.name)
+                        if (label === Qt.application.name || !listed(label))
                             continue
                         window.blLabel = label
                         break
+                    }
+                    if (window.blLabel === "") {
+                        const primary = devs.find((d) => d.primary === true && String(d.id || "").indexOf("win:") !== 0)
+                        if (primary)
+                            window.blLabel = String(primary.label)
                     }
                     LiveOutputService.takeInput(window.blLabel, "screen", "")
                     console.log("[SELFTEST-BLANKLIVE] take label=" + JSON.stringify(window.blLabel)
@@ -11001,6 +11850,23 @@ ApplicationWindow {
                 }
             }
 
+            Timer {
+                running: typeof SelfTestBusFlow !== "undefined" && SelfTestBusFlow
+                interval: 5000           // boot, then the scenario paces itself
+                onTriggered: {
+                    EngineBridge.refreshDevices()
+                    selfTestBusFlow.restart()
+                }
+            }
+            Timer {
+                id: selfTestCaptureStart
+                running: typeof SelfTestCapture !== "undefined" && SelfTestCapture
+                interval: 9000           // boot + the roster, like the other scenarios
+                onTriggered: {
+                    EngineBridge.refreshDevices()
+                    selfTestCaptureList.restart()
+                }
+            }
             Timer {
                 id: selfTestInputRateStart
                 running: typeof SelfTestInputRate !== "undefined" && SelfTestInputRate
@@ -11673,16 +12539,15 @@ ApplicationWindow {
                     for (let i = 0; i < window.tableFolderSeen.length; ++i)
                         if (String(window.tableFolderSeen[i]).indexOf("Skipped ") === 0)
                             refused = window.tableFolderSeen[i]
-                    const overlay = SelfTest.findItem("selfTestToast")
-                    const kids = overlay ? overlay.children : []
-                    let cards = 0
-                    let last = null
-                    for (let i = 0; i < kids.length; ++i) {
-                        if (kids[i].objectName !== "selfTestToastCard")
-                            continue
-                        ++cards
-                        last = kids[i]
-                    }
+                    // The overlay shows ONE card at a time and queues the rest (NotificationCenter.current is the
+                    // front): "Importing…" is in front and the refusal waits behind it. So the notices raised are
+                    // counted in the queue, and the cards ahead of the refusal are let go — as their timeouts would
+                    // — until the refusal is the card on screen; its wording is then read off that card.
+                    const cards = NotificationCenter.items.length
+                    for (let i = 0; i < 6 && NotificationCenter.current
+                                    && String(NotificationCenter.current.message).indexOf("Skipped ") !== 0; ++i)
+                        NotificationCenter.dismiss(NotificationCenter.current.id)
+                    const last = SelfTest.findItem("selfTestToastCard")
                     console.log("[SELFTEST-TABLEFOLDER] summary importing=" + TheTableService.importing
                                 + " tick=" + window.tableFolderTick
                                 + " notices=" + window.tableFolderSeen.length

@@ -1,6 +1,7 @@
 #include "modules/audio/AudioEngine.hpp"
 
 #include "core/logging/Logger.hpp"
+#include "modules/audio/SourceSound.hpp"
 #include "modules/production/ProductionEngine.hpp"
 #include "platform/PlatformAccessor.hpp"
 
@@ -67,10 +68,9 @@ bool BusPlaysOnAnEndpoint(const production::GraphSnapshot &snap, const std::stri
 {
     if (endpoints.empty())
         return false;
-    const auto downstream = snap.edges.find(busId);
-    if (downstream == snap.edges.end())
-        return false;
-    for (const std::string &to : downstream->second)
+    // Where the bus is routed BY ITS KIND (an audio bus by its sound wires, a video bus by its picture wires) —
+    // the mixer's own rule, so a source is opened exactly when the mix would play it.
+    for (const std::string &to : production::SoundTargetsOf(snap, busId))
         if (endpoints.count(to) != 0)
             return true;
     return false;
@@ -140,14 +140,13 @@ Result<void> AudioEngine::Start()
         if (!deviceOpen) {
             softClockOn_.store(true);
             softClockStop_.store(false);
-            softClock_ = std::thread([this] { SoftClockLoop(); });
+            softClock_ = QtThread([this] { SoftClockLoop(); });
         }
     }
     {
         const std::lock_guard<std::mutex> lock(lifecycleMutex_);
         if (!control_.joinable()) {
-            control_ = std::thread([this] { ControlLoop(); });
-            controlId_ = control_.get_id();
+            control_ = QtThread([this] { ControlLoop(); });   // (it records controlId_ itself, first thing)
         }
     }
     {
@@ -255,10 +254,19 @@ void AudioEngine::SoftClockLoop()
     std::vector<float> chunk(static_cast<size_t>(kChunk) * kChannels);
     const auto origin = std::chrono::steady_clock::now();
     uint64_t rendered = 0;
-    while (programPlaying_.load() && !softClockStop_.load()) {
+    // No device listens to this clock, so audio it fell behind on is never owed: at most this much is caught up
+    // (a starved CPU, a paused PC), the rest is skipped. Without the cap, a mix slower than real time on a busy
+    // machine grew its backlog faster than it drained it, and the catch-up loop below — which did not look at
+    // the stop flag — held Stop()'s join for as long as the backlog lasted: quit took 4.9 s, then 13 s, then
+    // never ended (the quit self-test: `AudioEngine.Shutdown() ...` and nothing after it).
+    constexpr uint64_t kMaxCatchUp = kRate / 5;   // 200 ms
+    const auto stopRequested = [this] { return !programPlaying_.load() || softClockStop_.load(); };
+    while (!stopRequested()) {
         const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - origin).count();
         const auto due = static_cast<uint64_t>(elapsed * kRate);
-        while (rendered + kChunk <= due) {
+        if (due > rendered + kMaxCatchUp)
+            rendered = due - kMaxCatchUp;
+        while (rendered + kChunk <= due && !stopRequested()) {
             mixer_.Render(chunk.data(), kChunk, kChannels, kRate);
             rendered += kChunk;
         }
@@ -376,14 +384,14 @@ void AudioEngine::SyncSpeakerDevice()
         Logger::Instance().Warning("the Speakers output is on but no output device opened; "
                                    "the mix stays on its software clock", kModule);
         softClockOn_.store(true);
-        softClock_ = std::thread([this] { SoftClockLoop(); });
+        softClock_ = QtThread([this] { SoftClockLoop(); });
         return;
     }
     // Speakers switched off: give the playback device back and keep the mix on its own clock.
     (void)platform::PlatformAccessor::Get().Audio().StopRender();   // lock-ok: deviceMutex_ only orders this close against Stop()'s (engine threads only)
     softClockOn_.store(true);
     softClockStop_.store(false);
-    softClock_ = std::thread([this] { SoftClockLoop(); });
+    softClock_ = QtThread([this] { SoftClockLoop(); });
     Logger::Instance().Info("the Speakers output is off: the playback device was released; "
                             "the mix runs on a software clock", kModule);
 }
@@ -617,6 +625,12 @@ std::vector<std::string> AudioEngine::DevicesOnSpeakers()
 
 void AudioEngine::ControlLoop()
 {
+    {
+        // Who the control thread is, for Shutdown()'s "called from the control thread itself" check. Recorded here
+        // rather than by the starter: a QtThread has no std::thread::id to hand back.
+        const std::lock_guard<std::mutex> lock(lifecycleMutex_);
+        controlId_ = std::this_thread::get_id();
+    }
     while (running_.load()) {
         Reconcile();
         std::unique_lock<std::mutex> lock(wakeMutex_);
@@ -652,11 +666,34 @@ void AudioEngine::Reconcile()
     // The sources that reach a bus somebody is playing, each with the device name
     // it asks for.
     std::map<std::string, std::string> wanted;
+    // ...and, BY THE SAME RULE, the sources whose sound is a file or a feed (a media / NDI video source): its
+    // bus — audio or video — reaches something playing, so its sound is opened and mixed like a microphone's.
+    std::map<std::string, std::pair<std::string, std::string>> wantedStreams;   // id → (kind, source)
     for (const auto &[from, tos] : snap->edges) {
         const auto src = snap->nodes.find(from);
-        if (src == snap->nodes.end()
-            || src->second.kind != production::NodeKind::Source
-            || src->second.signalType != production::SignalType::Audio)
+        if (src == snap->nodes.end() || src->second.kind != production::NodeKind::Source)
+            continue;
+        if (const auto soundKind = src->second.meta.find("soundKind");
+            soundKind != src->second.meta.end() && SourceSound::HasSound(soundKind->second)) {
+            const auto soundSource = src->second.meta.find("soundSource");
+            if (soundSource == src->second.meta.end() || soundSource->second.empty())
+                continue;
+            // A video source is wired to its bus's PICTURE plane ("bus:N#v"); its sound rides that bus's SOUND
+            // plane ("bus:N#a", which the mixer sums it into — AudioMixer FeedsForBus). So the test is the
+            // microphone's own: is that sound plane switched on and playing somewhere?
+            for (const auto &to : tos) {
+                const std::string plane = to.ends_with("#v") ? to.substr(0, to.size() - 2) + "#a" : to;
+                const auto bus = snap->nodes.find(plane);
+                if (bus != snap->nodes.end() && bus->second.kind == production::NodeKind::Bus
+                    && bus->second.signalType == production::SignalType::Audio
+                    && bus->second.enabled && BusPlaysOnAnEndpoint(*snap, plane, endpoints)) {
+                    wantedStreams[from] = { soundKind->second, soundSource->second };
+                    break;
+                }
+            }
+            continue;
+        }
+        if (src->second.signalType != production::SignalType::Audio)
             continue;
 
         bool reachesBus = false;
@@ -690,6 +727,8 @@ void AudioEngine::Reconcile()
             continue;
         wanted[from] = label;
     }
+
+    ReconcileStreams(wantedStreams);
 
     const auto now = std::chrono::steady_clock::now();
     auto& audio = platform::PlatformAccessor::Get().Audio();
@@ -765,6 +804,57 @@ void AudioEngine::Unbind(const std::string &sourceId){
     }
 }
 
+void AudioEngine::ReconcileStreams(const std::map<std::string, std::pair<std::string, std::string>> &wanted)
+{
+    // Release what stopped qualifying, or now plays something else.
+    for (auto it = boundStream_.begin(); it != boundStream_.end();) {
+        const auto keep = wanted.find(it->first);
+        if (keep != wanted.end() && keep->second.first + '\n' + keep->second.second == it->second.key) {
+            ++it;
+            continue;
+        }
+        const std::string id = (it++)->first;
+        UnbindStream(id);
+    }
+    // Open the new ones — through SourceSound, so a row already metered shares the same tap.
+    const auto now = std::chrono::steady_clock::now();
+    for (const auto &[id, what] : wanted) {
+        if (boundStream_.count(id) != 0)
+            continue;
+        if (const auto retry = streamRetry_.find(id); retry != streamRetry_.end() && now < retry->second)
+            continue;
+        auto &sound = SourceSound::Instance();
+        const auto hold = sound.Reserve(what.first, what.second);
+        if (hold.tapId == 0)
+            continue;
+        std::string why;
+        if (hold.mustOpen && !sound.Open(hold.tapId, &why)) {
+            Logger::Instance().Warning("could not open the sound of " + what.first + " '" + what.second
+                                           + "' for source " + id + ": " + why + " (tried again in 10 s)",
+                                       kModule);
+            streamRetry_[id] = now + std::chrono::seconds(10);
+            continue;
+        }
+        streamRetry_.erase(id);
+        mixer_.BindSourceDevice(id, hold.tapId);
+        boundStream_[id] = { what.first + '\n' + what.second, hold.tapId };
+        Logger::Instance().Info("mixing the sound of " + what.first + " '" + what.second + "' for source " + id,
+                                kModule);
+    }
+}
+
+void AudioEngine::UnbindStream(const std::string &sourceId)
+{
+    const auto it = boundStream_.find(sourceId);
+    if (it == boundStream_.end())
+        return;
+    const uint32_t tapId = it->second.tapId;
+    boundStream_.erase(it);
+    mixer_.UnbindSource(sourceId);
+    if (SourceSound::Instance().Release(tapId))
+        SourceSound::Instance().Close(tapId);
+}
+
 void AudioEngine::ReleaseAll()
 {
     std::vector<std::string> ids;
@@ -776,5 +866,10 @@ void AudioEngine::ReleaseAll()
     boundLabel_.clear();
     tapUsers_.clear();
     boundDevice_.clear();
+    std::vector<std::string> streams;
+    for (const auto &[id, binding] : boundStream_)
+        streams.push_back(id);
+    for (const auto &id : streams)
+        UnbindStream(id);
 }
 } // namespace bps::audio

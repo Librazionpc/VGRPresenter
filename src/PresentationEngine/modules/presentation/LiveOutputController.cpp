@@ -768,10 +768,31 @@ void LiveOutputController::SetReadingPointer(std::string before, std::string wor
                                      static_cast<float>((rgb >> 8) & 0xFF) / 255.0f,
                                      static_cast<float>(rgb & 0xFF) / 255.0f};
         next = std::make_shared<const rendering::ReadingPointer>(
-            rendering::ReadingPointer{std::move(before), std::move(words), std::move(after), color});
+            rendering::ReadingPointer{std::move(before), std::move(words), std::move(after), color, {}});
     }
     std::lock_guard<std::mutex> lock(pointerMutex_);
-    pointer_ = std::move(next);
+    pointed_ = std::move(next);
+    PublishPointerLocked();
+}
+
+void LiveOutputController::SetKeptMarks(std::vector<rendering::ReadingPointer> kept) {
+    std::shared_ptr<const std::vector<rendering::ReadingPointer>> next;
+    if (!kept.empty())
+        next = std::make_shared<const std::vector<rendering::ReadingPointer>>(std::move(kept));
+    std::lock_guard<std::mutex> lock(pointerMutex_);
+    kept_ = std::move(next);
+    PublishPointerLocked();
+}
+
+// What the loop draws: the moving mark (its words may be empty) carrying the kept ones; null when there is neither.
+void LiveOutputController::PublishPointerLocked() {
+    if (!pointed_ && !kept_) {
+        pointer_.reset();
+    } else {
+        rendering::ReadingPointer all = pointed_ ? *pointed_ : rendering::ReadingPointer{};
+        if (kept_) all.kept = *kept_;
+        pointer_ = std::make_shared<const rendering::ReadingPointer>(std::move(all));
+    }
     pointerRev_.fetch_add(1);
 }
 

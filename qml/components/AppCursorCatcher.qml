@@ -7,6 +7,11 @@ Item {
     HoverHandler {
         id: catcherHandler
         blocking: false
+        // A BINDING, never an imperative `cursorShape = undefined`: under Qt 6.12 that assignment left the handler
+        // claiming the ARROW, and this handler covers the whole window on top of everything — so no button, row or
+        // MouseArea showed its own cursor (only the window edges did, through CursorService's override). A binding
+        // that evaluates to undefined RESETS the shape, so with nothing on the stack the item under the pointer decides.
+        cursorShape: AppCursor.active ? AppCursor.shape : undefined
         onHoveredChanged: {
             AppCursor.windowHovered = hovered
             if (!hovered)
@@ -23,8 +28,6 @@ Item {
     }
 
     function syncShape() {
-        catcherHandler.cursorShape = AppCursor.active ? AppCursor.shape
-                                                      : undefined
         if (AppCursor.active)
             CursorService.apply(AppCursor.shape)
         else

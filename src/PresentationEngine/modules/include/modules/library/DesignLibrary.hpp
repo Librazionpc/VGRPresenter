@@ -37,6 +37,13 @@ struct Design {
     std::string metaJson = "{}";    // frontend extras, opaque here
 };
 
+// WHAT A TEMPLATE IS MADE FOR - the one rule every picker, saved choice and draw asks, so no screen can disagree:
+// "scripture", "table" (The Table), "shows" (songs and presentations) or "buses". What the design holds says it
+// (placeholders, contentType, bus windows); its category only when it holds nothing that does.
+std::string DesignFamily(const Design& d);
+// May this design be used where `family` content is drawn? "media" and "overlay" take the shows designs.
+bool DesignFitsFamily(const Design& d, std::string_view family);
+
 struct DesignCategory {
     std::string id;
     std::string name;

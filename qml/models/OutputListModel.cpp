@@ -2,6 +2,7 @@
 #include "BusListModel.h"
 #include "FamilySlots.h"
 #include "StyleListModel.h"
+#include "VideoSourceListModel.h"
 #include "services/DesignLibraryService.h"
 #include "services/EngineBridge.h"
 #include "services/EventBus.h"
@@ -15,6 +16,7 @@
 #include "modules/presentation/SlideRules.hpp"
 #include "modules/project/OutputStore.hpp"
 #include "platform/PlatformAccessor.hpp"
+#include "platform/qt/QtScreens.hpp"
 
 #include <QGuiApplication>
 #include <QJSEngine>
@@ -58,72 +60,11 @@ bool wantsNoScreen(const QString &kind)
     return kind == QLatin1String("NDI") || kind == QLatin1String("SPEAKER");
 }
 
-// SELF-TEST ONLY: every display reports one name and no serial — two identical projectors.
-bool twinScreens()
-{
-    static const bool twins = qEnvironmentVariableIsSet("VGR_SELFTEST")
-                              && qEnvironmentVariableIsSet("VGR_TWIN_SCREENS");
-    return twins;
-}
-QString screenModelName(const QScreen *screen)
-{
-    return twinScreens() ? QStringLiteral("Twin") : screen->name();
-}
-QString screenSerial(const QScreen *screen)
-{
-    return twinScreens() ? QString() : screen->serialNumber().trimmed();
-}
-QString screenPlace(const QScreen *screen)
-{
-    return QStringLiteral("%1,%2").arg(screen->geometry().x()).arg(screen->geometry().y());
-}
-
-// WHAT A DISPLAY IS CALLED IN THE ROSTER. Windows names an external display after its MODEL, so two identical
-// projectors are both "DELL P2422H": told apart by name alone they were ONE display — one output took it from the
-// other, or both windows opened on the first and the second got nothing. So the key carries the display's serial
-// number, and where displays of one name have no serial of their own, its place on the desktop. A display with a
-// name of its own and no serial keeps the plain name.
-QString screenKey(const QScreen *screen)
-{
-    const QString name = screenModelName(screen);
-    const QString serial = screenSerial(screen);
-    bool sameName = false;
-    bool sameSerial = false;
-    for (const QScreen *other : QGuiApplication::screens()) {
-        if (other == screen || screenModelName(other) != name)
-            continue;
-        sameName = true;
-        sameSerial = sameSerial || screenSerial(other) == serial;
-    }
-    if (!serial.isEmpty() && !sameSerial)
-        return name + QStringLiteral("|sn:") + serial;
-    if (sameName)
-        return name + QStringLiteral("|at:") + screenPlace(screen);
-    return name;
-}
-
+// WHAT A DISPLAY IS CALLED IN THE ROSTER: the app's one rule, shared with the engine's display list and display
+// capture (platform/qt/QtScreens.hpp: model name, + serial or desktop place where two displays share a name).
+QString screenKey(const QScreen *screen) { return bps::platform::qtscreens::Key(screen); }
 // The connected display a roster key means, or null when it is not connected.
-QScreen *findScreen(const QString &key)
-{
-    if (key.isEmpty() || !qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
-        return nullptr;
-    const QList<QScreen *> screens = QGuiApplication::screens();
-    for (QScreen *s : screens)
-        if (screenKey(s) == key)
-            return s;
-    const int bar = key.lastIndexOf(QLatin1Char('|'));
-    const QString name = bar < 0 ? key : key.left(bar);
-    const QString id = bar < 0 ? QString() : key.mid(bar + 1);
-    for (QScreen *s : screens) {
-        if (screenModelName(s) != name)
-            continue;
-        if (id.isEmpty()                                     // a roster saved by name alone
-            || id == QStringLiteral("sn:") + screenSerial(s)
-            || id == QStringLiteral("at:") + screenPlace(s))
-            return s;
-    }
-    return nullptr;
-}
+QScreen *findScreen(const QString &key) { return bps::platform::qtscreens::Find(key); }
 }
 
 QPointer<OutputListModel> OutputListModel::s_instance = nullptr;
@@ -187,6 +128,7 @@ OutputListModel::OutputListModel(QObject *parent)
         connectToStyleRoster();
         connectToTemplateLibrary();
         connectToEngineBoot();
+        connectVideoGate();
     });
 
     // ---- Monitor hot-plug (found live: plugging an HDMI monitor while the
@@ -232,6 +174,7 @@ void OutputListModel::reloadFromStore()
         // This row's own gates (absent in an older roster = on, the default).
         item.showOverlay = so.showOverlay;
         item.showMedia = so.showMedia;
+        item.showDynamic = so.showDynamic;
         item.mediaFit = so.mediaFit.empty() ? QStringLiteral("contain")
                                             : QString::fromStdString(so.mediaFit);
         // "" = the program stream (the default, and what every older row is).
@@ -354,6 +297,7 @@ void OutputListModel::saveRoster()
         so.videoMode = item.videoMode.toStdString();
         so.showOverlay = item.showOverlay;
         so.showMedia = item.showMedia;
+        so.showDynamic = item.showDynamic;
         so.mediaFit = item.mediaFit.toStdString();
         so.audioDevice = item.audioDevice.toStdString();
         so.presetId = item.presetId.toStdString();
@@ -467,6 +411,7 @@ QVariant OutputListModel::data(const QModelIndex &index, int role) const
     case VideoModeRole: return item.videoMode;
     case OverlayGateRole: return item.showOverlay;
     case MediaGateRole: return item.showMedia;
+    case DynamicGateRole: return item.showDynamic;
     case StyleNameRole: {
         // Resolved through StyleListModel by id; "" / unknown ids render as
         // "None" (a style removed under us reads as None, never a stale name).
@@ -517,6 +462,7 @@ QHash<int, QByteArray> OutputListModel::roleNames() const
         { VideoModeRole, "videoMode" },
         { OverlayGateRole, "showOverlay" },
         { MediaGateRole, "showMedia" },
+        { DynamicGateRole, "showDynamic" },
         { StyleNameRole, "styleName" },
         { OnAirOnlyRole, "onAirOnly" },
         { ContentRole, "content" },
@@ -658,10 +604,12 @@ void OutputListModel::removeOutput(int index)
     endRemoveRows();
     saveRoster();
 
-    if (wasActive)
+    if (wasActive) {
         pushEngineStyle(QString());
-    else
+        ensureActive(-1);
+    } else {
         (void)wasStyleId;
+    }
 }
 
 void OutputListModel::setActive(int index)
@@ -1086,11 +1034,13 @@ void OutputListModel::setScreenName(int index, const QString &screenName)
     // ONE SCREEN, ONE OUTPUT: assigning a display MOVES it to this output. Without this, two rows could
     // hold the same screenName and both windows opened fullscreen at the same x/y — one picture drawn
     // over the other, which reads as "both outputs are going to the same HDMI".
+    bool holderWasActive = false;
     if (const int holder = rowHoldingScreen(screenName, index); holder >= 0) {
         const QString holderName = m_outputs.at(holder).name;
         m_outputs[holder].screenName.clear();
         m_outputs[holder].res.clear();
         m_outputs[holder].refresh.clear();
+        holderWasActive = m_outputs.at(holder).active;
         m_outputs[holder].active = false;   // a window with no screen is not on air
         const QModelIndex released = this->index(holder);
         emit dataChanged(released, released,
@@ -1111,12 +1061,16 @@ void OutputListModel::setScreenName(int index, const QString &screenName)
         emit dataChanged(changed, changed, { ScreenNameRole, ResRole, RefreshRole });
         saveRoster();
         notifyFrameRateChanged(index, previousRefresh, m_outputs[index].refresh);
+        if (holderWasActive)
+            ensureActive(index);   // the selection moves with the screen
         return;
     }
 
     const QModelIndex changed = this->index(index);
     emit dataChanged(changed, changed, { ScreenNameRole });
     saveRoster();
+    if (holderWasActive)
+        ensureActive(index);
 }
 
 void OutputListModel::setBoundsLocked(int index, bool locked)
@@ -1169,6 +1123,21 @@ void OutputListModel::setShowOverlay(int index, bool on)
     m_outputs[index].showOverlay = on;
     const QModelIndex changed = this->index(index);
     emit dataChanged(changed, changed, { OverlayGateRole });
+    saveRoster();
+    pushActiveEngineStyle();
+    if (RoutingService *routing = RoutingService::instance())
+        routing->refresh();
+}
+
+void OutputListModel::setShowDynamic(int index, bool on)
+{
+    if (index < 0 || index >= m_outputs.size())
+        return;
+    if (m_outputs[index].showDynamic == on)
+        return;
+    m_outputs[index].showDynamic = on;
+    const QModelIndex changed = this->index(index);
+    emit dataChanged(changed, changed, { DynamicGateRole, FrameBufferRole });
     saveRoster();
     pushActiveEngineStyle();
     if (RoutingService *routing = RoutingService::instance())
@@ -1317,7 +1286,8 @@ QString OutputListModel::activeStyleTemplateId(const QString &contentType) const
     const FamilySlots::Family *family = FamilySlots::RowFor(contentType);
     if (!family || !styleRoster())
         return {};
-    return styleRoster()->getStyle(styleRow).value(QString::fromLatin1(family->templateProperty)).toString();
+    return TemplateLibraryService::instance().usable(
+        styleRoster()->getStyle(styleRow).value(QString::fromLatin1(family->templateProperty)).toString(), contentType);
 }
 
 QString OutputListModel::activeStyleShowCategoryTemplateId(const QString &category) const
@@ -1401,6 +1371,16 @@ void OutputListModel::pushEngineStyle(const QString &styleId, const QString &sli
         spec.showOverlay = spec.showOverlay && m_outputs.at(activeRow).showOverlay;
         spec.showMedia = spec.showMedia && m_outputs.at(activeRow).showMedia;
     }
+    const QString inputLabel = LiveOutputService::instance().inputLabel();
+    const bool inputIsNdi = LiveOutputService::instance().inputKind() == QLatin1String("ndi");
+    const auto wiredTo = [this](int row) {
+        const QVector<int> wired = wiredVideoBuses_.value(row);
+        return std::vector<int>(wired.cbegin(), wired.cend());
+    };
+    spec.allowedVideoBuses = wiredTo(activeRow);
+    spec.showInput = activeRow < 0 || videoInputAllowed(activeRow, inputLabel);
+    if (!spec.showInput && inputIsNdi)
+        spec.showMedia = false;   // an NDI input arrives as the media picture
     std::vector<bps::presentation::OutputStyleSpec> specs;
     std::vector<std::string> buffers;
     std::vector<std::pair<int, int>> sizes;
@@ -1424,9 +1404,11 @@ void OutputListModel::pushEngineStyle(const QString &styleId, const QString &sli
         // Match the monitor's program pass: explicit bus blocks on the slide
         // remain governed by the active program style.
         outSpec.gateVideoBuses = spec.gateVideoBuses;
-        outSpec.allowedVideoBuses.clear();
+        outSpec.allowedVideoBuses = wiredTo(i);   // a template's camera box shows only on a wired output
+        outSpec.showInput = videoInputAllowed(i, inputLabel);
+        outSpec.showDynamic = item.showDynamic;   // the program itself always shows it
         outSpec.showOverlay = outSpec.showOverlay && item.showOverlay;
-        outSpec.showMedia = outSpec.showMedia && item.showMedia;
+        outSpec.showMedia = outSpec.showMedia && item.showMedia && (outSpec.showInput || !inputIsNdi);
         specs.push_back(std::move(outSpec));
         buffers.push_back(QStringLiteral("__out_%1__").arg(qHash(item.name)).toStdString());
         sizes.push_back(parseResolution(item.res));
@@ -1487,15 +1469,124 @@ bool OutputListModel::hasOwnPass(int row) const
     const OutputItem &item = m_outputs.at(row);
     if (!item.isEnabled)
         return false;   // not on air: the live loop skips it
+    if (!item.showDynamic)
+        return true;    // it must not get a dynamic show by mirroring the program
     if (!item.styleId.isEmpty() && styleRowForId(item.styleId) >= 0)
         return true;
     if (item.videoMode == QStringLiteral("compose"))
         return true;
     if (item.kind == QLatin1String("REC") || item.kind == QLatin1String("STREAM"))
         return true;
+    // A live input that is not wired here must not arrive by mirroring the program.
+    if (!videoInputAllowed(row, LiveOutputService::instance().inputLabel()))
+        return true;
     // Keep a per-output program pass for routed rows too; the route does not
     // choose the picture sent live.
     return (row < routedVideoBuses_.size() ? routedVideoBuses_.at(row) : 0) > 0;
+}
+
+// THE ONE RULE FOR A LIVE CAMERA / SCREEN / NDI INPUT: it is drawn on an output only when a video bus that holds
+// it is wired to that output on Settings · Routing. An input no bus holds has no wire to judge by, so it is drawn
+// everywhere, as before.
+bool OutputListModel::videoInputAllowed(int row, const QString &label) const
+{
+    if (label.isEmpty())
+        return true;
+    const auto *buses = BusListModel::Instance();
+    const auto *sources = VideoSourceListModel::Instance();
+    if (!buses || !sources)
+        return true;
+    bool held = false;
+    for (int b = 0; b < buses->rowCount(); ++b) {
+        const QVariantList routed = buses->getBus(b).value(QStringLiteral("routedVideoSources")).toList();
+        for (const QVariant &source : routed) {
+            if (sources->getSource(source.toInt()).value(QStringLiteral("sublabel")).toString() != label)
+                continue;
+            held = true;
+            if (row >= 0 && row < wiredVideoBuses_.size()
+                    && wiredVideoBuses_.at(row).contains(BusListModel::busNumberAt(b)))
+                return true;
+        }
+    }
+    return !held;
+}
+
+bool OutputListModel::videoInputAllowedForName(const QString &name, const QString &label) const
+{
+    if (name.isEmpty())
+        return true;   // not an output (a preview of the app's own)
+    for (int i = 0; i < m_outputs.size(); ++i)
+        if (m_outputs.at(i).name == name)
+            return videoInputAllowed(i, label);
+    return videoInputAllowed(-1, label);
+}
+
+QVariantList OutputListModel::videoBusesForName(const QString &name) const
+{
+    QVariantList out;
+    for (int i = 0; i < m_outputs.size() && i < wiredVideoBuses_.size(); ++i)
+        if (m_outputs.at(i).name == name)
+            for (const int number : wiredVideoBuses_.at(i))
+                out.append(number);
+    return out;
+}
+
+QString OutputListModel::referenceStyleId() const
+{
+    const QString active = activeStyleId();
+    if (!active.isEmpty())
+        return active;
+    for (const OutputItem &item : m_outputs)
+        if (item.isEnabled && !item.styleId.isEmpty())
+            return item.styleId;
+    return QString();
+}
+
+QStringList OutputListModel::styleIdsInUse() const
+{
+    QStringList ids;
+    for (const OutputItem &item : m_outputs)
+        if (item.isEnabled && !item.styleId.isEmpty() && !ids.contains(item.styleId))
+            ids.append(item.styleId);
+    return ids;
+}
+
+void OutputListModel::ensureActive(int preferred)
+{
+    if (preferred >= 0)
+        setActive(preferred);   // (refuses a switched-off or sound-only row)
+    if (activeIndex() >= 0)
+        return;
+    for (int i = 0; i < m_outputs.size() && activeIndex() < 0; ++i)
+        setActive(i);
+}
+
+void OutputListModel::connectVideoGate()
+{
+    if (videoGateConnected_)
+        return;
+    auto *buses = BusListModel::Instance();
+    if (!buses)
+        return;
+    videoGateConnected_ = true;
+    connect(&LiveOutputService::instance(), &LiveOutputService::inputChanged, this, &OutputListModel::videoGateMoved);
+    // A source wired onto (or off) a bus moves the answer; a fader on the same bus does not.
+    connect(buses, &QAbstractItemModel::dataChanged, this,
+            [this](const QModelIndex &, const QModelIndex &, const QList<int> &roles) {
+                if (roles.isEmpty() || roles.contains(BusListModel::RoutedVideoSourcesRole))
+                    videoGateMoved();
+            });
+    connect(buses, &QAbstractItemModel::rowsRemoved, this, &OutputListModel::videoGateMoved);
+    connect(buses, &QAbstractItemModel::modelReset, this, &OutputListModel::videoGateMoved);
+    videoGateMoved();
+}
+
+void OutputListModel::videoGateMoved()
+{
+    ++videoGateRevision_;
+    emit videoGateChanged();
+    if (styleRosterConnected_)
+        pushActiveEngineStyle();
 }
 
 void OutputListModel::setRoutedVideoBuses(const QVector<int> &busNumberByRow,
@@ -1505,8 +1596,7 @@ void OutputListModel::setRoutedVideoBuses(const QVector<int> &busNumberByRow,
         return;
     routedVideoBuses_ = busNumberByRow;
     wiredVideoBuses_ = wiredByRow;
-    if (styleRosterConnected_)
-        pushActiveEngineStyle();
+    videoGateMoved();
 }
 
 void OutputListModel::repushActiveStyleForTag(const QString &tag)
@@ -1644,6 +1734,7 @@ QVariantMap OutputListModel::getOutput(int index) const
         { "videoMode", item.videoMode },
         { "showOverlay", item.showOverlay },
         { "showMedia", item.showMedia },
+        { "showDynamic", item.showDynamic },
         { "mediaFit", item.mediaFit },
         { "audioDevice", item.audioDevice },
         { "presetId", item.presetId },

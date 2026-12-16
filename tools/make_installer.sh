@@ -106,7 +106,7 @@ DIST="$ROOT/dist/VGRPresenter"
 # (it links the engine, which links Qt Gui). Without Qt there Windows shows a missing-DLL popup instead of
 # printing anything, so the seed step failed with no reason on a shell that did not already carry Qt.
 MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 NODE_BIN="${NODE_BIN:-node}"
 
 ISCC=""

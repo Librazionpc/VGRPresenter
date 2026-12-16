@@ -358,7 +358,7 @@ Item {
                         }
                         Rectangle { x: 2; width: parent.width - 2; height: 1; color: Theme.border }
 
-                        // Accent color — the engine's swatches, the selected one
+                        // Highlighter color (setting key appearance.accent) — the engine's swatches, the selected one
                         // wrapped in a ring (with a 2px gap, like the reference).
                         Item {
                             width: appearanceCol.width

@@ -36,9 +36,9 @@ export PATH="/Windows/System32:/Windows/System32/WindowsPowerShell/v1.0:$PATH"
 # MUST precede the Qt bin dir (see the ordering note above).
 export PATH="C:/msys64/ucrt64/bin:$PATH"
 
-# Qt 6.11.1 (mingw_64) — the DLLs must be on PATH to *run* a dev build, and
+# Qt 6.12.1 (mingw_64) — the DLLs must be on PATH to *run* a dev build, and
 # the headers/libs to build one.
-export PATH="$PATH:C:/Qt/6.11.1/mingw_64/bin"
+export PATH="$PATH:C:/Qt/6.12.1/mingw_64/bin"
 
 # CMake + Ninja ship inside the Qt install (Qt/Tools), not in MSYS2.
 export PATH="C:/Qt/Tools/CMake_64/bin:C:/Qt/Tools/Ninja:$PATH"

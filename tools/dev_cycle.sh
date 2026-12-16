@@ -55,7 +55,7 @@
 # Machine-specific paths can be overridden by env if a checkout differs:
 #   CMAKE_BIN (default C:/Qt/Tools/CMake_64/bin/cmake.exe)
 #   MINGW_BIN (default /c/msys64/ucrt64/bin)
-#   QT_BIN    (default /c/Qt/6.11.1/mingw_64/bin)
+#   QT_BIN    (default /c/Qt/6.12.1/mingw_64/bin)
 #
 # The last line is a verdict other agents (and humans) can grep:
 #   DEV_CYCLE: PASS             exit 0
@@ -73,7 +73,7 @@ set -u
 APP="appVGRPresenterUI.exe"
 CMAKE_BIN="${CMAKE_BIN:-C:/Qt/Tools/CMake_64/bin/cmake.exe}"
 MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 HEALTH_SECS=12
 MODE="full"
 # Hang watch: after a healthy launch, background tools/gdb_watch_hang.sh so an

@@ -89,7 +89,6 @@ constexpr int64_t kTestFreeBytes = static_cast<int64_t>(200) * 1000 * 1000 * 100
 #include "modules/project/UndoRedoManager.hpp"
 #include "modules/project/WorkspaceManager.hpp"
 #include "modules/content/AssetValidator.hpp"
-#include "modules/content/AssetWatcher.hpp"
 #include "modules/content/ContentManager.hpp"
 #include "modules/content/IExporter.hpp"
 #include "modules/content/IImporter.hpp"

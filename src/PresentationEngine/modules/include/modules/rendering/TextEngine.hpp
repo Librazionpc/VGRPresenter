@@ -213,6 +213,9 @@ public:
                              const FontManager& fonts);
     // Splits text into visual lines honoring RTL ordering.
     static std::vector<std::string> SplitLines(const std::string& text, bool rtl);
+    // The bytes a laid-out line holds for `text`: curly quotes, dashes, ellipses and the like become their plain
+    // ASCII stand-ins (the glyph atlas is one byte per glyph). Anything searching a line for words folds them too.
+    static std::string FoldForAtlas(const std::string& text);
     // The identity ForcedLineBreaks is tied to: FNV-1a over the text's UTF-8 bytes. The
     // service hashes the same bytes with this same function.
     static uint64_t TextHash(const std::string& text);

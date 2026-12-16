@@ -3,6 +3,7 @@
 #include "modules/broadcast/BroadcastTypes.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -69,6 +70,23 @@ public:
                            "receiving not supported by this provider");
     }
     virtual Result<void> DisconnectReceiver(std::string_view receiverId) {
+        (void)receiverId;
+        return Ok();
+    }
+
+    // --- Receive: a source's SOUND ---
+    // An audio-only receiver on `sourceName`: its own thread pulls every audio block the source sends and hands it to
+    // `sink` (interleaved float, the source's own channel count and rate), on that thread, until stopped. Separate
+    // from the picture receiver, which is pulled only when a screen repaints and would drop the sound in between.
+    using AudioSink = std::function<void(const float* interleaved, uint32_t channels, uint32_t frames,
+                                         uint32_t rateHz)>;
+    virtual Result<BroadcastReceiverId> StartAudioReceiver(std::string_view sourceName, AudioSink sink) {
+        (void)sourceName; (void)sink;
+        return Error::Make(Err::Broadcast_Unsupported, Name(),
+                           "receiving sound not supported by this provider");
+    }
+    // Stops the thread (waits for it) and closes the receiver. Idempotent.
+    virtual Result<void> StopAudioReceiver(std::string_view receiverId) {
         (void)receiverId;
         return Ok();
     }

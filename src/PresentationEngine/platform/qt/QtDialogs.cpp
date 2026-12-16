@@ -25,6 +25,7 @@
 #include <qpa/qplatformdialoghelper.h>
 #include <qpa/qplatformtheme.h>
 
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -150,59 +151,73 @@ int NativeMessage(std::string_view title, std::string_view message, bool questio
 
 Error NoDialogs() {
     return Error::Make(Err::Unsupported, "Dialogs",
-                       "no native dialog is available in this desktop session");
+                       "no native dialog is available in this desktop session, and Qt's drawn dialogs are not installed");
 }
+
+// Qt's drawn dialogs (QtDialogs::SetDrawnFallback). Read and used on the GUI thread only.
+std::atomic<IDialogs*> g_drawn{nullptr};
 
 } // namespace
 
-QtDialogs::QtDialogs(IDialogs* fallback, std::function<bool()> fallbackSupported)
-    : fallback_(fallback), fallbackSupported_(std::move(fallbackSupported)) {}
+void QtDialogs::SetDrawnFallback(IDialogs* drawn) { g_drawn.store(drawn); }
 
 bool QtDialogs::Supported() const {
-    if (NativeFor(QPlatformTheme::FileDialog)) return true;
-    return fallbackSupported_ ? fallbackSupported_() : fallback_ != nullptr;
+    // The platform theme may only be READ on the interface thread, and this answer is asked from worker threads
+    // too: EngineBridge's device sweep and RecordingService both call IPlatform::Capabilities() off the GUI
+    // thread. So the theme query hops there like every dialog call in this file does. When the interface thread
+    // does not answer, the answer is "no native dialog" (the capability reads off) instead of reading Qt GUI
+    // state from the wrong thread.
+    if (g_drawn.load()) return true;   // Qt's drawn dialogs answer when the theme has none
+    return OnGuiThreadOr([] { return NativeFor(QPlatformTheme::FileDialog); }, false);
 }
 
+// Each call: the system's own dialog first; when there is none, Qt's drawn one; else Unsupported. Both run on
+// the GUI thread, inside the same hop.
 Result<std::optional<std::string>> QtDialogs::OpenFileDialog(std::string_view title,
                                                              const std::vector<std::string>& filters) {
     const std::string t(title);
-    auto native = OnGuiThread([&]() -> Result<std::optional<std::optional<std::string>>> {
-        return NativeFileDialog(FileKind::Open, t, filters, {});
+    return OnGuiThread([&]() -> Result<std::optional<std::string>> {
+        if (auto native = NativeFileDialog(FileKind::Open, t, filters, {})) return *native;
+        if (IDialogs* drawn = g_drawn.load()) return drawn->OpenFileDialog(t, filters);
+        return NoDialogs();
     });
-    if (native.ok() && native.value()) return *native.value();
-    return fallback_ ? fallback_->OpenFileDialog(title, filters) : Result<std::optional<std::string>>(NoDialogs());
 }
 
 Result<std::optional<std::string>> QtDialogs::SaveFileDialog(std::string_view title, std::string_view defaultName) {
     const std::string t(title), name(defaultName);
-    auto native = OnGuiThread([&]() -> Result<std::optional<std::optional<std::string>>> {
-        return NativeFileDialog(FileKind::Save, t, {}, name);
+    return OnGuiThread([&]() -> Result<std::optional<std::string>> {
+        if (auto native = NativeFileDialog(FileKind::Save, t, {}, name)) return *native;
+        if (IDialogs* drawn = g_drawn.load()) return drawn->SaveFileDialog(t, name);
+        return NoDialogs();
     });
-    if (native.ok() && native.value()) return *native.value();
-    return fallback_ ? fallback_->SaveFileDialog(title, defaultName) : Result<std::optional<std::string>>(NoDialogs());
 }
 
 Result<std::optional<std::string>> QtDialogs::SelectFolderDialog(std::string_view title) {
     const std::string t(title);
-    auto native = OnGuiThread([&]() -> Result<std::optional<std::optional<std::string>>> {
-        return NativeFileDialog(FileKind::Folder, t, {}, {});
+    return OnGuiThread([&]() -> Result<std::optional<std::string>> {
+        if (auto native = NativeFileDialog(FileKind::Folder, t, {}, {})) return *native;
+        if (IDialogs* drawn = g_drawn.load()) return drawn->SelectFolderDialog(t);
+        return NoDialogs();
     });
-    if (native.ok() && native.value()) return *native.value();
-    return fallback_ ? fallback_->SelectFolderDialog(title) : Result<std::optional<std::string>>(NoDialogs());
 }
 
 Result<void> QtDialogs::MessageDialog(std::string_view title, std::string_view message) {
     const std::string t(title), m(message);
-    auto shown = OnGuiThread([&]() -> Result<int> { return NativeMessage(t, m, false); });
-    if (shown.ok() && shown.value() >= 0) return Ok();
-    return fallback_ ? fallback_->MessageDialog(title, message) : Result<void>(NoDialogs());
+    return OnGuiThread([&]() -> Result<void> {
+        if (NativeMessage(t, m, false) >= 0) return Ok();
+        if (IDialogs* drawn = g_drawn.load()) return drawn->MessageDialog(t, m);
+        return NoDialogs();
+    });
 }
 
 Result<bool> QtDialogs::QuestionDialog(std::string_view title, std::string_view message) {
     const std::string t(title), m(message);
-    auto shown = OnGuiThread([&]() -> Result<int> { return NativeMessage(t, m, true); });
-    if (shown.ok() && shown.value() >= 0) return shown.value() == 1;
-    return fallback_ ? fallback_->QuestionDialog(title, message) : Result<bool>(NoDialogs());
+    return OnGuiThread([&]() -> Result<bool> {
+        const int native = NativeMessage(t, m, true);
+        if (native >= 0) return native == 1;
+        if (IDialogs* drawn = g_drawn.load()) return drawn->QuestionDialog(t, m);
+        return NoDialogs();
+    });
 }
 
 } // namespace bps::platform

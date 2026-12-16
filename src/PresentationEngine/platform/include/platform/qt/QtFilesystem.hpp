@@ -104,7 +104,13 @@ private:
     struct WatchEntry {
         std::string path;
         std::function<void(std::string_view)> onChange;
-        int64_t stampMs = 0;   // last write time, the change fingerprint
+        // The change fingerprint: a file's write time, or a directory's listing folded into a number (so a file
+        // rewritten INSIDE a watched directory is seen — the directory's own timestamp does not move for that).
+        int64_t stamp = 0;
+        // When the poller looks next, and how long it waits after that (steady-clock ms). A directory that
+        // stays quiet is looked at less and less often (250 ms up to 2 s); any change brings it back to 250.
+        int64_t dueMs = 0;
+        int intervalMs = 250;
     };
 
     mutable std::mutex mutex_;

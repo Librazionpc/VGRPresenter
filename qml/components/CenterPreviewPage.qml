@@ -1,4 +1,5 @@
 import QtQuick
+import QtMultimedia
 import VGRPresenterUI
 
 // ---- THE CENTRE PAGE: any tab's output frame, drawn big -----------------------------------------
@@ -39,9 +40,10 @@ Item {
     property string emptyText: qsTr("Pick something")
 
     // ---- THE POINTER -------------------------------------------------------------------------------------------------
-    // The Pointer button (Bible and The Table): the word under the mouse lights up; pressing and dragging lights the whole
-    // stretch, which stays until a click. While the passage is on air (pointsOut) that is on this page, the monitors and
-    // every output; before that it is on this page alone, so nothing on the screens moves.
+    // NOTHING LIGHTS UNDER A MOVING MOUSE (it distracts the reader). A DOUBLE-CLICK on a word highlights it, and a
+    // double-click on a highlight takes it off; with the Pointer button on, pressing and dragging highlights a stretch of
+    // words as well. Either is KEPT (see KEPT MARKS) and shows on every surface wherever its words do. While a stretch is
+    // being dragged over the passage that is on air (pointsOut) it shows on the screens as it grows.
     readonly property bool canPoint: !root.empty && root.frame !== null && root.frame.onAir !== undefined
                                      && designPreview.readingBlockIndex >= 0
     readonly property bool pointsOut: root.canPoint && root.frame.onAir === true && !root.browsing
@@ -49,22 +51,15 @@ Item {
     onCanPointChanged: if (!root.canPoint) root.pointing = false
     // Going on or off air turns it off: a Pointer tried out here must be turned on again to reach the screens.
     onPointsOutChanged: root.pointing = false
-    // Where the mouse last was. Qt reports a "move" when the text scrolls under a still mouse too; the highlight stays on
-    // its WORDS then, and only a real move picks other ones.
-    property var pointedFrom: null
     property var dragFrom: null       // the word the press landed on, while the button is held
-    property bool stretchHeld: false  // a dragged stretch is up: moving the mouse leaves it
     onPointingChanged: {
-        root.pointedFrom = AppCursor.point
         root.dragFrom = null
-        root.stretchHeld = false
         if (root.pointing)
             barWalk.stop()
         else
             root.clearPointer()
     }
     function clearPointer() {
-        root.stretchHeld = false
         designPreview.ownPointer = null
         LiveOutputService.setReadingPointer("", "", "")
     }
@@ -77,28 +72,81 @@ Item {
         else
             designPreview.ownPointer = { before: before, words: words, after: after }
     }
+    // ---- KEPT MARKS ------------------------------------------------------------------------------------------------
+    // A highlighted word or stretch STAYS: it is saved (reading.keptMarks, Main.qml hands
+    // it to LiveOutputService) and every surface marks it wherever its words show — after another pick, and after the
+    // app is opened again. A double-click on a kept mark takes it off.
+    property var lastStretch: null    // { start, end, text } of the stretch being dragged
+    function keptList() {
+        let list = []
+        try { list = JSON.parse(String(SettingsService.values["reading.keptMarks"] ?? "[]")) } catch (e) { list = [] }
+        return Array.isArray(list) ? list : []
+    }
+    function saveKept(list) { SettingsService.setValue("reading.keptMarks", JSON.stringify(list)) }
+    // [from, to) of a mark's words in `text` (ReadingPointerLayer.rangeOf finds them the same way).
+    function rangeIn(text, mark) {
+        const hay = String(text).toLowerCase()
+        const words = String(mark.words ?? "").toLowerCase()
+        const before = String(mark.before ?? "").toLowerCase()
+        const after = String(mark.after ?? "").toLowerCase()
+        if (words === "" || hay === "")
+            return [0, 0]
+        let at = hay.indexOf(before + words + after)
+        if (at >= 0)
+            at += before.length
+        else if (words.length + after.length >= 12 && hay.indexOf(words + after) >= 0)
+            at = hay.indexOf(words + after)
+        else if (before.length + words.length >= 12 && hay.indexOf(before + words) >= 0)
+            at = hay.indexOf(before + words) + before.length
+        return at < 0 ? [0, 0] : [at, at + words.length]
+    }
+    // The kept mark over [start, end) of `text`, or -1.
+    function keptAt(start, end, text) {
+        const list = root.keptList()
+        for (let i = list.length - 1; i >= 0; --i) {
+            const r = root.rangeIn(text, list[i])
+            if (r[1] > r[0] && start < r[1] && end > r[0])
+                return i
+        }
+        return -1
+    }
+    // ONE HIGHLIGHT, ONE COLOUR: kept marks that overlap the new stretch, or are parted from it by spaces only, become
+    // part of it (two marks over the same words drew as two shades).
+    function keepStretch(start, end, text) {
+        const list = root.keptList()
+        let from = start, to = end
+        for (let grew = true; grew; ) {
+            grew = false
+            for (let i = list.length - 1; i >= 0; --i) {
+                const r = root.rangeIn(text, list[i])
+                if (r[1] <= r[0])
+                    continue
+                const gap = r[0] > to ? text.slice(to, r[0]) : (from > r[1] ? text.slice(r[1], from) : "")
+                if (gap.trim() !== "")
+                    continue
+                from = Math.min(from, r[0])
+                to = Math.max(to, r[1])
+                list.splice(i, 1)
+                grew = true
+            }
+        }
+        list.push({ before: text.slice(Math.max(0, from - 40), from), words: text.slice(from, to),
+                    after: text.slice(to, to + 24), color: String(SettingsService.pointerColor) })
+        root.saveKept(list)
+    }
+    // Every kept mark over [start, end) comes off.
+    function removeKeptOver(start, end, text) {
+        root.saveKept(root.keptList().filter((mark) => {
+            const r = root.rangeIn(text, mark)
+            return !(r[1] > r[0] && start < r[1] && end > r[0])
+        }))
+    }
+
     // A new colour reaches the outputs for a mark that is already up.
     readonly property color markColor: SettingsService.pointerColor
     onMarkColorChanged: if (LiveOutputService.readingPointerWords !== "")
         LiveOutputService.setReadingPointer(LiveOutputService.readingPointerBefore, LiveOutputService.readingPointerWords,
                                             LiveOutputService.readingPointerAfter, root.markColor)
-    function pointAtMouse() {
-        const at = AppCursor.point
-        if (!at || (root.pointedFrom && Math.abs(at.x - root.pointedFrom.x) < 1 && Math.abs(at.y - root.pointedFrom.y) < 1))
-            return
-        root.pointedFrom = Qt.point(at.x, at.y)
-        const p = AppCursor.pointerPos(designPreview)
-        if (!p || AppCursor.blocked(designPreview))
-            return
-        const word = designPreview.pointerWordAt(p.x, p.y)
-        if (word)
-            root.pointAt(word.start, word.end, word.text)
-    }
-    Connections {
-        target: AppCursor
-        enabled: root.pointing && root.visible && root.dragFrom === null && !root.stretchHeld
-        function onPointerMoved() { root.pointAtMouse() }
-    }
     onVisibleChanged: {
         if (!root.visible) {
             root.pointing = false
@@ -261,34 +309,144 @@ Item {
         // BOTH axes now (its `unit` is StageGrid.fitScale of the box, and the stage is centred in it), so the
         // frame is whole at every app scale and every window/column shape instead of losing its bottom to a
         // column narrower than the stage. The page is black, so the frame's spare edge reads as the page.
+        // ---- THE LIVE STACK UNDER AND OVER THE TEXT ---------------------------------------------------------------------
+        // The page is the picture the screens will show, so it stacks what they stack: the media file (or a taken camera /
+        // screen) UNDER the text, the overlays (clock, timer, lower thirds...) under or over it, and the text drawn with its
+        // template's own values on top — the same order as a monitor tile. A host that draws its own picture (edgeToEdge)
+        // keeps it; a blackout hides the stack like it hides the screens; sound has no picture.
+        readonly property bool stacksLive: !root.edgeToEdge && !root.empty && root.frame !== null
+                                           && !LiveOutputService.blackedOut
+        readonly property bool mediaUnder: stacksLive && LiveOutputService.mediaOnAir && !LiveOutputService.mediaIsAudio
+        readonly property bool inputUnder: stacksLive && LiveOutputService.inputLabel !== ""
+        readonly property bool pictureUnder: mediaUnder || inputUnder
+
+        // ---- BLOCKS THAT SIT UNDER THE PICTURE ----------------------------------------------------------------------------
+        // A template's big boxes and shapes (a dark band, a panel) belong BEHIND the video, with only the text on top of it;
+        // the engine plans which ones (EngineBridge.backdropBlockIndexes, the monitor tile's own rule). They are marked
+        // `underVideo` and drawn by a backdrop pass UNDER the media; the text pass above skips their box (DesignPreview's
+        // paintUnderFeed). With no picture under, nothing is marked and the page draws as it always did.
+        readonly property var sourceBlocks: (designPreview.browseActive && root.browseBlocks !== null)
+                                            ? root.browseBlocks : (root.frame ? (root.frame.blocks ?? []) : [])
+        property var markedBlocks: []
+        readonly property var backdropMemo: ({ key: "", value: [] })
+        readonly property var backdropBlocks: frameBox.markedBlocks.filter(b => b.underVideo === true)
+        function refreshMarkedBlocks() {
+            const bs = frameBox.sourceBlocks
+            if (!frameBox.pictureUnder || bs.length === 0 || typeof EngineBridge === "undefined") {
+                frameBox.markedBlocks = bs
+                return
+            }
+            let key = ""
+            for (let i = 0; i < bs.length; ++i) {
+                const b = bs[i]
+                key += b.kind + "," + b.x + "," + b.y + "," + b.width + "," + b.height + ";"
+            }
+            const memo = frameBox.backdropMemo
+            if (key !== memo.key) {
+                memo.value = EngineBridge.backdropBlockIndexes(bs.map((b) => ({ meta: b.meta })))   // the plan reads only meta.underVideo
+                memo.key = key
+            }
+            const under = memo.value
+            const out = []
+            for (let i = 0; i < bs.length; ++i)
+                out.push(under.indexOf(i) >= 0 ? Object.assign({}, bs[i], { underVideo: true }) : bs[i])
+            frameBox.markedBlocks = out
+        }
+        onSourceBlocksChanged: frameBox.refreshMarkedBlocks()
+        onPictureUnderChanged: frameBox.refreshMarkedBlocks()
+        Component.onCompleted: frameBox.refreshMarkedBlocks()
+
+        DesignPreview {
+            objectName: "selfTestCenterBackdrop"
+            anchors.fill: parent
+            visible: frameBox.pictureUnder && frameBox.backdropBlocks.length > 0
+            showCheckerboard: false
+            background: "transparent"
+            backgroundImage: ""
+            blocks: frameBox.backdropBlocks
+            paintOnly: true
+        }
+
+        Item {
+            id: liveUnder
+            objectName: "selfTestCenterLiveUnder"
+            x: designPreview.stageX
+            y: designPreview.stageY
+            width: designPreview.stageW * designPreview.unitX
+            height: designPreview.stageH * designPreview.unitY
+            visible: frameBox.pictureUnder
+            clip: true
+
+            LiveMediaSurface {
+                objectName: "selfTestCenterUnderMedia"
+                anchors.fill: parent
+                active: frameBox.mediaUnder
+                fit: (root.frame && root.frame.mediaFit) ? String(root.frame.mediaFit) : "contain"
+            }
+            LiveInputSurface {
+                id: underInput
+                anchors.fill: parent
+                active: frameBox.inputUnder
+                fillMode: VideoOutput.PreserveAspectFit   // a feed is wide: shown whole
+            }
+            LiveFrameImage {
+                anchors.fill: parent
+                visible: frameBox.inputUnder && !underInput.pathGpu
+                source: visible ? "image://videopreview/" + encodeURIComponent(LiveOutputService.inputLabel)
+                                  + "?n=" + LiveOutputService.inputRev : ""
+                fillMode: Image.PreserveAspectFit
+            }
+        }
+        OverlayLayer {
+            underSlide: true
+            blacked: !frameBox.stacksLive
+        }
+
         DesignPreview {
             id: designPreview
             anchors.fill: parent
+            // The picture shows through: no stage colour / checkerboard over a file or a feed.
+            showCheckerboard: !frameBox.pictureUnder
             walkOwner: root.frame && root.frame.walkOwner !== undefined ? String(root.frame.walkOwner) : null
             // While the page scrolls by itself it keeps the blocks it began with: the selection follows the paragraph in
             // view, and the preview of THAT paragraph must not change the size and shape the text is laid out in.
-            blocks: (designPreview.browseActive && root.browseBlocks !== null)
-                    ? root.browseBlocks : (root.frame ? (root.frame.blocks ?? []) : [])
-            background: root.frame ? (root.frame.background ?? "transparent") : "transparent"
+            blocks: frameBox.markedBlocks
+            background: (frameBox.pictureUnder || !root.frame) ? "transparent" : (root.frame.background ?? "transparent")
             animateLineSteps: LiveOutputService.scrollMode
             // The pusher's own surface key: this page walks the very lines that tab's own preview walks.
             readingStyleId: root.frame ? String(root.frame.readingStyleId ?? "") : ""
             objectName: root.previewName
-            pointerPicking: root.pointing
+            pointerPicking: root.pointing || wordArea.containsMouse
+        }
+        OverlayLayer {
+            underSlide: false
+            blacked: !frameBox.stacksLive
         }
 
-        // ---- DRAGGING THE POINTER ACROSS WORDS (under the page's controls; the wheel passes through) ------------------
+        // ---- HIGHLIGHTING WORDS (under the page's controls; the wheel passes through) --------------------------------
         MouseArea {
+            id: wordArea
+            objectName: "selfTestCenterPreviewWords"
             anchors.fill: designPreview
-            enabled: root.pointing
-            preventStealing: true
+            enabled: root.canPoint
+            hoverEnabled: true          // (only so the words' places are ready under the mouse; a move marks nothing)
+            preventStealing: root.pointing
             function wordUnder(mouse) { return designPreview.pointerWordAt(mouse.x, mouse.y) }
             onPressed: (mouse) => {
+                root.lastStretch = null
+                root.dragFrom = root.pointing ? wordUnder(mouse) : null
+            }
+            onDoubleClicked: (mouse) => {
                 const word = wordUnder(mouse)
-                root.stretchHeld = false
-                root.dragFrom = word
-                if (word)
-                    root.pointAt(word.start, word.end, word.text)
+                root.dragFrom = null
+                if (!word)
+                    return
+                if (root.keptAt(word.start, word.end, word.text) >= 0)
+                    root.removeKeptOver(word.start, word.end, word.text)
+                else
+                    root.keepStretch(word.start, word.end, word.text)
+                root.clearPointer()
+                root.pointing = true        // the Pointer comes on with it, ready to drag over more words
             }
             onPositionChanged: (mouse) => {
                 const word = root.dragFrom ? wordUnder(mouse) : null
@@ -296,11 +454,22 @@ Item {
                     return
                 const start = Math.min(word.start, root.dragFrom.start)
                 const end = Math.max(word.end, root.dragFrom.end)
-                root.stretchHeld = start !== root.dragFrom.start || end !== root.dragFrom.end
+                // (a press that never leaves its word is a click, and a click marks nothing)
+                if (!root.lastStretch && start === root.dragFrom.start && end === root.dragFrom.end)
+                    return
+                root.lastStretch = { start: start, end: end, text: word.text }
                 root.pointAt(start, end, word.text)
             }
-            onReleased: root.dragFrom = null
-            onCanceled: root.dragFrom = null
+            onReleased: {
+                root.dragFrom = null
+                // A dragged stretch is kept: it is drawn as a kept mark from now on, so the moving mark goes.
+                if (root.lastStretch) {
+                    root.keepStretch(root.lastStretch.start, root.lastStretch.end, root.lastStretch.text)
+                    root.lastStretch = null
+                    root.clearPointer()
+                }
+            }
+            onCanceled: { root.dragFrom = null; root.lastStretch = null; root.clearPointer() }
         }
 
         // The host's own surfaces, on the very rectangle the stage is fitted into (under the page's controls).
@@ -308,8 +477,8 @@ Item {
             id: stageSlot
             x: root.edgeToEdge ? 0 : designPreview.stageX
             y: root.edgeToEdge ? 0 : designPreview.stageY
-            width: root.edgeToEdge ? frameBox.width : designPreview.stageW * designPreview.unit
-            height: root.edgeToEdge ? frameBox.height : designPreview.stageH * designPreview.unit
+            width: root.edgeToEdge ? frameBox.width : designPreview.stageW * designPreview.unitX
+            height: root.edgeToEdge ? frameBox.height : designPreview.stageH * designPreview.unitY
             clip: true
         }
 
@@ -631,13 +800,9 @@ Item {
             HoverDetail {
                 anchors.fill: parent
                 title: qsTr("Pointer")
-                detail: !root.pointsOut
-                        ? (root.pointing
-                           ? qsTr("Not on air: the words light on this preview only. Click here to stop.")
-                           : qsTr("Try it here: until this is on air, the words light on this preview only."))
-                        : root.pointing
-                        ? qsTr("Move over a word to light it on the screens, or drag across several. Click here to stop.")
-                        : qsTr("Shows the reader where to look: turn it on, then move over the words.")
+                detail: root.pointing
+                        ? qsTr("Double-click a word to highlight it, or drag across several. Double-click a highlight to remove it.")
+                        : qsTr("Double-click a word to highlight it. Turn this on to drag across several words.")
             }
         }
 

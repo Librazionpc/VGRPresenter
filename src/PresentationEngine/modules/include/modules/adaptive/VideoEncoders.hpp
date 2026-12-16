@@ -43,7 +43,8 @@ struct VideoEncoders {
 };
 
 // Asks the media library the app records and streams with (platform/qt/QtVideoEncoders.cpp, the same
-// code on every OS). `gpuName` is the platform's graphics adapter name, used to rule out encoders made
+// code on every OS). `gpuName` holds the names of the graphics adapters in the machine (one, or several
+// joined, as HardwareProfiler passes them), used to rule out encoders made
 // for another maker's card. Cheap after the first call.
 VideoEncoders QueryVideoEncoders(const std::string& gpuName);
 

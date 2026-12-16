@@ -37,6 +37,13 @@ const OutputStyleSpec::ShowCategoryTemplate* SceneBuilder::ShowCategoryTemplateF
     return nullptr;
 }
 
+// A slide of a dynamic show: the show library's "Dynamic shows" category, carried in the slide's meta.
+static bool IsDynamicShow(const Slide& slide) {
+    const auto meta = json::Parse(slide.metaJson);
+    const json::Value* category = meta.ok() ? meta.value().Find("showCategory") : nullptr;
+    return category && category->asString() == "Dynamic shows";
+}
+
 SceneBuilder::SlideComposition SceneBuilder::ComposeSlide(const Slide& slide,
                                                          const OutputStyleSpec& style,
                                                          bool applyGates) {
@@ -54,7 +61,9 @@ SceneBuilder::SlideComposition SceneBuilder::ComposeSlide(const Slide& slide,
     }
 
     // ---- The background the output paints ---------------------------------
-    comp.slideOwnsBackground = !slide.background.empty() && slide.background != "transparent";
+    // An output not wired to the Dynamic shows card keeps its style's own background and none of the show's.
+    const bool dynamicBlocked = !style.showDynamic && IsDynamicShow(slide);
+    comp.slideOwnsBackground = !dynamicBlocked && !slide.background.empty() && slide.background != "transparent";
     const rendering::Color styleBg = StyleBuilder::ParseColor(style.backgroundColor);
     if (styleBg.a > 0.0f && !(style.clearBackgroundOnText && comp.slideOwnsBackground)) {
         comp.background = style.backgroundColor;
@@ -84,12 +93,12 @@ SceneBuilder::SlideComposition SceneBuilder::ComposeSlide(const Slide& slide,
         comp.styleImageSuppressed = true;
         comp.clearedByTake = true;
         comp.frameTransparent = presentation::CompositorState::Instance().MediaFrameIsTransparent();
-    } else if (!presentation::CompositorState::Instance().GetTakenInput().deviceId.empty()) {
+    } else if (style.showInput && !presentation::CompositorState::Instance().GetTakenInput().deviceId.empty()) {
         comp.frameTransparent = false;
     }
 
     // ---- Which layout owns the slide -------------------------------------
-    if (applyGates && !SlideRules::StyleAdmits(style, slide)) {
+    if (dynamicBlocked || (applyGates && !SlideRules::StyleAdmits(style, slide))) {
         comp.source = SlideComposition::Source::Refused;
         return comp;
     }

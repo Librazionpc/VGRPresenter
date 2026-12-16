@@ -1,6 +1,7 @@
 #include "platform/linux/LinuxPlatform.hpp"
 #include "platform/OsTag.hpp"
 #include "platform/qt/QtRecording.hpp"
+#include "platform/sensors/SensorsPolicy.hpp"
 
 #include <QGuiApplication>
 
@@ -143,8 +144,8 @@ Snapshot LinuxPlatform::Sample() {
         }
     }
 
-    // --- Battery (best effort; absent on desktops) ---
-    for (int i = 0; i < 4; ++i) {
+    // --- Battery (best effort; absent on desktops) — only with the operator's grant: off means no /sys read ---
+    for (int i = 0; SensorsPolicy::Instance().Battery() && i < 4; ++i) {
         const std::string base = "/sys/class/power_supply/BAT" + std::to_string(i);
         std::ifstream cap(base + "/capacity");
         if (!cap.is_open()) continue;
@@ -187,6 +188,10 @@ Snapshot LinuxPlatform::Sample() {
         }
     }
 
+    // GPU engine load (hwinfo: OS sysfs, or the vendor driver where it is installed). Only fills a gap:
+    // nothing above set gpuPct, and without the vendor tree the probe is a no-op. The probe reads the privacy
+    // grants itself, so a GPU row switched off is never enumerated there.
+    sensors_.Fill(s);
     return s;
 }
 

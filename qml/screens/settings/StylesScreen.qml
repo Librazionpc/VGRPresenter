@@ -186,15 +186,16 @@ Item {
         root.editShowShows = data.showShows
         root.editShowScripture = data.showScripture
         root.editShowTable = data.showTable
-        root.editFamilyShows = data.familyTemplateShows
-        root.editFamilyMedia = data.familyTemplateMedia
-        root.editFamilyScripture = data.familyTemplateScripture
-        root.editFamilyTable = data.familyTemplateTable
-        root.editShowCategoryTemplates = (data.showCategoryTemplates ?? []).map((entry) => ({
-            category: String(entry.category ?? ""),
-            templateKey: String(entry.templateKey ?? ""),
-            overrideEnabled: !!entry.overrideEnabled
-        }))
+        // A saved pick made for another kind of content is not in use, so the dialog shows it as not picked.
+        root.editFamilyShows = TemplateLibraryService.usable(data.familyTemplateShows, "shows")
+        root.editFamilyMedia = TemplateLibraryService.usable(data.familyTemplateMedia, "media")
+        root.editFamilyScripture = TemplateLibraryService.usable(data.familyTemplateScripture, "scripture")
+        root.editFamilyTable = TemplateLibraryService.usable(data.familyTemplateTable, "table")
+        root.editShowCategoryTemplates = (data.showCategoryTemplates ?? []).map((entry) => {
+            const key = TemplateLibraryService.usable(String(entry.templateKey ?? ""), "shows")
+            return { category: String(entry.category ?? ""), templateKey: key,
+                     overrideEnabled: key !== "" && !!entry.overrideEnabled }
+        })
         const wanted = family || String(data.contentType || "")
         root.editTemplateFamily = (wanted === "shows" || wanted === "scripture"
                                    || wanted === "table") ? wanted : "shows"
@@ -252,26 +253,15 @@ Item {
                          "table": qsTr("The Table") }
         templatePicker.contentType = family
         templatePicker.contentTypeLabel = labels[family] ?? qsTr("Shows")
-        const categoryNames = {}
-        for (const c of TemplateLibraryService.categories)
-            categoryNames[c.id] = c.name
-        templatePicker.templates = TemplateLibraryService.designs().map((t) => ({
-            key: t.id, name: t.name, color: t.color, category: t.category,
-            categoryName: t.category ? (categoryNames[t.category] ?? t.category) : qsTr("Unlabeled")
-        }))
+        templatePicker.templates = TemplateLibraryService.choices(family)
         templatePicker.selectedKey = root.familyTemplateKeyFor(family)
         templatePicker.open = true
     }
 
     function openShowCategoryTemplatePicker(category) {
-        const categoryNames = {}
-        for (const c of TemplateLibraryService.categories) categoryNames[c.id] = c.name
         templatePicker.contentType = "shows"
         templatePicker.contentTypeLabel = qsTr("Shows")
-        templatePicker.templates = TemplateLibraryService.designs().map((t) => ({
-            key: t.id, name: t.name, color: t.color, category: t.category,
-            categoryName: t.category ? (categoryNames[t.category] ?? t.category) : qsTr("Unlabeled")
-        }))
+        templatePicker.templates = TemplateLibraryService.choices("shows")
         root.editCategoryTemplateTarget = String(category)
         templatePicker.selectedKey = root.showCategoryTemplate(category).templateKey
         templatePicker.open = true
@@ -431,8 +421,10 @@ Item {
                                             root.modelsRev
                                             root.templateCatalogRev
                                             const d = StyleListModel.getStyle(styleRow.index)
-                                            const keys = [d.familyTemplateShows, d.familyTemplateMedia,
-                                                          d.familyTemplateScripture, d.familyTemplateTable]
+                                            const keys = [TemplateLibraryService.usable(d.familyTemplateShows, "shows"),
+                                                          TemplateLibraryService.usable(d.familyTemplateMedia, "media"),
+                                                          TemplateLibraryService.usable(d.familyTemplateScripture, "scripture"),
+                                                          TemplateLibraryService.usable(d.familyTemplateTable, "table")]
                                                          .filter(k => k !== "")
                                             if (keys.length === 0)
                                                 keys.push(styleRow.templateKey)
@@ -491,15 +483,20 @@ Item {
                                                 root.modelsRev
                                                 root.templateCatalogRev
                                                 const data = StyleListModel.getStyle(styleRow.index)
+                                                // The name of the pick in use ("" = none, or one made for something else).
+                                                const inUse = (key, family) => {
+                                                    const usable = TemplateLibraryService.usable(key, family)
+                                                    return usable !== "" ? root.templateNameFor(usable) : ""
+                                                }
                                                 return [
                                                     { key: "shows", on: styleRow.rowShowShows,
-                                                      overrideName: data.familyTemplateShows !== "" ? root.templateNameFor(data.familyTemplateShows) : "" },
+                                                      overrideName: inUse(data.familyTemplateShows, "shows") },
                                                     { key: "media", on: styleRow.rowShowMedia,
-                                                      overrideName: data.familyTemplateMedia !== "" ? root.templateNameFor(data.familyTemplateMedia) : "" },
+                                                      overrideName: inUse(data.familyTemplateMedia, "media") },
                                                     { key: "scripture", on: styleRow.rowShowScripture,
-                                                      overrideName: data.familyTemplateScripture !== "" ? root.templateNameFor(data.familyTemplateScripture) : "" },
+                                                      overrideName: inUse(data.familyTemplateScripture, "scripture") },
                                                     { key: "table", on: styleRow.rowShowTable,
-                                                      overrideName: data.familyTemplateTable !== "" ? root.templateNameFor(data.familyTemplateTable) : "" }
+                                                      overrideName: inUse(data.familyTemplateTable, "table") }
                                                 ]
                                             }
                                             delegate: Rectangle {

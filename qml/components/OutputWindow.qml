@@ -337,7 +337,7 @@ Window {
               + "|" + LiveOutputService.inputLabel + "|" + LiveOutputService.readingStageSerial
         const memo = root.slideMemo
         if (key === memo.key) {
-            root.onAirSlide = memo.value
+            root.onAirSlide = gate.admit(memo.value)
             return
         }
         // (composed once per style for every surface of it — see LiveOutputService.composedForStyle)
@@ -346,7 +346,7 @@ Window {
             : LiveOutputService.composedForStyle(root.outputStyleId, key.slice(("slide|" + root.outputStyleId + "|" + root.stylePulse + "|").length))
         memo.key = key
         memo.value = composed
-        root.onAirSlide = composed
+        root.onAirSlide = gate.admit(composed)
     }
     readonly property var slideMemo: ({ key: "", value: {} })
     onStylePulseChanged: root.refreshOnAirSlide()
@@ -390,7 +390,7 @@ Window {
         const bs = root.onAirSlide.blocks ?? []
         if (bs.length === 0 || typeof EngineBridge === "undefined")
             return bs
-        const under = EngineBridge.backdropBlockIndexes(bs)
+        const under = EngineBridge.backdropBlockIndexes(bs.map((b) => ({ meta: b.meta })))   // the plan reads only meta.underVideo
         if (!under || under.length === 0)
             return bs
         const out = []
@@ -400,7 +400,12 @@ Window {
     }
 
     readonly property bool blacked: LiveOutputService.blackedOut
-    readonly property bool inputTaken: !root.blacked && LiveOutputService.inputLabel !== ""
+    // A camera / screen put on air shows here only when it is wired to this output (see videoInputAllowed).
+    readonly property bool inputAllowed: {
+        Deps.on(OutputListModel.videoGateRevision)
+        return OutputListModel.videoInputAllowedForName(root.routeOutputName, LiveOutputService.inputLabel)
+    }
+    readonly property bool inputTaken: !root.blacked && LiveOutputService.inputLabel !== "" && root.inputAllowed
     // The ENGINE already composes this output's picture when a CAMERA is taken — the video AND this
     // output's slide, exactly what the NDI feed sends. While that frame is flowing, this window shows it
     // instead of rebuilding it here: the raw video image (a JPEG decode on the interface thread), the
@@ -425,6 +430,7 @@ Window {
         outputEnabled: root.outputEnabled
         blacked: root.blacked
         inputTaken: root.inputTaken
+        onDynamicOnChanged: Qt.callLater(root.refreshOnAirSlide)
     }
     readonly property bool mediaGateOpen: gate.mediaOpen
     readonly property bool mediaOnAir: gate.mediaOnAir
@@ -550,6 +556,10 @@ Window {
     }
 
     DesignPreview {
+        allowedVideoBuses: {
+            Deps.on(OutputListModel.videoGateRevision)
+            return OutputListModel.videoBusesForName(root.routeOutputName)
+        }
         anchors.fill: parent
         visible: !root.blacked && root.hasSlidePreview && !root.framePriority && !root.engineComposed
         // Only Scroll mode draws the passage flow, matching the engine's
@@ -563,7 +573,7 @@ Window {
         // layer is above LiveMediaSurface, so painting it here is a picture hidden behind a slide.
         backgroundImage: (root.mediaOnAir || root.inputTaken || root.onAirSlide.frameTransparent === true)
             ? "" : (root.onAirSlide.styleImagePainted === true ? root.onAirSlide.styleImage : "")
-        blocks: root.blocksForPreview
+        blocks: root.blacked ? [] : root.blocksForPreview   // invisible while blacked: lay nothing out
         background: (root.mediaOnAir || root.inputTaken || root.onAirSlide.frameTransparent === true)
                     ? "transparent" : (root.onAirSlide.background ?? "transparent")
     }

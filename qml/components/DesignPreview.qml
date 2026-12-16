@@ -8,6 +8,8 @@ Item {
     property var blocks: []
     property string background: "transparent"
     property bool paintOnly: false
+    // The video buses whose camera boxes this surface may show: the ones wired to its output. null = not an output.
+    property var allowedVideoBuses: null
     property string backgroundImage: ""
     property bool showCheckerboard: true
     // What time the clocks show; the host ticks it (one shared ticker rather than one per card).
@@ -32,6 +34,19 @@ Item {
     // While that surface shows words that are NOT on air it holds the mark itself (`ownPointer`), so no screen sees it.
     property bool pointerPicking: false
     property var ownPointer: null
+    // A KEPT stretch stays on every screen whether or not anyone is pointing: a block that holds one needs the layer too.
+    function holdsKeptMark(text) {
+        const marks = LiveOutputService.keptMarks
+        if (marks.length === 0)
+            return false
+        const hay = String(text ?? "").toLowerCase()
+        for (let i = 0; i < marks.length; ++i) {
+            const words = String(marks[i].words ?? "").toLowerCase()
+            if (words !== "" && hay.indexOf(words) >= 0)
+                return true
+        }
+        return false
+    }
     function pointerWordAt(x, y) {
         const el = root.readingBlockIndex >= 0 ? blockItems.itemAt(root.readingBlockIndex) : null
         return el ? el.wordAt(x, y) : null
@@ -300,7 +315,12 @@ Item {
             ? "DIFFERS in line count: text=" + flow.lineCount + " table=" + expected
               + " sliced=" + (flow.sliced === true) + " first=" + root.sliceFirst
               + " flowW=" + (flow.width - flow.leftPadding - flow.rightPadding).toFixed(1)
-              + " px=" + Number(flow.font.pixelSize).toFixed(2)
+              + " px=" + Number(flow.font.pixelSize).toFixed(2) + " fam='" + flow.font.family + "' w=" + flow.font.weight
+              + " render=" + flow.renderType + " wrap=" + flow.wrapMode
+              + " nl=" + (String(flow.text).split("\n").length - 1) + " endNL=" + /\n$/.test(String(flow.text))
+              + " ls=" + flow.font.letterSpacing + " ws=" + flow.font.wordSpacing + " italic=" + flow.font.italic
+              + " cap=" + flow.font.capitalization + " metaFamily='" + String(block.meta.fontFamily ?? "") + "'"
+              + " modelFamily='" + String(((block.modelData || {}).meta || {}).fontFamily ?? "") + "' sliceText=" + JSON.stringify(String(flow.text))
               + " colPx=" + Number(LiveOutputService.readingColumnPxFor(style)).toFixed(2)
               + " box=" + block.width + "x" + block.height + " chars=" + flowText.length
               + " sliceStyle=" + String(root.sliceStyle).slice(0, 8) + " sliceTable=" + root.sliceTable
@@ -405,7 +425,21 @@ Item {
     readonly property string walkSwapTo: root.walkSwapFrom !== "" ? String(LiveOutputService.walkSwapTo ?? "") : ""
     function swapWalkNumbers(text, from, to) {
         const t = String(text)
-        return (from === "" || to === "" || t.indexOf(from) < 0) ? t : t.split(from).join(to)
+        if (from === "" || to === "")
+            return t
+        if (t.indexOf(from) >= 0)
+            return t.split(from).join(to)
+        // A surface that RECOMPOSED mid-walk carries a later label than the pick's ("47-1100X 3", not the "47-1100X 1"
+        // that `from` names), so the plain swap missed and the label stood still until the next recomposition. Where the
+        // walk's label has a code ("47-1100X 13"), whatever paragraph numbers follow that code are the walk's.
+        const sp = to.lastIndexOf(" ")
+        if (sp <= 0)
+            return t   // numbers alone ("3"): never swap a bare number in someone's text
+        const code = to.slice(0, sp + 1)
+        if (t.indexOf(code) < 0)
+            return t
+        const esc = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        return t.replace(new RegExp(esc + "[0-9][0-9\\-–,:]*", "g"), to)
     }
     function refreshSlice() {
         if (!EngineBridge.perfProbe) {
@@ -558,8 +592,20 @@ Item {
             return byWidth                       // (not laid out yet — the stage's own shape decides, as before)
         return Math.min(byWidth, root.height / StageGrid.h)
     }
-    readonly property real stageX: Math.max(0, (root.width - root.stageW * root.unit) / 2)
-    readonly property real stageY: Math.max(0, (root.height - root.stageH * root.unit) / 2)
+    // ---- A 16:9 BOX IS FILLED, NOT PILLAR-BOXED ------------------------------------------------------------
+    // The stage is 754 x 428 (1.7617), not 16:9 (1.7778). Fitted by its shorter side into a 1920 x 1080 output
+    // it was 1902.6 wide and centred: 8.7 px of bare background down both sides, so a template's full-width box
+    // (a dark band, a tinted verse box, a picture) stopped short of the screen's edges while the engine's own
+    // frame (the NDI / stream / recording picture, which maps stage -> frame on each axis: BlockRect) reached
+    // them. A box whose shape is within 3 % of the stage's therefore takes each axis on its own (`unitX` /
+    // `unitY`, a ~1 % stretch nobody can see, and the same one the engine makes); any other box keeps the
+    // uniform fit and its centred margins.
+    readonly property bool fillsBox: root.width > 0 && root.height > 0
+        && Math.abs((root.width / root.height) / (StageGrid.w / StageGrid.h) - 1) <= 0.03
+    readonly property real unitX: root.fillsBox ? root.width / StageGrid.w : root.unit
+    readonly property real unitY: root.fillsBox ? root.height / StageGrid.h : root.unit
+    readonly property real stageX: Math.max(0, (root.width - root.stageW * root.unitX) / 2)
+    readonly property real stageY: Math.max(0, (root.height - root.stageH * root.unitY) / 2)
 
     implicitHeight: StageGrid.heightForWidth(width)
     clip: true
@@ -592,8 +638,7 @@ Item {
         width: root.stageW; height: root.stageH
         // (centred in the box: a box with room to spare shows the stage in the middle, not hanging off the top)
         x: root.stageX; y: root.stageY
-        scale: root.unit
-        transformOrigin: Item.TopLeft
+        transform: Scale { origin.x: 0; origin.y: 0; xScale: root.unitX; yScale: root.unitY }
 
         Checkerboard {
             anchors.fill: parent
@@ -956,7 +1001,8 @@ Item {
                     textCase: el.meta.textCase ?? "none"
                 }
                 readonly property bool pointerShown: el.readingBlock && !root.paintOnly && !el.browsing
-                    && (root.pointerPicking || LiveOutputService.readingPointerWords !== "")
+                    && (root.pointerPicking || LiveOutputService.readingPointerWords !== ""
+                        || root.holdsKeptMark(el.drawsFlow ? flowText.text : fitText.text))
                 function wordAt(x, y) {
                     const inBlock = el.mapFromItem(root, x, y)
                     if (inBlock.x < 0 || inBlock.y < 0 || inBlock.x > el.width || inBlock.y > el.height)
@@ -1148,7 +1194,8 @@ Item {
                         y: browseFlow.y
                         width: browseFlow.width
                         height: browseFlow.height
-                        active: el.browsing && !root.paintOnly && root.pointerPicking
+                        active: el.browsing && !root.paintOnly
+                                && (root.pointerPicking || root.holdsKeptMark(browseFlow.text))
                         sourceComponent: ReadingPointerLayer {
                             own: root.ownPointer
                             layout: browseFlow
@@ -1327,6 +1374,8 @@ Item {
                 Loader {
                     anchors.fill: parent
                     active: el.kind === "bus" && !root.paintOnly
+                            && (root.allowedVideoBuses === null || !(Number(el.meta.busId ?? 0) > 0)
+                                || root.allowedVideoBuses.indexOf(Number(el.meta.busId)) >= 0)
                     sourceComponent: Rectangle {
                         radius: 6
                         color: "#000000"

@@ -76,10 +76,10 @@ esac
 
 if [ -d /c/msys64/ucrt64/bin ]; then
     MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 else
     MINGW_BIN="${MINGW_BIN:-C:/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-C:/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-C:/Qt/6.12.1/mingw_64/bin}"
 fi
 
 if [ ! -f "$BUILD/$APP" ]; then
@@ -178,13 +178,22 @@ AUDIOSTATUS="$(FIELD "$RESULT" audioStatus)"
 # monitor gesture) and read what it delivers. The tap is read after the engine's
 # warm-up grace, and the light must AGREE with it — "starved" amber, "ok"/""
 # connected — because the point is the card's own answer, not the bridge's.
+# No tap held is a FAULT only when a routed video source was alive to hold: with every one offline (an
+# unplugged display, no NDI sender running) there is nothing on this machine to tap, and the run says so
+# and goes on to judge the audio half and the lights instead of failing on the setup.
+LIVEVIDEO="$(FIELD "$RESULT" liveVideo)"
+VIDEOHALF="held"
 if [ "${HELDBUS:--1}" -lt 0 ]; then
-    echo "BUSLIGHT: FAIL nodelivery — the run never held a tap, so the light's live half was not exercised"
-    exit 12
+    if [ "${LIVEVIDEO:-0}" != "0" ]; then
+        echo "BUSLIGHT: FAIL nodelivery — $LIVEVIDEO routed video source(s) were alive but the run never held a tap, so the light's live half was not exercised"
+        exit 12
+    fi
+    VIDEOHALF="none-alive"
+    echo "== no routed video source is alive on this machine: the video tap half is not exercised =="
 fi
 WANTSTATUS="connected"
 [ "$DELIVERY" = "starved" ] && WANTSTATUS="starved"
-if [ "$HELDSTATUS" != "$WANTSTATUS" ]; then
+if [ "$VIDEOHALF" = "held" ] && [ "$HELDSTATUS" != "$WANTSTATUS" ]; then
     echo "BUSLIGHT: FAIL lightvideo — the held tap's delivery was '$DELIVERY' but the card read '$HELDSTATUS' (wanted '$WANTSTATUS'): the light is not consuming its own live half"
     exit 13
 fi
@@ -241,8 +250,8 @@ if echo "$WRONGKIND" | grep -q "alive=false"; then
 fi
 
 if [ "$VERDICT" != "PASS" ]; then
-    echo "BUSLIGHT: FAIL status — routed=$ROUTED green=$GREEN err=$ERR (see the per-bus lines above)"
+    echo "BUSLIGHT: FAIL status — routed=$ROUTED green=$GREEN agree=$(FIELD "$RESULT" agree) err=$ERR (a light disagreed with its sources' health; see the per-bus lines above)"
     exit 6
 fi
-echo "BUSLIGHT: PASS green=$GREEN/$ROUTED buses=${BUSES:-?} pings=$PINGS video=$DELIVERY audio=$AUDIO heldBus=$HELDBUS audioBus=$AUDIOBUS"
+echo "BUSLIGHT: PASS green=$GREEN/$ROUTED agree=$(FIELD "$RESULT" agree)/$ROUTED buses=${BUSES:-?} pings=$PINGS video=$DELIVERY ($VIDEOHALF) audio=$AUDIO heldBus=$HELDBUS audioBus=$AUDIOBUS"
 exit 0

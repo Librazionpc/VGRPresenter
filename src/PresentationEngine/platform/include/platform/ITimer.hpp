@@ -16,6 +16,10 @@ public:
     virtual int64_t WallClockMs() const = 0;
     // Sleep the calling thread for `micros` microseconds.
     virtual void SleepMicros(int64_t micros) const = 0;
+    // Fine-grained OS timers (1 ms) for the engine's waits — the scheduler's timeline, pacing loops, std:: sleeps.
+    // Windows' default tick is 15.6 ms (timeBeginPeriod / timeEndPeriod, process-wide); Linux and macOS are fine
+    // already, so it is a no-op there. Each `true` must be paired with a `false`.
+    virtual void RequestFineTimers(bool on) const { (void)on; }
 
     // Broken-down wall-clock time (UTC and local) for display / scheduling.
     struct ClockParts {

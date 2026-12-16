@@ -32,8 +32,15 @@ Rectangle {
     property int highlightedIndex: -1
     signal itemPicked(int index, var payload)
 
+    // ROWS ARE BUILT WHEN THE MENU FIRST OPENS. Every menu in the app exists from the start, closed, and building their
+    // rows then (over a thousand items) was a large part of the time before the window appeared. The panel's size comes
+    // from the model alone, so a caller can still place a menu that has never been open.
+    property bool built: false
+    Component.onCompleted: if (root.visible) root.built = true
+
     onVisibleChanged: {
         if (root.visible) {
+            root.built = true
             AppCursor.pushBlocker(root)
             itemFlick.contentY = 0
         } else {
@@ -204,39 +211,16 @@ Rectangle {
     // Floor for a fitted panel — narrower than this a menu reads as a chip.
     property real minFitWidth: 140
 
-    Column {
-        id: sizerCol
-        visible: false
-        width: 0; height: 0
-        Repeater {
-            model: root.model
-            Item {
-                required property var modelData
-                readonly property bool isDivider: modelData === undefined || modelData === null
-                                                  || modelData.divider === true
-                readonly property bool hasTrailing: !isDivider && modelData.trailing !== undefined
-                                                    && modelData.trailing !== ""
-                readonly property real sizerWidth: isDivider ? 0 : Math.ceil(
-                    labelSizer.implicitWidth
-                    + (hasTrailing ? trailingSizer.implicitWidth + 54 : 32))
-                Text {
-                    id: labelSizer
-                    visible: false
-                    font.family: root.uiFamily
-                    font.pixelSize: root.rowFont
-                    font.weight: Font.Medium
-                    text: parent.isDivider || parent.modelData.label === undefined
-                          ? "" : parent.modelData.label
-                }
-                Text {
-                    id: trailingSizer
-                    visible: false
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 10 // Theme.textXs
-                    text: parent.hasTrailing ? parent.modelData.trailing : ""
-                }
-            }
-        }
+    FontMetrics {
+        id: labelMetrics
+        font.family: root.uiFamily
+        font.pixelSize: root.rowFont
+        font.weight: Font.Medium
+    }
+    FontMetrics {
+        id: trailingMetrics
+        font.family: Theme.fontFamily
+        font.pixelSize: 10 // Theme.textXs
     }
     // Header twins — a fitted panel must fit the title/version lines too.
     Text {
@@ -256,10 +240,20 @@ Rectangle {
     }
     readonly property real fittedWidth: {
         let w = root.minFitWidth
-        const kids = sizerCol.children
-        for (let i = 0; i < kids.length; ++i)
-            if (kids[i].sizerWidth !== undefined)
-                w = Math.max(w, kids[i].sizerWidth)
+        if (!(root.fitContentWidth || root.autoFit))
+            return w
+        Deps.on(root.uiFamily)
+        Deps.on(root.rowFont)
+        const m = root.model
+        for (let i = 0; m && i < m.length; ++i) {
+            const row = m[i]
+            if (!row || row.divider === true)
+                continue
+            const label = row.label === undefined ? "" : String(row.label)
+            const trailing = row.trailing === undefined ? "" : String(row.trailing)
+            w = Math.max(w, Math.ceil(labelMetrics.advanceWidth(label)
+                                      + (trailing !== "" ? trailingMetrics.advanceWidth(trailing) + 54 : 32)))
+        }
         if (root.headerTitle !== "")
             w = Math.max(w, 16 + headerTitleSizer.implicitWidth + 16,
                             16 + headerSubSizer.implicitWidth + 16)
@@ -284,7 +278,16 @@ Rectangle {
         return true
     }
     width: root.widthCap > 0 ? Math.min(root.naturalWidth, root.widthCap) : root.naturalWidth
-    readonly property real contentHeight: headerCol.height + itemList.height + 16
+    // The rows' height, worked out from the model: the rows themselves may not be built yet.
+    readonly property real listHeight: {
+        const m = root.model
+        const row = root.rowHeight >= 0 ? root.rowHeight : 34
+        let h = 0
+        for (let i = 0; m && i < m.length; ++i)
+            h += m[i] && m[i].divider === true ? 11 : row
+        return h
+    }
+    readonly property real contentHeight: headerCol.height + root.listHeight + 16
     readonly property int effMaxHeight: {
         let cap = root.roomCap
         if (root.maxHeight > 0)
@@ -338,9 +341,9 @@ Rectangle {
         Flickable {
             id: itemFlick
             width: content.width
-            height: root.effMaxHeight > 0 ? root.listViewport : itemList.height
+            height: root.effMaxHeight > 0 ? root.listViewport : root.listHeight
             contentWidth: width
-            contentHeight: itemList.height
+            contentHeight: root.listHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             interactive: root.effMaxHeight > 0 && contentHeight > height
@@ -360,7 +363,7 @@ Rectangle {
                 width: parent.width
 
                 Repeater {
-                    model: root.model
+                    model: root.built ? root.model : []
                     delegate: Loader {
                         required property var modelData
                         required property int index
@@ -492,7 +495,11 @@ Rectangle {
     }
 
     MouseArea {
-        enabled: root.visible && root.dismissOnOutsideClick
+        // VISIBLE only while it can act. It is moved onto the menu's PARENT and fills it, so with only `enabled` bound
+        // it stayed in the scene over that whole screen while the menu was closed — and under Qt 6.12 a MouseArea
+        // above a button takes the pointer's cursor: no button, row or link beneath showed its hand cursor.
+        visible: root.visible && root.dismissOnOutsideClick
+        enabled: visible
         parent: root.parent
         anchors.fill: parent
         z: root.z - 1

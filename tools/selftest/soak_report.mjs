@@ -20,6 +20,11 @@ for (const m of read(appLogPath).matchAll(/\[SELFTEST-SOAK\] t=(\d+) presses=(\d
 const stalls = [];
 for (const m of read(engineLogPath).matchAll(/^(\d\d):(\d\d):(\d\d)\.\d+ .*GuiStall: the interface thread was silent for about (\d+) ms/gm))
   stalls.push({ at: (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]), ms: +m[4] });
+// The scenario's own "done" line is the end of the live part: after it the app QUITS, and a quit that waits for the
+// worker threads to drain (EngineWorker::shutdown -> QThread::wait) shows up as a multi-second "stall" that no operator
+// ever sees. Stalls from that moment on are not counted.
+const doneSec = (() => { const m = /^(\d\d):(\d\d):(\d\d)\.\d+ .*\[SELFTEST-SOAK\] done/m.exec(read(appLogPath)); return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) : Infinity; })();
+for (let i = stalls.length - 1; i >= 0; --i) if (stalls[i].at >= doneSec) stalls.splice(i, 1);
 const firstLogSec = (() => { const m = /^(\d\d):(\d\d):(\d\d)\./m.exec(read(engineLogPath)); return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) : 0; })();
 
 const stepCosts = [...read(engineLogPath).matchAll(/StepCost\] notify readingScrollChanged=(\d+)ms/g)].map((m) => +m[1]);

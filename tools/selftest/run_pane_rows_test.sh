@@ -49,10 +49,10 @@ WAIT_SECS="${1:-120}"
 
 if [ -d /c/msys64/ucrt64/bin ]; then
     MINGW_BIN="${MINGW_BIN:-/c/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-/c/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-/c/Qt/6.12.1/mingw_64/bin}"
 else
     MINGW_BIN="${MINGW_BIN:-C:/msys64/ucrt64/bin}"
-    QT_BIN="${QT_BIN:-C:/Qt/6.11.1/mingw_64/bin}"
+    QT_BIN="${QT_BIN:-C:/Qt/6.12.1/mingw_64/bin}"
 fi
 
 . "$HERE/../agent_env.sh"
@@ -95,7 +95,9 @@ wait "$RUN_PID" 2>/dev/null
 echo "== scenario (per list: rows / built / scrolledBuilt / lastRow) =="
 grep -a "\[SELFTEST-PANEROWS\]" "$LOG" 2>/dev/null
 echo "== QML errors (should be none) =="
-QML_ERRORS="$(grep -aE "QML|RangeError|Cannot read|TypeError" "$LOG" 2>/dev/null | head -8)"
+# Real QML trouble only: a WARN/ERROR line naming a .qml file, or a JS error. A bare "QML" matched the app's own
+# routine lines ("QML load begin", "published to QML", every [QML] [SELFTEST-…] line) and failed every run.
+QML_ERRORS="$(grep -aE "\[(WARN|ERROR)\].*\.qml:[0-9]|RangeError|Cannot read|TypeError|ReferenceError" "$LOG" 2>/dev/null | head -8)"
 echo "${QML_ERRORS:-none}"
 echo "== pane screenshot =="
 if [ -s "$BUILD/panerows_pane.png" ]; then

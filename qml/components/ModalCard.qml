@@ -94,6 +94,7 @@ Item {
     // inherit a scale from, so its CARD applies the app scale itself (see AppScale.qml).
     parent: Overlay.overlay
     anchors.fill: parent
+    anchors.topMargin: ModalStack.chromeHeight
     visible: opacity > 0
     enabled: opacity > 0
     opacity: shown ? 1 : 0

@@ -1,5 +1,6 @@
 #include "platform/windows/WindowsPlatform.hpp"
 #include "platform/windows/WinUtil.hpp"
+#include "platform/sensors/SensorsPolicy.hpp"
 
 #include <windows.h>
 #include <iphlpapi.h>
@@ -32,7 +33,10 @@ public:
         double cpuTempC = -1.0;
     };
 
-    Values Read()
+    // gpu: the operator's GPU grant (Settings > Privacy & Sensors). Off: no GPU value is produced here — the
+    // engine's own performance and thermal counters are still read, because they are machine load, not a GPU
+    // reading, and the same PDH query carries them.
+    Values Read(bool gpu)
     {
         Values v;
         std::lock_guard<std::mutex> lock(mutex_);
@@ -40,10 +44,10 @@ public:
             return v;
         if (PdhCollectQueryData(query_) != ERROR_SUCCESS)
             return v;
-        if (gpu_) {
-            const double gpu = OwnGpu(gpu_);
-            if (gpu >= 0.0)
-                v.gpuPct = Clamp(gpu, 0.0, 100.0);
+        if (gpu && gpu_) {
+            const double gpuValue = OwnGpu(gpu_);
+            if (gpuValue >= 0.0)
+                v.gpuPct = Clamp(gpuValue, 0.0, 100.0);
         }
         if (perf_)
             v.cpuPerfPct = Single(perf_);
@@ -191,7 +195,7 @@ PlatformCapabilities WindowsPlatform::Capabilities() const {
     c.displayEnumeration = true;
     c.batteryTelemetry = true;
     c.desktopNotifications = true;
-    c.nativeDialogs = true;
+    c.nativeDialogs = dialogs_.Supported();   // Qt's platform theme: the system's own file dialog
     c.clipboardImages = true;
     return c;
 }
@@ -390,9 +394,9 @@ Snapshot WindowsPlatform::Sample() {
         FreeMibTable(table);
     }
 
-    // Battery.
+    // Battery — only with the operator's grant: off means the call is not made, so the fields stay -1/false.
     SYSTEM_POWER_STATUS sp{};
-    if (GetSystemPowerStatus(&sp)) {
+    if (SensorsPolicy::Instance().Battery() && GetSystemPowerStatus(&sp)) {
         if (sp.BatteryFlag != 128 && sp.BatteryFlag != 255) {
             s.batteryPercent = sp.BatteryLifePercent <= 100 ? sp.BatteryLifePercent : -1;
             s.onBattery = (sp.ACLineStatus == 0);
@@ -409,8 +413,9 @@ Snapshot WindowsPlatform::Sample() {
     // The main graphics adapter's own video memory, from DXGI (asked once; see WindowsGpu.cpp).
     s.gpuVramTotalBytes = win::PrimaryGpu().vramBytes;
 
-    // Live health (GPU %, CPU speed vs nominal, package temperature) from PDH.
-    const HealthCounters::Values health = Health().Read();
+    // Live health (GPU %, CPU speed vs nominal, package temperature) from PDH. The GPU % is asked for only
+    // with its grant; without it HealthCounters produces no GPU value at all.
+    const HealthCounters::Values health = Health().Read(SensorsPolicy::Instance().GpuSensors());
     s.gpuPct = health.gpuPct;
     s.cpuPerfPct = health.cpuPerfPct;
     s.cpuTempC = health.cpuTempC;

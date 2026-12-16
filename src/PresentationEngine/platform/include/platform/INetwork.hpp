@@ -53,3 +53,18 @@ public:
                                                         std::string* diag = nullptr) = 0;
 };
 } // namespace bps::platform
+namespace bps::platform {
+// THE OS FIREWALL'S RULE FOR THIS APP — the one network question Qt cannot answer (NDI needs inbound
+// connections). Windows (netsh + UAC) and Linux (ufw / firewalld) have an implementation; the Qt network
+// service (QtComposed.hpp) forwards its two firewall calls here and answers Unavailable without one.
+class IFirewall {
+public:
+    virtual ~IFirewall() = default;
+    virtual INetwork::FirewallAccess ProbeInboundAccess(const std::string& appPath,
+                                                        const std::string& ruleName) const = 0;
+    virtual INetwork::FirewallRequestOutcome RequestInboundAccess(const std::string& appPath,
+                                                                  const std::string& ruleName,
+                                                                  const std::string& description,
+                                                                  std::string* diag) = 0;
+};
+} // namespace bps::platform

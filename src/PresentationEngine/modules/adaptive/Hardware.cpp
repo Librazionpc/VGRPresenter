@@ -61,11 +61,16 @@ void HardwareProfiler::Refresh() {
     }
 
     // GPU name: shown on the dashboard, and used to rule out another maker's video encoders.
+    // The name is the adapter that draws; the encoders are matched against EVERY adapter (a hybrid laptop's
+    // Intel chip still has Quick Sync when the NVIDIA one draws, and the reverse).
+    std::string allGpus;
     try {
-        info.gpuName = platform.Environment().Current().gpuName;
+        const auto env = platform.Environment().Current();
+        info.gpuName = env.gpuName;
+        for (const auto& name : env.gpuNames) allGpus += name + " | ";
     } catch (...) {
     }
-    info.video = QueryVideoEncoders(info.gpuName);
+    info.video = QueryVideoEncoders(allGpus.empty() ? info.gpuName : allGpus);
 
     // Publish the finished view: the lock covers the assignment only.
     std::lock_guard<std::mutex> lock(mutex_);

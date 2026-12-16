@@ -32,6 +32,7 @@ Rectangle {
     property bool gateChips: false
     property bool overlayOn: true
     property bool mediaOn: true
+    property bool dynamicOn: true
     property bool enableToggle: false
     property bool outputEnabled: true
 
@@ -43,7 +44,7 @@ Rectangle {
     // The transport pill was pressed. The canvas decides what it MEANS per layer
     // (a REC / STREAM card starts or stops a take on its own node).
     signal actionTriggered(string key)
-    // A gate chip was pressed. "overlay" or "media"; the canvas flips that row's
+    // A gate chip was pressed. "overlay", "media" or "dynamic"; the canvas flips that row's
     // flag (OutputListModel) and the chip fades to its new state.
     signal gateToggled(string key, string gate)
     signal outputEnabledToggled(string key)
@@ -199,7 +200,8 @@ Rectangle {
                     Repeater {
                         model: [
                             { gate: "overlay", label: "O", on: root.overlayOn },
-                            { gate: "media", label: "M", on: root.mediaOn }
+                            { gate: "media", label: "M", on: root.mediaOn },
+                            { gate: "dynamic", label: "D", on: root.dynamicOn }
                         ]
 
                         delegate: Item {

@@ -92,7 +92,7 @@ enum class ColorProfile : int {
 
 // --- A display device: a physical/virtual output the engine can route to --------
 struct DisplayDevice {
-    std::string id;            // stable id ("eDP-1", "\\.\DISPLAY1", "virtual-aud")
+    std::string id;            // stable id ("DELL P2422H", "eDP-1", "virtual-aud")
     std::string name;          // friendly name
     int x = 0;                 // virtual-desktop origin
     int y = 0;

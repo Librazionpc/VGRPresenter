@@ -26,6 +26,7 @@
 #include <memory>
 
 #include <cstdio>
+#include <cstring>
 #include <atomic>
 #include <chrono>
 #include <iterator>
@@ -43,6 +44,7 @@
 #include "services/CallTrace.h"
 #include "services/CrashHandler.h"
 #include "services/CapacityService.h"
+#include "services/DrawnDialogs.h"
 #include "services/FieldReportService.h"
 #include "services/FontService.h"
 #include "services/GuardedApplication.h"
@@ -69,8 +71,13 @@
 #include "core/logging/ChangeGate.hpp"
 #include "core/logging/LogTap.hpp"
 #include "core/logging/Logger.hpp"
+#include "core/kernel/Kernel.hpp"
+#include "modules/library/TheTableLibrary.hpp"
+#include "services/DataRoot.h"
 #include "core/logging/QtMessagePolicy.hpp"
 #include "modules/rendering/RenderEngine.hpp"
+#include "modules/adaptive/AdaptiveRuntime.hpp"
+#include "platform/qt/QtComposed.hpp"   // QtEnvironment: the GPU name Qt draws with
 #ifdef VGR_ENABLE_SELFTEST
 #include "SelfTestDriver.h"
 #endif
@@ -751,12 +758,51 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 }
 #endif
 
+// --prepare: THE INSTALLER'S LAST STEP. A first start builds the Bibles' search index and The Table's cache and word
+// list while the operator waits. This does only that, from this computer's own data, with no window, and leaves; the
+// first start then just loads them. Nothing depends on it: without it (or after it failed) the app builds them itself.
+int prepareLibraries(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("VGRPresenter"));
+    app.setOrganizationName(QStringLiteral("VGR"));
+#ifdef Q_OS_WIN
+    // The installer waits for this process: it must never wait for ever.
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::minutes(3));
+        TerminateProcess(GetCurrentProcess(), 3);
+    }).detach();
+#endif
+    bps::Logger::Instance().SetLevelFloor(bps::LogLevel::Warning);
+    QElapsedTimer clock;
+    clock.start();
+    const QString dataDir = dataroot::appDataRoot() + QStringLiteral("/enginedata");
+    QDir().mkpath(dataDir);
+    bps::BootOptions options;   // the same data folder EngineBridge::boot gives the engine
+    options.dataDir = dataDir.toStdString();
+    options.logLevel = bps::LogLevel::Warning;
+    if (!bps::Kernel::Instance().Boot(options).ok())   // opens the Bibles, which writes their caches
+        return 1;
+    {
+        auto &platform = bps::platform::PlatformAccessor::Get();
+        const auto table = bps::library::TheTableLibrary::Open(
+            platform.Filesystem().Join(platform.Paths().UserDataDir(), "the_table.json"));
+        if (table)
+            (void)table->IndexVocabularyWithSearchEngine();   // the word list, saved into the same cache
+    }
+    (void)bps::Kernel::Instance().Shutdown();   // waits for the cache writes
+    std::printf("prepare: done in %lld ms\n", static_cast<long long>(clock.elapsed()));
+    return 0;
+}
+
 int main(int argc, char *argv[])
 {
     heapprofile::start();   // VGR_HEAP_PROFILE=1 (development builds): who owns the heap — see src/HeapProfile.cpp
     selectProfile();
     if (qEnvironmentVariableIsSet("VGR_SANDBOX"))
         QStandardPaths::setTestModeEnabled(true);
+    if (argc > 1 && std::strcmp(argv[1], "--prepare") == 0)
+        return prepareLibraries(argc, argv);
 
     // Deployment mode (see services/DeploymentMode.h): the log keeps warnings and errors only.
     if (deployment::enabled())
@@ -767,6 +813,11 @@ int main(int argc, char *argv[])
     // to the operator as a toast. None of them is a font the app can use. (QT_LOGGING_RULES still wins.)
     if (!qEnvironmentVariableIsSet("QT_LOGGING_RULES"))
         QLoggingCategory::setFilterRules(QStringLiteral("qt.qpa.fonts.warning=false"));
+
+    // Qt splits large fills and image resizes across its own helper threads and waits for them; that wait froze the
+    // interface for good on a first start (a background fill, Settings - Routing). One thread does them: slower by a
+    // few milliseconds, never stuck. Read by Qt the first time it would use the threads.
+    qputenv("QT_NO_GUI_THREADPOOL", "1");
 
     GuardedApplication app(argc, argv);
     // ONE RUNNING COPY: before anything is loaded, opened or written (see claimSingleInstance).
@@ -796,29 +847,9 @@ int main(int argc, char *argv[])
             uiFont.setFamily(family);
         app.setFont(uiFont);
     }
-#ifdef Q_OS_WIN
-    // Qt's font database serves QML. Add the same bundled faces to this
-    // process's GDI font collection too, which the presentation renderer uses.
-    QByteArray sourceSerifGdiData;
-    QByteArray sourceSerifItalicGdiData;
-    HANDLE sourceSerifGdiHandle = nullptr;
-    HANDLE sourceSerifItalicGdiHandle = nullptr;
-    DWORD sourceSerifFontsAdded = 0;
-    QFile sourceSerifFile(sourceSerifResource);
-    if (sourceSerifFile.open(QIODevice::ReadOnly)) {
-        sourceSerifGdiData = sourceSerifFile.readAll();
-        sourceSerifGdiHandle = AddFontMemResourceEx(sourceSerifGdiData.data(),
-                                                    static_cast<DWORD>(sourceSerifGdiData.size()),
-                                                    nullptr, &sourceSerifFontsAdded);
-    }
-    QFile sourceSerifItalicFile(sourceSerifItalicResource);
-    if (sourceSerifItalicFile.open(QIODevice::ReadOnly)) {
-        sourceSerifItalicGdiData = sourceSerifItalicFile.readAll();
-        sourceSerifItalicGdiHandle = AddFontMemResourceEx(sourceSerifItalicGdiData.data(),
-                                                          static_cast<DWORD>(sourceSerifItalicGdiData.size()),
-                                                          nullptr, &sourceSerifFontsAdded);
-    }
-#endif
+    // (Windows used to add these faces to GDI's font collection as well, for a GDI presentation renderer.
+    // Every surface draws text with Qt now — TextEngine's QFont/QTextLayout, QML — and Qt finds the faces
+    // through the addApplicationFont calls above, so that second copy was removed in the Qt 6.12 migration.)
     const QIcon appIcon(QStringLiteral(":/app/app-icon.ico"));
     if (appIcon.isNull())
         qWarning() << "App icon failed to load from ':/app/app-icon.ico' — the taskbar will show the default icon";
@@ -851,17 +882,6 @@ int main(int argc, char *argv[])
                                 .arg(stepsClock.elapsed()));
         timeExitStep("EngineBridge.shutdown", [] { EngineBridge::instance().shutdown(); }, /*engineGone=*/true);
     });
-#ifdef Q_OS_WIN
-    QObject::connect(&app, &QGuiApplication::aboutToQuit,
-                     [sourceSerifGdiHandle, sourceSerifItalicGdiHandle] {
-        timeExitStep("RemoveFontMemResourceEx", [sourceSerifGdiHandle, sourceSerifItalicGdiHandle] {
-            if (sourceSerifGdiHandle)
-                RemoveFontMemResourceEx(sourceSerifGdiHandle);
-            if (sourceSerifItalicGdiHandle)
-                RemoveFontMemResourceEx(sourceSerifItalicGdiHandle);
-        });
-    });
-#endif
 
     BootSplashWindow bootSplash;
     (void)SettingsService::instance();
@@ -893,6 +913,10 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("pendingCrashSummary"), crashSummary);
 
     VerifyForensicsTooling();
+
+    // Qt's own drawn file / folder / message dialogs, for a desktop with no native one (QtDialogs asks the
+    // system first; this is what replaced the zenity route on Linux).
+    vgr::DrawnDialogs::Install(&engine);
 
     const QString alphaInspectValue =
         qEnvironmentVariable("VGR_ALPHA_INSPECT").trimmed().toLower();
@@ -967,6 +991,33 @@ int main(int argc, char *argv[])
     auto *rootWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
     if (rootWindow)
         rootWindow->setIcon(appIcon);
+
+    // THE GPU NAME, ON EVERY OS, IS QT'S: once the main window's scene graph is up, its QRhi names the adapter that
+    // actually draws (QRhiDriverInfo::deviceName — D3D, Vulkan, Metal or OpenGL alike). Read on the render thread
+    // that owns the QRhi; the hardware view is then re-read on the engine worker (it also asks the media library
+    // for its encoders). Qt Quick's software backend has no QRhi: the OS reader's name stays.
+    if (rootWindow) {
+        QObject::connect(rootWindow, &QQuickWindow::sceneGraphInitialized, rootWindow, [rootWindow] {
+            QRhi *rhi = rootWindow->rhi();
+            if (!rhi)
+                return;
+            const std::string name = bps::platform::QtEnvironment::GpuNameOf(rhi);
+            if (name.empty())
+                return;
+            // To the interface thread first (EngineWorker is driven from there), then off it.
+            QMetaObject::invokeMethod(rootWindow, [name] {
+                vgr::EngineWorker::instance().runOffThread([name] {
+                    const std::string before =
+                        bps::platform::PlatformAccessor::Installed()
+                            ? bps::platform::PlatformAccessor::Get().Environment().Current().gpuName
+                            : std::string();
+                    bps::platform::QtEnvironment::SetRendererGpuName(name);
+                    if (before != name)
+                        bps::adaptive::AdaptiveRuntime::Instance().HardwareChanged("renderer named its GPU");
+                });
+            }, Qt::QueuedConnection);
+        }, Qt::DirectConnection);
+    }
 
     // THE OPERATOR'S WINDOW WINS THE CPU (bps::platform::InterfaceThreadPriority): this thread now, and the thread that
     // draws the main window on its first frame (the threaded render loop gives the window its own; the check is per
@@ -1408,6 +1459,16 @@ int main(int argc, char *argv[])
         QStringLiteral("SelfTestInputRate"),
         QVariant(qEnvironmentVariableIsSet("VGR_INPUTRATE_TEST")
                  && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // A display and an open window taken as the live input (tools/selftest/run_capture_test.sh).
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestCapture"),
+        QVariant(qEnvironmentVariableIsSet("VGR_CAPTURE_TEST")
+                 && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // Media > Buses end to end: preview, take, go live, New bus, with a screenshot per step (run_bus_flow_test.sh).
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestBusFlow"),
+        QVariant(qEnvironmentVariableIsSet("VGR_BUSFLOW_TEST")
+                 && qEnvironmentVariableIsSet("VGR_SELFTEST")));
     engine.rootContext()->setContextProperty(
         QStringLiteral("SelfTestVideoPerf"),
         QVariant(qEnvironmentVariableIsSet("VGR_VIDEOPERF_TEST")
@@ -1455,6 +1516,10 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(
         QStringLiteral("SelfTestSpeakers"),
         QVariant(qEnvironmentVariableIsSet("VGR_SPEAKERS_TEST")
+                 && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestMix"),
+        QVariant(qEnvironmentVariableIsSet("VGR_MIX_TEST")
                  && qEnvironmentVariableIsSet("VGR_SELFTEST")));
     engine.rootContext()->setContextProperty(
         QStringLiteral("SelfTestGpu"),

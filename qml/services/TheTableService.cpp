@@ -1277,7 +1277,10 @@ QString TheTableService::templateId() const
     return SlideBuilder::templateId(kProfile);
 }
 
-QString TheTableService::defaultTemplateId() const { return QString::fromLatin1(kDefaultTemplate); }
+QString TheTableService::defaultTemplateId() const
+{
+    return TemplateLibraryService::instance().defaultFor(QStringLiteral("table"), QString::fromLatin1(kDefaultTemplate));
+}
 
 QVariantList TheTableService::templates() const
 {
@@ -1296,7 +1299,9 @@ bool TheTableService::templateHasValues(const QString &id) const
 
 void TheTableService::setTemplate(const QString &id) const
 {
-    // An empty id means "back to the default layout" (the pane's × / reset).
+    // An empty id means "back to the default layout" (the pane's × / reset). Only The Table's own templates.
+    if (!TemplateLibraryService::instance().accept(id, QStringLiteral("table")))
+        return;
     SettingsService::instance().setValue(QStringLiteral("table.template"), id);
 }
 

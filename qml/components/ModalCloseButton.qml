@@ -16,11 +16,12 @@ Rectangle {
     color: area.containsMouse ? Theme.hoverBg : "transparent"
     Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
-    Text {
+    IconGlyph {
         anchors.centerIn: parent
-        text: "✕"
+        name: "close"   // drawn, not the "✕" character: finding a font that has it cost the start ~0.4 s
         color: Theme.textSecondary
-        font.pixelSize: 14
+        width: 10
+        height: 10
     }
 
     MouseArea {

@@ -38,6 +38,8 @@ public:
     Q_INVOKABLE bool focusItem(const QString &objectName);
     Q_INVOKABLE QPointF itemCenter(const QString &objectName);
     Q_INVOKABLE QString cursorAt(double x, double y);
+    // Every visible item under a window point, topmost first, with its cursor and its pointer handlers' cursors.
+    Q_INVOKABLE QString itemsAt(double x, double y);
     Q_INVOKABLE bool itemVisible(const QString &objectName);
     Q_INVOKABLE void clickItem(const QString &objectName);
     Q_INVOKABLE bool grab(const QString &itemName, const QString &pngPath);

@@ -189,10 +189,24 @@ Column {
     }
 
     // ---- DELAY row ------------------------------------------------------
+    // Laid out like Volume: a track (0 to 1000 ms) and a box that takes a typed value. The track applies the value
+    // when it is let go, not on every move: each new delay starts its line empty, so dragging would stutter the sound.
     Item {
+        id: delayRow
+        objectName: "selfTestDelayRow"
         width: parent.width
         height: 36
         visible: root.showDelay
+
+        readonly property int maxMs: 1000
+        property int dragMs: -1   // the value under the pointer while dragging; -1 otherwise
+        readonly property int shownMs: delayRow.dragMs >= 0 ? delayRow.dragMs : root.delayMs
+        function commit(ms) {
+            const next = Math.max(0, Math.min(delayRow.maxMs, Math.round(ms)))
+            if (next !== root.delayMs)
+                root.delayEdited(next)
+        }
+        onShownMsChanged: if (!delayInput.activeFocus) delayInput.refresh()
 
         FormLabel {
             anchors.left: parent.left
@@ -200,66 +214,92 @@ Column {
             text: qsTr("Delay")
         }
 
-        // Stepper box: (value ms) [▼][▲] — click, or hold to repeat.
+        Item {
+            id: delayTrack
+            anchors.left: parent.left
+            anchors.leftMargin: 76
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - 76 - 72 - 12
+            height: 28
+
+            readonly property real pct: Math.max(0, Math.min(1, delayRow.shownMs / delayRow.maxMs))
+
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width
+                height: 4
+                radius: 2
+                color: Theme.toggleOffTrack
+            }
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: delayTrack.pct * delayTrack.width
+                height: 4
+                radius: 2
+                color: Theme.accent
+            }
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                x: delayTrack.pct * (delayTrack.width - 14)
+                width: 14; height: 14; radius: 7
+                color: Theme.navLabelMuted
+                border.width: 1
+                border.color: Theme.accent
+            }
+            MouseArea {
+                anchors.fill: parent
+                anchors.margins: -4
+                preventStealing: true
+                cursorShape: Qt.PointingHandCursor
+                function at(m) {
+                    const v = Math.max(0, Math.min(1, (m.x - 11) / (delayTrack.width - 14)))
+                    return Math.round(v * delayRow.maxMs / 5) * 5   // the track moves in 5 ms steps; type for 1 ms
+                }
+                onPressed: (m) => delayRow.dragMs = at(m)
+                onPositionChanged: (m) => { if (pressed) delayRow.dragMs = at(m) }
+                onReleased: { if (delayRow.dragMs >= 0) delayRow.commit(delayRow.dragMs); delayRow.dragMs = -1 }
+                onCanceled: delayRow.dragMs = -1
+            }
+        }
+
         Rectangle {
-            id: delayBox
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            width: 98
+            width: 64
             height: 28
             radius: Theme.radiusSm
             color: Theme.chip
             border.width: 1
-            border.color: Theme.border
+            border.color: delayInput.activeFocus || delayRow.shownMs > 0 ? Theme.accent : Theme.border
 
-            function nudge(delta) {
-                const next = Math.max(0, Math.min(1000, root.delayMs + delta))
-                if (next !== root.delayMs) root.delayEdited(next)
-            }
-            property int direction: 0
-
-            Timer {
-                id: delayRepeat
-                interval: 70; repeat: true
-                onTriggered: delayBox.nudge(delayBox.direction)
-            }
-
-            Text {
-                anchors.left: parent.left
-                anchors.leftMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - 46
-                text: root.delayMs + " ms"
+            TextInput {
+                id: delayInput
+                objectName: "selfTestDelayInput"
+                anchors.centerIn: parent
+                width: parent.width - 10
+                horizontalAlignment: TextInput.AlignHCenter
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.textSm
-            }
+                selectByMouse: true
+                clip: true
+                inputMethodHints: Qt.ImhDigitsOnly
+                text: delayRow.shownMs + " ms"
 
-            Text {
-                anchors.centerIn: downArea
-                text: "\u25BC"; color: Theme.textMuted; font.pixelSize: 8
-            }
-            MouseArea {
-                id: downArea
-                width: 20; height: parent.height
-                anchors.right: upArea.left
-                cursorShape: Qt.PointingHandCursor
-                onPressed: () => { delayBox.direction = -10; delayBox.nudge(-10); delayRepeat.restart() }
-                onReleased: delayRepeat.stop()
-                onCanceled: delayRepeat.stop()
-            }
-            Text {
-                anchors.centerIn: upArea
-                text: "\u25B2"; color: Theme.textMuted; font.pixelSize: 8
-            }
-            MouseArea {
-                id: upArea
-                width: 20; height: parent.height
-                anchors.right: parent.right
-                cursorShape: Qt.PointingHandCursor
-                onPressed: () => { delayBox.direction = 10; delayBox.nudge(10); delayRepeat.restart() }
-                onReleased: delayRepeat.stop()
-                onCanceled: delayRepeat.stop()
+                function refresh() { delayInput.text = delayRow.shownMs + " ms" }
+                onActiveFocusChanged: {
+                    if (activeFocus) selectAll()
+                    else refresh()
+                }
+                onEditingFinished: {
+                    const v = parseInt(String(delayInput.text).replace(/ms/i, "").trim(), 10)
+                    if (isFinite(v)) delayRow.commit(v)
+                    delayInput.refresh()
+                    delayInput.focus = false
+                }
+                Keys.onEscapePressed: (e) => { delayInput.refresh(); delayInput.focus = false; e.accepted = true }
+                Keys.onUpPressed: delayRow.commit(root.delayMs + 10)
+                Keys.onDownPressed: delayRow.commit(root.delayMs - 10)
             }
         }
     }
@@ -451,7 +491,10 @@ Column {
         visible: root.showChannels
 
         Repeater {
-            model: root.renderedChannels
+            // A MONO source keeps its second row on the list, greyed out and inert (`absent`): the operator sees
+            // the source sends one channel, not a stereo pair with half of it missing. Every channel count above
+            // (select all, the on-count, the saved switches) stays renderedChannels — the channels that carry sound.
+            model: root.meterLayout === "mono" ? 2 : root.renderedChannels
 
             delegate: Rectangle {
                 id: chRow
@@ -462,10 +505,12 @@ Column {
                 color: Theme.inset
                 border.width: 1
                 border.color: Theme.borderSubtle
+                readonly property bool absent: chRow.index >= root.renderedChannels
+                opacity: chRow.absent ? 0.4 : 1
 
-                readonly property bool chOn: root.channelEnabled(chRow.index)
+                readonly property bool chOn: !chRow.absent && root.channelEnabled(chRow.index)
                 Component.onCompleted: {
-                    knob.gain = Math.max(0, Math.min(1, root.gainFor(chRow.index)))
+                    knob.gain = chRow.absent ? 0 : Math.max(0, Math.min(1, root.gainFor(chRow.index)))
                 }
                 onChOnChanged: knob.gain = chRow.chOn
                     ? root.trimFor(chRow.index) : 0.0
@@ -532,9 +577,8 @@ Column {
                     MouseArea {
                         anchors.fill: parent
                         anchors.margins: -7
-                        enabled: root.channelsEditable
-                        cursorShape: root.channelsEditable ? Qt.PointingHandCursor
-                                                           : Qt.ArrowCursor
+                        enabled: root.channelsEditable && !chRow.absent
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                         onClicked: root.setChannelEnabled(chRow.index, !chRow.chOn)
                     }
                 }
@@ -543,7 +587,8 @@ Column {
                     anchors.left: box.right
                     anchors.leftMargin: 14
                     anchors.verticalCenter: box.verticalCenter
-                    text: qsTr("Channel %1").arg(chRow.index + 1)
+                    text: chRow.absent ? qsTr("Channel %1 · not sent (mono)").arg(chRow.index + 1)
+                                       : qsTr("Channel %1").arg(chRow.index + 1)
                     color: chRow.chOn ? Theme.textPrimary : Theme.textMuted
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.textSm
@@ -645,7 +690,7 @@ Column {
                     anchors.right: knob.left
                     anchors.rightMargin: 14
                     anchors.verticalCenter: box.verticalCenter
-                    text: root.levelText(chRow.level)
+                    text: chRow.absent ? "—" : root.levelText(chRow.level)
                     color: Theme.textSecondary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.textSm
@@ -740,9 +785,8 @@ Column {
                     MouseArea {
                         anchors.fill: parent
                         anchors.margins: -6
-                        enabled: root.channelsEditable
-                        cursorShape: root.channelsEditable ? Qt.PointingHandCursor
-                                                           : Qt.ArrowCursor
+                        enabled: root.channelsEditable && !chRow.absent
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                         property real lastY: 0
                         onPressed: (m) => lastY = m.y
                         onPositionChanged: (m) => {

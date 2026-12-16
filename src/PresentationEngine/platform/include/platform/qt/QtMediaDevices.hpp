@@ -56,6 +56,8 @@ public:
     QtVideoDevices();
     ~QtVideoDevices() override;
     std::vector<VideoDeviceInfo> Enumerate() const override;
+    // Open windows of other programs, as "win:<native id>" sources (QWindowCapture; this app's own are left out).
+    std::vector<WindowInfo> EnumerateWindows() const override;
     std::string Fingerprint() const override;
     Result<void> StartPreview(const std::string& deviceId, const std::string& mode,
                               const std::string& deviceName = {}) override;

@@ -18,11 +18,13 @@
 #include <QTimeZone>
 #include <QTimer>
 #include <private/qguiapplication_p.h>
+#include <rhi/qrhi.h>   // QRhiDriverInfo (QtEnvironment::GpuNameOf)
 #include <qpa/qplatformsystemtrayicon.h>
 #include <qpa/qplatformtheme.h>
 
 #include <algorithm>
 #include <memory>
+#include <mutex>
 
 namespace bps::platform {
 namespace {
@@ -35,8 +37,9 @@ std::string Lower(QString s) { return s.toLower().toStdString(); }
 // Network
 // ===========================================================================================
 std::string QtNetwork::Hostname() const {
-    const QString name = QHostInfo::localHostName();
-    return name.isEmpty() ? native_.Hostname() : name.toStdString();
+    QString name = QHostInfo::localHostName();
+    if (name.isEmpty()) name = QSysInfo::machineHostName();
+    return name.toStdString();
 }
 
 std::vector<NetworkAdapterInfo> QtNetwork::Adapters() const {
@@ -55,36 +58,97 @@ std::vector<NetworkAdapterInfo> QtNetwork::Adapters() const {
         }
         out.push_back(std::move(info));
     }
-    return out.empty() ? native_.Adapters() : out;
+    return out;
 }
 
 Result<std::string> QtNetwork::IpAddress() const {
     for (const NetworkAdapterInfo& a : Adapters())
         if (a.isUp && !a.isLoopback && !a.ipv4.empty()) return a.ipv4.front();
-    return native_.IpAddress();
+    return Error::Make(Err::NotFound, "Network", "no non-loopback IPv4 address found");
 }
 
 Result<bool> QtNetwork::InternetAvailable() const {
     // Qt's reachability backend where the platform ships one (NetworkListManager, SCNetworkReachability,
-    // NetworkManager); "unknown" or no backend falls through to the native default-route check.
+    // NetworkManager). "Unknown" or no backend: a network interface that is up and holds an address a router
+    // gave it (not loopback, not IPv4 link-local 169.254.x.x, not IPv6 link-local) — best effort, as before.
     static const bool loaded = QNetworkInformation::loadDefaultBackend();
     if (loaded) {
         if (QNetworkInformation* info = QNetworkInformation::instance()) {
             switch (info->reachability()) {
             case QNetworkInformation::Reachability::Online: return true;
             case QNetworkInformation::Reachability::Disconnected: return false;
-            default: break;   // Local / Site / Unknown: ask the native check
+            default: break;   // Local / Site / Unknown: look at the interfaces
             }
         }
     }
-    return native_.InternetAvailable();
+    for (const QNetworkInterface& nic : QNetworkInterface::allInterfaces()) {
+        const auto flags = nic.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
+            || flags.testFlag(QNetworkInterface::IsLoopBack))
+            continue;
+        for (const QNetworkAddressEntry& entry : nic.addressEntries()) {
+            const QHostAddress ip = entry.ip();
+            if (!ip.isLoopback() && !ip.isLinkLocal()) return true;
+        }
+    }
+    return false;
+}
+
+Result<std::string> QtNetwork::Gateway() const {
+    return Error::Make(Err::NotFound, "Network", "the default gateway is not read (Qt has no API for it)");
+}
+
+std::string QtNetwork::Proxy() const {
+    for (const char* var : {"https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"}) {
+        const QString value = qEnvironmentVariable(var);
+        if (!value.isEmpty()) return value.toStdString();
+    }
+    return {};
+}
+
+INetwork::FirewallAccess QtNetwork::ProbeInboundAccess(const std::string& appPath, const std::string& ruleName) const {
+    return firewall_ ? firewall_->ProbeInboundAccess(appPath, ruleName) : FirewallAccess::Unavailable;
+}
+
+INetwork::FirewallRequestOutcome QtNetwork::RequestInboundAccess(const std::string& appPath, const std::string& ruleName,
+                                                                 const std::string& description, std::string* diag) {
+    if (firewall_)
+        return firewall_->RequestInboundAccess(appPath, ruleName, description, diag);
+    if (diag) *diag = "inbound firewall rules are managed by the operating system";
+    return FirewallRequestOutcome::Unavailable;
 }
 
 // ===========================================================================================
 // Environment
 // ===========================================================================================
+namespace {
+std::mutex g_rendererGpuMutex;
+std::string g_rendererGpuName;
+} // namespace
+
+void QtEnvironment::SetRendererGpuName(const std::string& name) {
+    std::lock_guard<std::mutex> lock(g_rendererGpuMutex);
+    g_rendererGpuName = name;
+}
+
+std::string QtEnvironment::RendererGpuName() {
+    std::lock_guard<std::mutex> lock(g_rendererGpuMutex);
+    return g_rendererGpuName;
+}
+
+std::string QtEnvironment::GpuNameOf(QRhi* rhi) {
+    return rhi ? rhi->driverInfo().deviceName.trimmed().toStdString() : std::string();
+}
+
 EnvironmentInfo QtEnvironment::Current() const {
-    EnvironmentInfo info = native_.Current();   // CPU model, GPU name, RAM, build id live here
+    EnvironmentInfo info = native_.Current();   // CPU model, the OS's GPU names, RAM, build id live here
+    if (std::string drawn = RendererGpuName(); !drawn.empty()) {
+        // Qt's name for the adapter that draws wins on every OS; it joins the adapter list if the OS reader did
+        // not list it (macOS lists none; Linux's reader only knows the maker of a non-NVIDIA chip).
+        const bool listed = std::find(info.gpuNames.begin(), info.gpuNames.end(), drawn) != info.gpuNames.end();
+        if (!listed) info.gpuNames.push_back(drawn);
+        info.gpuName = std::move(drawn);
+    }
     auto take = [](std::string& field, const QString& qt) { if (!qt.isEmpty()) field = qt.toStdString(); };
     take(info.osName, QSysInfo::prettyProductName());
     take(info.osVersion, QSysInfo::kernelVersion());
@@ -120,40 +184,21 @@ InputDeviceKind KindOf(const QInputDevice* d) {
 } // namespace
 
 std::vector<InputDeviceInfo> QtInput::Enumerate() const {
-    std::vector<InputDeviceInfo> native = native_.Enumerate();
-    if (!qobject_cast<QGuiApplication*>(QCoreApplication::instance())) return native;
-
-    // Qt's list (read on the GUI thread, where its device registry lives).
-    struct QtDev { std::string name; InputDeviceKind kind; qint64 systemId; };
-    const std::vector<QtDev> qt = OnGuiThreadOr([]() {
-        std::vector<QtDev> list;
-        for (const QInputDevice* d : QInputDevice::devices())
-            if (d->type() != QInputDevice::DeviceType::Unknown && d->type() != QInputDevice::DeviceType::AllDevices)
-                list.push_back({d->name().toStdString(), KindOf(d), d->systemId()});
+    if (!qobject_cast<QGuiApplication*>(QCoreApplication::instance())) return {};
+    // Qt's list, read on the GUI thread where its device registry lives.
+    return OnGuiThreadOr([]() {
+        std::vector<InputDeviceInfo> list;
+        for (const QInputDevice* d : QInputDevice::devices()) {
+            if (d->type() == QInputDevice::DeviceType::Unknown || d->type() == QInputDevice::DeviceType::AllDevices)
+                continue;
+            InputDeviceInfo info;
+            info.name = d->name().toStdString();
+            info.kind = KindOf(d);
+            info.id = d->systemId() != 0 ? "qt" + std::to_string(d->systemId()) : info.name;
+            list.push_back(std::move(info));
+        }
         return list;
-    }, std::vector<QtDev>{});
-
-    std::vector<InputDeviceInfo> out;
-    std::vector<bool> used(native.size(), false);
-    for (const QtDev& d : qt) {
-        InputDeviceInfo info;
-        info.name = d.name;
-        info.kind = d.kind;
-        info.id = d.systemId != 0 ? "qt" + std::to_string(d.systemId) : d.name;
-        // The native entry of the same name carries the stable id and the device node.
-        for (size_t i = 0; i < native.size(); ++i)
-            if (!used[i] && native[i].name == d.name) {
-                used[i] = true;
-                info.id = native[i].id;
-                info.path = native[i].path;
-                break;
-            }
-        out.push_back(std::move(info));
-    }
-    // What Qt does not list at all (gamepads above all) comes from the native enumerator.
-    for (size_t i = 0; i < native.size(); ++i)
-        if (!used[i] && native[i].kind == InputDeviceKind::Gamepad) out.push_back(native[i]);
-    return out.empty() ? native : out;
+    }, std::vector<InputDeviceInfo>{});
 }
 
 bool QtInput::HasKeyboard() const {
@@ -184,7 +229,7 @@ std::unique_ptr<QPlatformSystemTrayIcon> NewTray() {
 
 bool QtNotifications::Supported() const {
     const bool qt = OnGuiThreadOr([] { return NewTray() != nullptr; }, false);
-    return qt || native_.Supported();
+    return qt;
 }
 
 Result<void> QtNotifications::Show(std::string_view title, std::string_view body) {
@@ -203,7 +248,9 @@ Result<void> QtNotifications::Show(std::string_view title, std::string_view body
         QTimer::singleShot(8000, QCoreApplication::instance(), [raw] { raw->cleanup(); delete raw; });
         return true;
     }, false);
-    return shown ? Result<void>(Ok()) : native_.Show(title, body);
+    if (shown) return Ok();
+    return Error::Make(Err::Unsupported, "Notifications",
+                       "desktop notifications are shown by Qt once the application window exists");
 }
 
 } // namespace bps::platform

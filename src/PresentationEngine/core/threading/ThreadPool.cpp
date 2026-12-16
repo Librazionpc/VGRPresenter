@@ -7,7 +7,7 @@
 namespace bps {
 // Out-of-line definition of the thread_local declared in ThreadPool.hpp —
 // see that declaration's comment for why it isn't `inline` there.
-thread_local std::shared_ptr<ThreadPool::Task> ThreadPool::tlsCurrentTask_;
+thread_local ThreadPool::Task *ThreadPool::tlsCurrentTask_ = nullptr;
 
 ThreadPool& ThreadPool::Instance() {
     static ThreadPool instance;
@@ -206,7 +206,7 @@ void ThreadPool::WorkerLoop() {
         }
 
         task->state.store(static_cast<int>(TaskState::Running));
-        tlsCurrentTask_ = task;
+        tlsCurrentTask_ = task.get();
         try {
             task->fn();
             task->state.store(static_cast<int>(TaskState::Finished));

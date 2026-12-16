@@ -102,10 +102,12 @@ QString templateId(const Profile &profile)
     // preview, the template row and its pencil all name the same one; and last the profile's default.
     // (The two reading tabs only for the style — they are asked on the interface thread; a song import builds off it,
     // and its template stays its own.)
-    const QString chosen = SettingsService::instance().value(QString::fromLatin1(profile.templateSetting)).toString();
+    // (A pick saved with a template made for something else counts as no pick: TemplateLibraryService::usable.)
+    const QLatin1String type(profile.contentType);
+    const QString chosen = TemplateLibraryService::instance().usable(
+        SettingsService::instance().value(QString::fromLatin1(profile.templateSetting)).toString(), QString(type));
     if (!chosen.isEmpty() && !TemplateLibraryService::instance().design(chosen).isEmpty())
         return chosen;
-    const QLatin1String type(profile.contentType);
     if (type == QLatin1String("scripture") || type == QLatin1String("table")) {
         if (const auto *outputs = OutputListModel::instance()) {
             const QString styled = outputs->activeStyleTemplateId(QString(type));
@@ -113,7 +115,8 @@ QString templateId(const Profile &profile)
                 return styled;
         }
     }
-    return QString::fromLatin1(profile.defaultTemplate);
+    return TemplateLibraryService::instance().defaultFor(QString::fromLatin1(profile.contentType),
+                                                         QString::fromLatin1(profile.defaultTemplate));
 }
 
 QString outputTemplateId(const Profile &profile)
@@ -130,17 +133,17 @@ QString outputTemplateId(const Profile &profile)
                 return styled;
         }
     }
-    return QString::fromLatin1(profile.defaultTemplate);
+    return TemplateLibraryService::instance().defaultFor(QString::fromLatin1(profile.contentType),
+                                                         QString::fromLatin1(profile.defaultTemplate));
 }
 
 QVariantList templates(const Profile &profile)
 {
     QVariantList out;
-    for (const QVariant &d : TemplateLibraryService::instance().designs()) {
+    for (const QVariant &d : TemplateLibraryService::instance().choices(QString::fromLatin1(profile.contentType))) {
         const QVariantMap m = d.toMap();
-        if (m.value(QStringLiteral("contentType")).toString() == QLatin1String(profile.contentType))
-            out.append(QVariantMap{ { QStringLiteral("id"), m.value(QStringLiteral("id")) }, { QStringLiteral("name"), m.value(QStringLiteral("name")) },
-                                    { QStringLiteral("color"), m.value(QStringLiteral("color")) } });
+        out.append(QVariantMap{ { QStringLiteral("id"), m.value(QStringLiteral("key")) }, { QStringLiteral("name"), m.value(QStringLiteral("name")) },
+                                { QStringLiteral("color"), m.value(QStringLiteral("color")) } });
     }
     return out;
 }

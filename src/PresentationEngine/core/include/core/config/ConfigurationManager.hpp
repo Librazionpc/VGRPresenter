@@ -3,9 +3,10 @@
 #include "core/common/Common.hpp"
 #include "core/config/Json.hpp"
 #include "interfaces/IService.hpp"
+#include "platform/IFilesystem.hpp"
 
 #include <atomic>
-#include <filesystem>
+#include <cstdint>
 #include <map>
 #include <mutex>
 
@@ -79,19 +80,30 @@ public:
     std::string ActiveProfile() const { return profile_; }
 
     Result<void> Validate() const;             // structural validation of scopes
-    Result<void> PollWatch();                  // mtime-based hot reload (call from scheduler)
 
     const char* ServiceName() const noexcept override { return "ConfigurationManager"; }
     HealthReport GetHealth() const override;
 
 private:
     ConfigurationManager() = default;
+    // Cancels every watch: a watcher thread must not call back into a half-destroyed manager at exit.
+    ~ConfigurationManager() override;
     Result<void> LoadFileInto(ConfigScope scope, const std::string& path);
+    // The file's own change events (IFilesystem::Watch, a 250 ms poll): a save from another program or a hand edit
+    // reloads that scope at once. Started by SetScopePath, retried by Save once the file exists.
+    // A Save() of ours writes the file and the watch fires for that too; writtenStampMs_ is what tells the two
+    // apart, so a save parses once instead of twice.
+    void StartWatch(ConfigScope scope);
+    void StopWatch(ConfigScope scope);
 
     mutable std::mutex mutex_;
     std::map<ConfigScope, json::Value> scopes_;                 // guarded by mutex_
     std::map<ConfigScope, std::string> scopePaths_;             // guarded by mutex_
-    std::map<ConfigScope, std::filesystem::file_time_type> mtimes_; // guarded by mutex_
+    std::map<ConfigScope, platform::IFilesystem::WatchToken> watchTokens_;   // guarded by mutex_
+    // The stamp (ms, the watcher's own fingerprint) our last Save() left on each scope's file. A callback whose
+    // file still carries that stamp is the write we just made, not someone else's change: it is skipped and the
+    // entry dropped, so one Save is one parse and a burst of saves costs nothing. Guarded by mutex_.
+    std::map<ConfigScope, int64_t> writtenStampMs_;
     json::Value defaults_;                                      // guarded by mutex_
     std::vector<MigrationEntry> migrations_;                    // guarded by mutex_
     std::string profileDir_;

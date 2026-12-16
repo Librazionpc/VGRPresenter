@@ -1,6 +1,10 @@
 #include "TestHarness.hpp"
 
 #include "platform/PlatformServices.hpp"
+#include "platform/qt/QtScreens.hpp"
+
+#include <QGuiApplication>
+#include <QScreen>
 
 #include <atomic>
 #include <chrono>
@@ -147,4 +151,47 @@ void TestQtServicesLocaleAndLibrary()
     CHECK(!missing.ok());
     CHECK(!lib.LastError().empty());
     CHECK(!lib.Symbol(nullptr, "anything").ok());
+}
+
+// ---------------------------------------------------------------------------
+// WHAT A DISPLAY IS CALLED (qtscreens): the naming rule is string work, so the
+// connector forms and the label-with-place a saved roster may hold are checked
+// here with no monitor at all. Only the last part needs a screen to exist.
+// ---------------------------------------------------------------------------
+void TestQtScreensNaming()
+{
+    namespace qts = bps::platform::qtscreens;
+
+    // 1. One canonical connector for every source of the name: the kernel's /sys entry ("card0-HDMI-A-1"),
+    //    its DRM connector ("HDMI-A-1", the "A" some compositors keep) and X11/Wayland's "HDMI-1".
+    CHECK(qts::ConnectorName(QStringLiteral("card0-HDMI-A-1")) == QStringLiteral("HDMI-1"));
+    CHECK(qts::ConnectorName(QStringLiteral("HDMI-A-1")) == QStringLiteral("HDMI-1"));
+    CHECK(qts::ConnectorName(QStringLiteral("HDMI-1")) == QStringLiteral("HDMI-1"));
+    CHECK(qts::ConnectorName(QStringLiteral("  card0-HDMI-A-1  ")) == QStringLiteral("HDMI-1"));
+    CHECK(qts::ConnectorName(QStringLiteral("HDMI-A-2")) == QStringLiteral("HDMI-2"));
+    // The card number and the connector kind do not matter: only the name does.
+    CHECK(qts::ConnectorName(QStringLiteral("card2-DP-2")) == QStringLiteral("DP-2"));
+    CHECK(qts::ConnectorName(QStringLiteral("card0-eDP-1")) == QStringLiteral("eDP-1"));
+
+    // 2. A label that is not a connector comes back untouched — a Windows model name, a device name, empty —
+    //    so the same call is safe for anything a roster holds.
+    CHECK(qts::ConnectorName(QStringLiteral("DELL P2422H")) == QStringLiteral("DELL P2422H"));
+    CHECK(qts::ConnectorName(QStringLiteral(R"(\.\DISPLAY1)")) == QStringLiteral(R"(\.\DISPLAY1)"));
+    CHECK(qts::ConnectorName(QString()).isEmpty());
+
+    // 3. Find() with no such display is null, never a guess — including a label carrying a place.
+    CHECK(qts::Find(QString()) == nullptr);
+    CHECK(qts::Find(QStringLiteral("zzz-no-such-display")) == nullptr);
+    CHECK(qts::Find(QStringLiteral("zzz-no-such-display (7,7)")) == nullptr);
+
+    // 4. A connected display answers to its key, to the capture label (name, plus " (x,y)" when another
+    //    display has the same name), and to a name saved before the Qt display list. Skipped when headless.
+    const QList<QScreen*> screens = QGuiApplication::screens();
+    if (!screens.isEmpty()) {
+        QScreen* const first = screens.front();
+        CHECK(qts::Find(qts::Key(first)) == first);
+        CHECK(qts::Find(qts::DisplayLabel(first)) == first);
+        CHECK(qts::Find(QStringLiteral("card0-") + qts::ConnectorName(qts::ModelName(first)))
+              == first);
+    }
 }

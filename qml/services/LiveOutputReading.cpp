@@ -178,6 +178,26 @@ static QVector<VisualSpan> layoutSpansAt(const QString &text, const QVariantMap 
     const double width = block.value(QStringLiteral("width"), 160.0).toDouble() - blockPadding(block) * 2.0;
     const bool oneLine = meta.value(QStringLiteral("oneLine")).toBool();
     const QFont font = blockFontAt(block, pixelSize);
+    {
+        // WHAT THE TABLE IS MEASURED WITH, once per font/width (a surface whose Text breaks differently says
+        // "ReadingBreaks … DIFFERS" with its own font: the two lines side by side name the difference).
+        static std::mutex seenMutex;
+        static QSet<QString> seen;
+        const QString sig = QStringLiteral("fam='%1' w=%2 px=%3 width=%4 italic=%5 ls=%6 ws=%7 metaFamily='%8' resolvedFlag=%9")
+            .arg(font.family()).arg(int(font.weight())).arg(font.pixelSize()).arg(width, 0, 'f', 1)
+            .arg(font.italic()).arg(font.letterSpacing()).arg(font.wordSpacing())
+            .arg(meta.value(QStringLiteral("fontFamily")).toString())
+            .arg(meta.value(QStringLiteral("fontFamilyResolved")).toBool());
+        bool fresh = false;
+        {
+            const std::lock_guard<std::mutex> lock(seenMutex);
+            fresh = !seen.contains(sig) && seen.size() < 64;
+            if (fresh)
+                seen.insert(sig);
+        }
+        if (fresh)
+            EngineBridge::write(QStringLiteral("info"), QStringLiteral("ReadingTableFont"), sig);
+    }
 
     QVector<VisualSpan> spans;
     int paragraphAt = 0;
@@ -250,13 +270,25 @@ static double fittedPixelSize(const QString &text, const QVariantMap &block)
     };
     if (!grow && fitsAt(hi))
         return qMin(base, hi);   // the declared size fits as it is
-    for (int i = 0; i < 11; ++i) {          // the preview's own eleven steps
-        const double mid = (lo + hi) / 2.0;
-        if (fitsAt(mid))
-            lo = mid;
+    // THE SEARCH WALKS A QUARTER-PIXEL LADDER, not the continuum. Every probe (and the answer the surfaces then draw
+    // with) loads a font face for its pixel size, and a face for a size nobody used before is the expensive part of a
+    // pick: DirectWrite builds a font engine for it on the interface thread (DWriteCreateFactory and friends were a
+    // third of the stalls' samples in a stress run with a camera, a file and a recording on air). Bisecting the real
+    // line gave eleven fresh fractional sizes per style per pick; on the ladder the probes repeat across styles and
+    // picks, and the answers cluster on a few hundred sizes, so the faces are found already made. Same accuracy as
+    // before (eleven halvings of the 3..400 range are 0.19 px apart; the ladder is 0.25 px), and still never above
+    // what fits: the answer is the largest rung that did.
+    constexpr double kRung = 0.25;
+    long loRung = qRound(lo / kRung);
+    long hiRung = static_cast<long>(std::ceil(hi / kRung));
+    for (int i = 0; i < 12 && hiRung - loRung > 1; ++i) {
+        const long mid = (loRung + hiRung) / 2;
+        if (fitsAt(static_cast<double>(mid) * kRung))
+            loRung = mid;
         else
-            hi = mid;
+            hiRung = mid;
     }
+    lo = static_cast<double>(loRung) * kRung;
     return grow ? lo : qMin(base, lo);
 }
 
@@ -684,6 +716,7 @@ void LiveOutputService::setWalkReference(const QString &reference, const QString
         walkSwapFrom_.clear();
         walkSwapTo_.clear();
     }
+    walkNumber_ = number;
     if (!number.isEmpty()) {
         const QVariantList shownNow = live_ ? onAirSlidesRaw() : stagedSlidesRaw_;
         const QVariantMap fill = shownNow.isEmpty() ? QVariantMap()
@@ -1123,7 +1156,7 @@ QString LiveOutputService::ScrollColumnKey(const QString &styleId) const
     if (!styleId.isEmpty())
         return styleId;
     const auto *model = OutputListModel::instance();
-    return model ? model->activeStyleId() : QString();
+    return model ? model->referenceStyleId() : QString();
 }
 
 const LiveOutputService::StyleRunLines *LiveOutputService::CachedStyleRunLines(const QString &key) const
@@ -1619,7 +1652,7 @@ qreal LiveOutputService::scrollColumnSize(const QString &rawStyleId, const QVari
     const auto *styleModel = OutputListModel::instance();
     const bool named = !rawStyleId.isEmpty() && rawStyleId != QLatin1String("undefined")
                        && rawStyleId != QLatin1String("null");
-    const QString active = styleModel ? styleModel->activeStyleId() : QString();
+    const QString active = styleModel ? styleModel->referenceStyleId() : QString();
     const QString key = named ? rawStyleId : active;
     if (key.isEmpty())
         return size;
@@ -1702,6 +1735,47 @@ qreal LiveOutputService::scrollColumnSize(const QString &rawStyleId, const QVari
     return size;
 }
 
+void LiveOutputService::SeatMissingColumns()
+{
+    if (!scrollMode_ || !readingBudgetFitActive_)
+        return;
+    const auto *outputs = OutputListModel::instance();
+    if (!outputs)
+        return;
+    int budget = 0;
+    int pickChar = 0;
+    if (readingFitProbeText(&budget, &pickChar).isEmpty())
+        return;
+    // The start of a column's signature (see scrollColumnSize): one solved for this pick, by whoever asked, stands.
+    const QString pick = lineSetName_ + QLatin1Char('#') + QString::number(budget) + QLatin1Char('#')
+                         + QString::number(pickChar) + QLatin1Char('#');
+    const QVariantMap staged = stagedSlideRaw();
+    const QVariantMap raw = staged.isEmpty() ? onAirSlideRaw() : staged;
+    if (raw.isEmpty())
+        return;
+    for (const QString &styleId : outputs->styleIdsInUse()) {
+        const auto seated = scrollColumns_.constFind(styleId);
+        if (seated != scrollColumns_.constEnd() && seated->sig.startsWith(pick))
+            continue;
+        // The block a preview would read from: the one bound to the slide's text, else the longest.
+        const QVariantMap composed = previewWithStyle(raw, styleId);
+        QVariantMap block;
+        const QVariantList blocks = composed.value(QStringLiteral("blocks")).toList();
+        for (const QVariant &entry : blocks) {
+            const QVariantMap candidate = entry.toMap();
+            if (candidate.value(QStringLiteral("bind")).toString() == QLatin1String("text")
+                    && !candidate.value(QStringLiteral("text")).toString().isEmpty()) {
+                block = candidate;
+                break;
+            }
+        }
+        if (block.isEmpty())
+            block = readingBlockOf(composed);
+        if (!block.isEmpty())
+            scrollColumnSize(styleId, block);   // "not yet" answers with readingScrollChanged, which asks again
+    }
+}
+
 qreal LiveOutputService::readingColumnPxFor(const QString &styleId) const
 {
     if (!scrollMode_ || !readingBudgetFitActive_)
@@ -1760,7 +1834,12 @@ QVariantMap LiveOutputService::readingFlowSliceFor(const QString &styleId, int f
     const int b = qMin(total, a + lineCount);
     const int from = starts.at(a);
     const int to = b < total ? starts.at(b) : static_cast<int>(readingFlowText_.size());
-    const QString sliceText = readingFlowText_.mid(from, to - from);
+    QString sliceText = readingFlowText_.mid(from, to - from);
+    // A slice that stops where a PARAGRAPH begins ends with that paragraph's '\n' — the separator before the next
+    // line, not a line of this slice. A Text lays a trailing '\n' out as one more (empty) line, so the surface drew
+    // N+1 lines for an N-line slice (ReadingBreaks "DIFFERS: text=25 table=24", the table walk's slice-grid-mismatch).
+    if (sliceText.endsWith(QLatin1Char('\n')))
+        sliceText.chop(1);
     out.insert(QStringLiteral("text"), sliceText);
     out.insert(QStringLiteral("first"), a);
     out.insert(QStringLiteral("lines"), b - a);
@@ -2411,7 +2490,13 @@ bool LiveOutputService::updateReadingPick(const QString &name, const QVariantMap
     auto &controller = bps::live::LiveOutputController::Instance();
     QElapsedTimer updateClock;
     updateClock.start();
-    const auto converted = ShowConverter::slideFromVariant(shown);
+    // THE WALK'S LABEL RIDES EVERY UPDATE. `shown` is often rebuilt from the engine's copy (a glide frame, a
+    // republish), which does not have the label sent a moment ago yet: the older label then replaced the newer one
+    // and the outputs stayed on paragraph 18 while the words reached 20.
+    QVariantMap slide = shown;
+    if (!walkReference_.isEmpty() && name == onAirTitle_)
+        setReferenceLabel(slide, walkReference_, walkNumber_);
+    const auto converted = ShowConverter::slideFromVariant(slide);
     const qint64 convertMs = updateClock.elapsed();
     const auto taken = controller.UpdateReadingSlide(name.toStdString(), converted);
     const qint64 handMs = updateClock.elapsed() - convertMs;
@@ -2424,7 +2509,7 @@ bool LiveOutputService::updateReadingPick(const QString &name, const QVariantMap
     }
     QElapsedTimer fallbackClock;
     fallbackClock.start();
-    goLiveWithSlides(name, QVariantList{shown});
+    goLiveWithSlides(name, QVariantList{slide});
     EngineBridge::write(QStringLiteral("info"), QStringLiteral("PickCostSvc"),
                         QStringLiteral("updateReadingPick REFUSED -> goLiveWithSlides %1ms (convert=%2ms)")
                             .arg(fallbackClock.elapsed()).arg(convertMs));
@@ -2433,8 +2518,7 @@ bool LiveOutputService::updateReadingPick(const QString &name, const QVariantMap
 
 qreal LiveOutputService::readingCharForScroll(qreal lines) const
 {
-    const auto *model = OutputListModel::instance();
-    const QString ref = model ? model->activeStyleId() : QString();
+    const QString ref = ScrollColumnKey(QString());
     const QVector<int> &starts = readingRunCharStarts(ref);
     // The TRUE character the reference line has reached (not "line start + a fraction"):
     // the one position every surface, the engine's included, turns into its own line
@@ -2477,6 +2561,8 @@ void LiveOutputService::animateReadingScroll(qreal from, qreal to)
     const QString curve = SettingsService::instance()
                               .value(stepGroup + QStringLiteral(".stepEasing"))
                               .toString();
+    // A press during a glide turns a picture that is already moving: it must not ease in from rest again.
+    const bool redirected = readingScrollAnim_->state() == QAbstractAnimation::Running;
     readingScrollAnim_->stop();
     readingScrollPreparing_ = true;
     applyReadingScroll(from, false);   // starts where the picture already is: nothing to tell
@@ -2487,8 +2573,8 @@ void LiveOutputService::animateReadingScroll(qreal from, qreal to)
         readingScrollAnim_->setEndValue(to);
         readingScrollAnim_->setDuration(ms);
         readingScrollAnim_->setEasingCurve(curve == QLatin1String("even") ? QEasingCurve::Linear
-                                            : curve == QLatin1String("settle") ? QEasingCurve::OutCubic
-                                                                               : QEasingCurve::InOutCubic);
+                                            : curve == QLatin1String("settle") || redirected ? QEasingCurve::OutCubic
+                                                                                             : QEasingCurve::InOutCubic);
     }
     readingScrollAnim_->start();
 }
@@ -2796,16 +2882,23 @@ bool LiveOutputService::lineStep(int direction)
 
     const qreal absoluteFrom = readingAbsoluteLine();
     pl::LineWalk walk;
-    walk.begin(lineSlideIndex_, lineOffset_, static_cast<int>(readingScroll_));
+    // THE NEXT LINE IS COUNTED FROM WHERE THE WALK IS HEADING, NOT FROM WHERE THE GLIDE HAS GOT TO. A held arrow or
+    // a wheel presses faster than a glide: counted from the picture, each press asked for barely one line past it
+    // while lineOffset_ went up by one, so the count reached the last line with the screen still far behind and
+    // every further press was refused (a 20-paragraph chapter stopped at paragraph 8).
+    const bool gliding = readingScrollAnim_ && readingScrollAnim_->state() == QAbstractAnimation::Running;
+    const qreal heading = gliding ? readingScrollAnim_->endValue().toReal() : readingScroll_;
+    walk.begin(lineSlideIndex_, lineOffset_, static_cast<int>(heading));
     const int previousLines = (direction < 0 && lineSlideIndex_ > 0)
         ? readingPageLineCount(lineSlideIndex_ - 1) : 0;
     pl::LineWalk::Step step = walk.step(direction, ownLines, setSize, previousLines);
     if (!step.moved) {
         EngineBridge::write(QStringLiteral("info"), QStringLiteral("LineStep"),
                             QStringLiteral("dir=%1 refused: end of the text (page=%2 offset=%3 lines=%4 "
-                                           "pages=%5)")
+                                           "pages=%5 char=%6 text=%7)")
                                 .arg(direction).arg(lineSlideIndex_).arg(lineOffset_)
-                                .arg(ownLines).arg(setSize));
+                                .arg(ownLines).arg(setSize)
+                                .arg(readingCharOffset()).arg(readingRunText_.size()));
         return false;
     }
     // CURSOR FREQUENCY (Reading options): one press may move several lines. The extra lines are only taken while the

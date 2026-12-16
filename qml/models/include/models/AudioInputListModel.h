@@ -51,6 +51,9 @@ struct AudioInputItem
     QList<qreal> channelTrims;
     bool routingAuto = false;
     QList<QList<int>> channelRoutes;
+    // Which channel feeds which side (the Routing… matrix; the mixer's ChannelMatrixFor): bits 1 = ch1→L,
+    // 2 = ch1→R, 4 = ch2→L, 8 = ch2→R. -1 = the default (mono in both ears, stereo straight).
+    int channelMatrix = -1;
     QList<AudioEffect> effects;
 };
 
@@ -125,6 +128,9 @@ public:
     Q_INVOKABLE void toggleChannelGain(int index, int channel);
     Q_INVOKABLE qreal channelTrim(int index, int channel) const;
     Q_INVOKABLE void setChannelTrim(int index, int channel, qreal trim);
+    // The Routing… matrix (see AudioInputItem::channelMatrix; -1 = default).
+    Q_INVOKABLE int channelMatrix(int index) const;
+    Q_INVOKABLE void setChannelMatrix(int index, int matrix);
 
     Q_INVOKABLE QVariantMap getRouting(int index) const;
     Q_INVOKABLE void setRoutingAuto(int index, bool auto_);

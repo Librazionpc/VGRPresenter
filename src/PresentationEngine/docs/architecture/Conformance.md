@@ -68,7 +68,7 @@
 | Default values | ✅ | `Initialize(defaults)` |
 | Runtime overrides | ✅ | Scope precedence Runtime > Project > … > defaults |
 | Workspace / User / Engine settings | ✅ | 6 scopes: Global, User, Workspace, Project, Temporary, Runtime |
-| Watch configuration changes | ✅ | `PollWatch()` (mtime delta) |
+| Watch configuration changes | ✅ | `IFilesystem::Watch` on each scope file (250 ms poll); `StartWatch` from `SetScopePath` and again from `Save` once the file exists; a save of our own is skipped by its file stamp, so one save is one parse |
 | Hot reload | ✅ | `Reload() = Load(scope)` |
 
 ## 4. ServiceManager (04) — `core/services/`
@@ -238,11 +238,11 @@ for `Stopped → Initialized`. The migration is covered by unit tests (`TestLife
 | 5 | Timer — UTC, local time, monotonic, delta, stopwatch, sleep, high precision | ✅ | `ITimer` + `TimerImpl`: `NowNs` (steady, ns), `WallClockMs` (UTC epoch), `UtcNow`/`LocalNow` (broken-down), `StartStopwatch` (delta), `SleepMicros`, `EngineNow` |
 | 6 | Thread abstraction — create/join/detach/cancel, naming, id, priority, affinity, mutex/shared-mutex/CV/semaphore | ✅ | Naming, OS id, affinity **and priority** (`IThreading::SetCurrentThreadPriority` → nice on Linux, `SetThreadPriority` on Windows); create/join/detach + mutex/shared-mutex/CV via `std` (PAL design rule); cancellation is cooperative via ThreadPool (documented — preemptive cancel is deliberately not exposed) |
 | 7 | Dynamic library loader — DLL/SO/DYLIB; load/unload/reload/find-symbol/version-check | ✅ | `ILibrary` (Load/Unload/Reload/Symbol/IsLoaded/LastError) with Linux `.so` (tested end-to-end via PluginManager) **and** Windows DLL (`QtLibrary`: `QLibrary`, i.e. `LoadLibraryW`/`GetProcAddress` underneath) backends; a macOS DYLIB would be the same interface; version checks via PluginManager ABI + required-core gates |
-| 8 | Display detection — name, resolution, refresh, orientation, DPI, HDR, primary, connected, unique id; monitor connected/removed/resolution events | ✅ | `IMonitor` + `LinuxMonitor` (sysfs DRM + runtime-loaded libdrm `DrmEnrich` for `panel orientation` / `HDR_OUTPUT_METADATA` properties) + `WindowsMonitor` (EnumDisplayMonitors): id/name/resolution/refresh/DPI/primary/connected; orientation + HDR best-effort (absent SDK/device → 0°/unknown, §15.1); `platform.monitor_connected/disconnected/monitor_resolution_changed` events wired through the Kernel watcher |
+| 8 | Display detection — name, resolution, refresh, orientation, DPI, HDR, primary, connected, unique id; monitor connected/removed/resolution events | ✅ | `IMonitor` + `QtMonitor` (QScreen on Windows and Linux, named through `QtScreens`) and the macOS CoreGraphics list: id/name/resolution/refresh/DPI/primary/connected; orientation best-effort; HDR not reported by Qt (always false); `platform.monitor_connected/disconnected/monitor_resolution_changed` events wired through the Kernel watcher |
 | 9 | Process manager — launch, kill, restart, wait, exit code, running state, env vars | ✅ | `IProcess` + `LinuxProcess` (fork/exec/waitpid/signals): `Start/Wait/ExitCode/Kill/Terminate/IsRunning/Restart/CurrentProcessId/Environment/SetEnvironment` |
 | 10 | Clipboard — text, images, file lists (rich text/HTML future) | ✅ | `QtClipboard` (QClipboard on the GUI thread) on every OS: text, `text/uri-list` file lists (paths, not URIs) and images; rich text/HTML remain future targets |
-| 11 | Input — keyboard, mouse, touch, pen, gamepad (MIDI/remote later) | ✅ | `IInput` + `LinuxInput` (`/proc/bus/input/devices` → keyboard/mouse/touch/pen/gamepad classification) + `WindowsInput` (Raw Input API); device *discovery* complete; raw event capture / state polling is a documented future extension (MIDI/remote unchanged) |
-| 12 | Network — hostname, IP, MAC, DNS, internet, adapters, proxy, gateway, bandwidth | ✅ | `INetwork` + `LinuxNetwork`: hostname, adapters (name/MAC/IPv4/IPv6), `IpAddress`, `Gateway`, `DnsServers`, `Proxy`, `InternetAvailable`; bandwidth rates computed by ResourceManager from byte deltas |
+| 11 | Input — keyboard, mouse, touch, pen (MIDI/remote later) | ✅ | `IInput` + `QtInput` (`QInputDevice`) — one class on every OS. Gamepads were dropped on purpose (a presentation app has no use for one). Device *discovery* only; raw event capture / state polling is a documented future extension (MIDI/remote unchanged) |
+| 12 | Network — hostname, IP, MAC, DNS, internet, adapters, proxy, gateway, bandwidth | ✅ | `INetwork` + `QtNetwork` (one class on every OS): hostname, adapters (name/MAC/IPv4/IPv6), `IpAddress`, `Proxy`, `InternetAvailable`; `Gateway` answers NotFound and `DnsServers` is empty (no Qt API, nothing used them); the NDI firewall rule through `IFirewall`; bandwidth rates computed by ResourceManager from byte deltas |
 | 13 | Audio device detection — input/output devices, defaults, sample rate, hot plug, ids | ◐ | Linux uses ALSA enumeration/probing; Windows uses WinMM/WASAPI; macOS uses Qt Multimedia discovery. Capture, playback and hot-plug event coverage are not yet at parity across all three systems. |
 | 14 | Environment — OS, version, architecture, CPU, GPU, RAM, username, hostname, locale, timezone, build number | ✅ | `IEnvironment` + `LinuxEnvironment`: all fields incl. CPU model (`/proc/cpuinfo`), GPU name (NVIDIA proc / DRM vendor), RAM, build number (`uname`) |
 | 15 | Locale — language, country, date/time/number formats, currency, unicode, RTL | ✅ | `ILocale` + `QtLocale`: language/country/formats/currency from `QLocale::system()`, RTL from the locale's text direction |
@@ -263,10 +263,10 @@ for `Stopped → Initialized`. The migration is covered by unit tests (`TestLife
 All 26 items are met; the following sub-areas are implemented to a documented
 best-effort depth (each is an enhancement behind an existing interface, not a gap):
 
-- **Monitor orientation/HDR** (item 8): Linux now reads DRM connector properties
-  (`panel orientation`, `HDR_OUTPUT_METADATA`) through runtime-loaded libdrm
-  (`DrmEnrich` in `LinuxMonitor.cpp`, same PAL `ILibrary` pattern as the NDI
-  provider); absent SDK/device → reported as before, never crashes.
+- **Monitor orientation/HDR** (item 8): orientation comes from Qt's per-screen angle
+  (`angleBetween(nativeOrientation(), orientation())`); Qt reports no HDR capability, so
+  `hdrSupported` stays false rather than guessing. The old Linux sysfs/DRM reader
+  (`LinuxMonitor`, `DrmEnrich`) was deleted in the Linux/macOS Qt migration.
 - **Audio sample rates** (item 13): active `hw_params` remain the fast path; idle
   devices are now probed through runtime-loaded libasound (`AlsaProbeIdle` in
   `LinuxAudio.cpp`) so rate/channels populate even when no stream is open;
@@ -301,7 +301,7 @@ All rows are met (`modules/content/`, namespace `bps::content`).
 | 9 | Memory and disk caches implemented | ✅ | `AssetCache` LRU (memory); `DiskVfs` + `ZipVfs`/`ZipWriter` (disk/package); `TestCamsRegistryCache`, `TestCamsZip`, `TestCamsVfs` |
 | 10 | Cache eviction policies work correctly | ✅ | LRU eviction, pinning + refcount protection (`EvictTo`), `Shrink(fraction)`, `EvictAllUnpinned`; `TestCamsRegistryCache` |
 | 11 | Resource Manager can reclaim cache memory | ✅ | `ContentManager::OnPressureHigh` (subscribed to `ResourcePressureHigh`) → `ShrinkCache(0.5)` + thumbnail cache drop + `ContentCacheUpdated` event |
-| 12 | File system changes detected | ✅ | `AssetWatcher` heartbeat poll (Added/Removed/Changed/Moved) over VFS mounts; `TestCamsWatcherValidator` |
+| 12 | File system changes detected | ✅ | `ContentManager::WatchRoot` subscribes to `IFilesystem::Watch` (250 ms poll) on a disk mount's folder; a change becomes Added/Changed/Removed after `ReconcileRoot` compares the root with the library; `TestCamsContentManager` |
 | 13 | Asset database stays synchronized with underlying files | ✅ | Watcher callback updates `AssetDatabase` + indexer + publishes `content.asset_added/removed`; `TestCamsContentManager` (watched.txt discovery + validation missing_file) |
 | 14 | Uses the Platform Layer for all file operations | ✅ | `DiskVfs` routes every op through `PlatformAccessor::Get().Filesystem()`; no direct `std::filesystem` in CAMS |
 | 15 | Publishes and consumes Event Bus events | ✅ | Publishes `content.asset_*`, `content.cache_updated`, `content.thumbnail_generated`, `content.validation_failed`; consumes `ShutdownStarted`, `ConfigHotReload`, `ResourcePressureHigh` |
