@@ -562,6 +562,11 @@ void LiveOutputService::setScrollMode(bool on)
             outputs->repushEngineStyles();
     });
 
+    // A SHOW ON THE TILE STAYS AS IT IS. The mode is for the next reading pick; re-staging here turned a dynamic show on
+    // air into an empty scrolling passage the moment a tab with Scroll saved was opened.
+    if (showOnTile())
+        return;
+
     if (on && !pendingTextSourcePages_.isEmpty()) {
         activatePendingTextSource();
         republishReadingFlow();   // Slide mode had taken the passage off the slide
@@ -604,7 +609,7 @@ void LiveOutputService::scheduleReadingRepublish()
 
 void LiveOutputService::republishReadingFlow()
 {
-    if (!live_ || !scrollMode_ || readingFlowText_.isEmpty())
+    if (!live_ || !scrollMode_ || readingFlowText_.isEmpty() || showOnTile())
         return;
     const QVariantList current = onAirSlidesRaw();
     if (current.isEmpty())

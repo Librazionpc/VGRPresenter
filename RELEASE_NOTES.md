@@ -151,6 +151,8 @@ in the middle of a service.
   everywhere.
 - **Fast scrolling gets to the end.** In Scroll mode, holding an arrow key or spinning the wheel could stop a few lines
   short of the last verse or paragraph, or leave its label behind.
+- **What you are showing stays when you change tabs.** Opening The Table or Scripture could wipe a dynamic show off the
+  outputs and take it out of the centre preview. It now stays in both until you click something in another tab.
 - **A dynamic show is still there when you come back.** After switching tabs while one was on air, the centre preview
   showed the show's code instead of its picture.
 - **Each tab offers only its own templates.** Scripture, The Table, shows and buses list just the templates made for

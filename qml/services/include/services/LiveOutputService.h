@@ -494,6 +494,9 @@ public:
     void onAutoAdvanceTimeout();
 
     Q_INVOKABLE bool stagedIsOurs(const QString &title) const;
+    // Is what the outputs (live) or the tiles (not live) carry right now a SHOW's slide? Shows are Slide-only: the
+    // Slide/Scroll mode of a reading tab never re-draws one.
+    Q_INVOKABLE bool showOnTile() const;
 
     // ---- The wall transport's steppers -------------------------------------
     Q_INVOKABLE void setWallStepper(const QString &id, bool active);

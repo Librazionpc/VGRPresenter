@@ -1468,6 +1468,7 @@ Item {
         root.column = 1
         root.openBook(bi, Number(row.chapter))
         root.noteSermonUsed(row.bookId, row.chapter)
+        root.contentPicked()
         Qt.callLater(root.revealSectionSermon)
     }
     // Keep the open sermon in view in the section's list (the rows are a plain Column,
@@ -2017,6 +2018,9 @@ Item {
     // shows (the page was left behind it — remembered as open — and Play did nothing). Raising it on a tab switch does not
     // close anything: that item was opened on purpose.
     signal centerPreviewPlayed()
+    // The operator CLICKED something here (a paragraph / verse row, a sermon / chapter, a search result): whatever
+    // else is in the middle gives way to this tab's page.
+    signal contentPicked()
 
     // The page is a mode the operator leaves up, like the columns above: each tab keeps its own answer in the
     // settings store, so coming back to the tab - or restarting - puts the page back without re-picking anything.
@@ -3620,6 +3624,7 @@ Item {
         const row = root.matchCursor >= 0 ? root.citationMatches[root.matchCursor] : null
         if (!row || !row.ref)
             return ""
+        root.contentPicked()
         const cite = String(row.cite !== undefined ? row.cite : row.label)
         let target = row.ref
         if (root.column === 3 && root.peekRow >= 0 && root.peekRow < root.peekVerses.length) {
@@ -3898,6 +3903,7 @@ Item {
     function playPicked() {
         if (!root.book || root.selected.length === 0)
             return
+        root.contentPicked()
         root.adoptOwnScrollMode()
         // (A sermon that goes on air is used — recorded when it LANDS on air, in notePartsRead, for this button
         // and for every other way of going live alike; noting it here as well counted the ▶ button twice.)
@@ -4784,11 +4790,13 @@ Item {
                                     root.openChapter(chapterRow.modelData, true)
                                     root.noteSermonUsed(root.book ? root.book.id : "", chapterRow.modelData)
                                     root.narrowMatches()
+                                    root.contentPicked()
                                     return
                                 }
                                 root.column = 1
                                 root.openChapter(chapterRow.modelData, true)
                                 root.noteSermonUsed(root.book ? root.book.id : "", chapterRow.modelData)
+                                root.contentPicked()
                             }
                         }
                     }
@@ -5622,6 +5630,7 @@ Item {
                         // Already on air from this list: a plain click moves the output to this row too.
                         if (pane.singleClickLive && (mods & (Qt.ControlModifier | Qt.ShiftModifier)) === 0)
                             pane.pickRow(verseRow.verseNumber, verseRow.partIndex, verseRow.isSplit)
+                        pane.contentPicked()
                     }
                     onOpened: {
                         if (typeof verseSource === "undefined" || !verseSource)
@@ -5635,6 +5644,7 @@ Item {
                                 + " partIndex=" + verseRow.partIndex
                                 + " split=" + verseRow.isSplit)
                         pane.pickRow(verseRow.verseNumber, verseRow.partIndex, verseRow.isSplit)
+                        pane.contentPicked()
                     }
                 }
                 // THE FAVOURITE STAR, beside the pencil (The Table only). It stars THIS piece — the
@@ -5837,6 +5847,7 @@ Item {
                             root.goTo({ bookId: hitRow.modelData.bookId, chapter: hitRow.modelData.chapter,
                                         verseStart: hitRow.modelData.verse, verseEnd: hitRow.modelData.verse,
                                         matchText: searchInput.text })
+                            root.contentPicked()
                         }
                         onDoubleTapped: {
                             root.hitCursor = hitRow.index

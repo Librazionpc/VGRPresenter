@@ -74,6 +74,12 @@ Item {
                 LiveOutputService.scrollMode = false
             return
         }
+        // A SHOW IS ON THE TILE: opening another tab changes nothing about it. The tab's own mode is put back by
+        // its next pick (ReferencePane.adoptOwnScrollMode), which is when it takes over.
+        if (LiveOutputService.showOnTile()) {
+            root.modeChosenKey = ""
+            return
+        }
         const stored = String(SettingsService.values[root.modeKey] ?? "")
         const live = LiveOutputService.scrollMode ? "scroll" : "slide"
         // (kept only while the live mode IS that choice: a show's Slide-only take may have changed it since)

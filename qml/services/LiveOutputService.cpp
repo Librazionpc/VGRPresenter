@@ -957,6 +957,13 @@ bool LiveOutputService::stagedIsOurs(const QString &title) const
     return result;
 }
 
+bool LiveOutputService::showOnTile() const
+{
+    const QVariantList shown = live_ ? onAirSlidesRaw() : stagedSlidesRaw_;
+    // (every slide a Shows page puts up carries its library category: ShowCenter.renderSlide)
+    return !shown.isEmpty() && shown.first().toMap().contains(QStringLiteral("showCategory"));
+}
+
 void LiveOutputService::setWallStepper(const QString &id, bool active)
 {
     if (id.isEmpty())
