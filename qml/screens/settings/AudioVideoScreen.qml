@@ -264,35 +264,14 @@ Item {
                  muted: !!data.muted, volume: Number(data.level ?? 100), percent: false }
     }
 
-    // The labels THIS screen holds a tap for (its own bookkeeping — never a
-    // reflection of what the rest of the app meters).
-    property var heldAudioMeters: []
+    MeterHold {
+        id: meterHold
+        active: root.visible
+        mics: root.audioMeterTargets
+        streams: root.videoMeterTargets
+    }
     function syncAudioMeters() {
-        const wanted = EngineBridge.platformCapabilities.audioInputCapture === true
-                     ? root.audioMeterTargets : []
-        const held = root.heldAudioMeters
-        const next = []
-        for (const label of held)
-            if (wanted.indexOf(label) >= 0) next.push(label)
-        for (const label of wanted)
-            if (next.indexOf(label) < 0) next.push(label)
-        for (const label of held)
-            if (next.indexOf(label) < 0) EngineBridge.stopInputMeter(label)
-        for (const label of wanted)
-            if (held.indexOf(label) < 0) EngineBridge.startInputMeter(label)
-        root.heldAudioMeters = next
-    }
-    onAudioMeterTargetsChanged: root.syncAudioMeters()
-    Connections {
-        target: EngineBridge
-        function onDevicesChanged() {
-            root.syncAudioMeters()
-            root.syncVideoMeters()
-        }
-    }
-    Component.onCompleted: {
-        root.syncAudioMeters()
-        root.syncVideoMeters()   // the screen's first stream-meter reconcile
+        meterHold.sync()
     }
 
     // ---- Video/NDI rows' OWN audio (the bridge's STREAM taps) -------------
@@ -323,26 +302,8 @@ Item {
             add(root.addSourceSublabel, root.addSourceKind)
         return out
     }
-    // The stream labels this screen holds (its own bookkeeping — never a
-    // reflection of what the rest of the app meters).
-    property var heldVideoMeters: []
-    function syncVideoMeters() {
-        const wanted = EngineBridge.platformCapabilities.audioStreamTaps === true
-                     ? root.videoMeterTargets : []
-        root.heldVideoMeters = ScreenHelpers.syncVideoMeters(wanted,
-                                                             root.heldVideoMeters)
-    }
-    onVideoMeterTargetsChanged: root.syncVideoMeters()
-
     function cleanupAudioVideoPreviews() {
-        // Only this screen's own holds — the Media pane's meters must survive
-        // a trip through Settings (see the metering note above).
-        for (const label of root.heldAudioMeters)
-            EngineBridge.stopInputMeter(label)
-        root.heldAudioMeters = []
-        for (const t of root.heldVideoMeters)
-            EngineBridge.stopStreamMeter(t.label)
-        root.heldVideoMeters = []
+        meterHold.release()
         EngineBridge.stopAllVideoPreviews()
     }
     Component.onDestruction: root.cleanupAudioVideoPreviews()

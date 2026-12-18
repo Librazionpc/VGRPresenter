@@ -715,6 +715,124 @@ void TestTheTableUserData() {
     std::filesystem::remove_all(kRoot);
 }
 
+// What the search boxes must answer with, on text written the way the real library is: curly apostrophes and quotes,
+// ellipses and em dashes against the words, little words and words that come twice.
+void TestTheTableSearchSentences() {
+    auto& eng = s::SearchEngine::Instance();
+    CHECK(eng.Initialize().ok());
+
+    const std::string dir = kRoot + "_sentences";
+    const std::string file = dir + "/table.json";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    {
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(lib->ImportSermon("downloads/1950/50_0101_Curly.txt",
+            "What it is about, brother, we will find out together in this meeting tonight.\n\n"
+            "I told them that I don\xE2\x80\x99t know what it is all about, but the Lord does.\n\n"
+            "He saw it coming from the hills\xE2\x80\xA6 sweeping forward with great terrific speed.\n\n"
+            "And He said to them that day, \xE2\x80\x9C" "Come\xE2\x80\x94" "follow me,\xE2\x80\x9D and they rose up.").ok());
+        CHECK(lib->ImportSermon("downloads/1951/51_0101_Twice.txt",
+            "The man of one hour is not enough for what we have need of in this day.\n\n"
+            "He is the man of the hour, I believe that with everything that is in me.").ok());
+        CHECK(lib->ImportSermon("downloads/1952/52_0101_Distance.txt",
+            "He came down, and from a long way off, after many days, you could at last see the west.\n\n"
+            "It came straight from the west while we were standing there in the field.\n\n"
+            "Now, the Third came from the west, sweeping forward with a great sound.\n\n"
+            "I will go out to the west country tonight and preach there to the people.").ok());
+        CHECK(lib->ImportSermon("downloads/1953/53_0101_Marks.txt",
+            "We stand tonight on God\xE2\x80\x99s Word and on nothing else that any man can say.\n\n"
+            "There were 144,000 of them standing on the mount, and they sang a new song there.\n\n"
+            "That was Abraham's seed after him, and they didn't turn back from following.\n\n"
+            "He said I'm going, you're coming, and we'll see what they've done by morning.").ok());
+    }
+
+    // Twice over: from strings (a small library), and from the mapped lowercase copy (the real library's path).
+    for (int pass = 0; pass < 2; ++pass) {
+        lib::TheTableLibrary::SetMapThresholdBytes(pass == 0 ? (4u << 20) : 0);
+        auto lib = lib::TheTableLibrary::Open(file);
+        CHECK(lib->IndexVocabularyWithSearchEngine().ok());
+        const auto find = [&](const char* q, bool exact) {
+            auto r = lib->Search(q, 60, exact);
+            CHECK(r.ok());
+            return r.ok() ? r.value() : std::vector<lib::TheTableSearchHit>{};
+        };
+        const auto only = [&](const char* q, const char* year, int verse) {
+            const auto hits = find(q, true);
+            const bool ok = hits.size() == 1 && hits[0].bookId == year && hits[0].verse == verse;
+            if (!ok) std::printf("    exact \"%s\" pass %d: %zu hits%s%s\n", q, pass, hits.size(),
+                                 hits.empty() ? "" : ", first ", hits.empty() ? "" : hits[0].reference.c_str());
+            CHECK(ok);
+        };
+
+        // The whole sentence, over a curly apostrophe - typed straight, and pasted curly.
+        only("I don't know what it is", "Y1950", 2);
+        only("I don\xE2\x80\x99t know what it is", "Y1950", 2);
+        only("don't", "Y1950", 2);
+        // ...an ellipsis against a word, and quotes with an em dash between two words.
+        only("from the hills sweeping forward", "Y1950", 3);
+        only("hills", "Y1950", 3);
+        only("come follow me", "Y1950", 4);
+        // A word typed twice ("the ... the") is still the sentence.
+        only("the man of the hour", "Y1951", 2);
+        // The sentence is there, so paragraphs holding only its last words are not an answer.
+        only("came from the west", "Y1952", 3);
+
+        // Nobody types apostrophes or commas in a hurry: with them or without, it is the same search.
+        only("dont know what it is", "Y1950", 2);
+        only("i dont know what", "Y1950", 2);
+        only("dont", "Y1950", 2);
+        only("gods word", "Y1953", 1);
+        only("god's word", "Y1953", 1);
+        only("God\xE2\x80\x99s Word", "Y1953", 1);
+        only("on god", "Y1953", 1);
+        only("144000 of them", "Y1953", 2);
+        only("144,000 of them", "Y1953", 2);
+        only("144000", "Y1953", 2);
+        only("144,000", "Y1953", 2);
+        only("abrahams seed", "Y1953", 3);
+        only("abraham", "Y1953", 3);
+        only("they didnt turn back", "Y1953", 3);
+        only("im going youre coming", "Y1953", 4);
+        only("well see what theyve done", "Y1953", 4);
+        const auto quick = find("gods word", false);
+        CHECK(!quick.empty() && quick[0].bookId == "Y1953" && quick[0].verse == 1);
+
+        // Loose: the sentence, then the words close together, then the words far apart.
+        const auto loose = find("came from the west", false);
+        std::vector<int> order;
+        for (const auto& h : loose)
+            if (h.bookId == "Y1952" && !h.spanned) order.push_back(h.verse);
+        CHECK(order.size() >= 3);
+        CHECK(order.size() >= 3 && order[0] == 3 && order[1] == 2 && order[2] == 1);
+
+        // Locked to the open sermon: nothing from outside it.
+        auto inside = lib->Search("came from the west", 60, true, "Y1952", 1);
+        CHECK(inside.ok() && inside.value().size() == 1);
+        auto outside = lib->Search("came from the west", 60, true, "Y1951", 1);
+        CHECK(outside.ok() && outside.value().empty());
+    }
+    lib::TheTableLibrary::SetMapThresholdBytes(4u << 20);
+
+    // Exact never "corrects" a word the library really has into a commoner one that looks like it.
+    {
+        auto lib = lib::TheTableLibrary::Open(file);
+        for (int i = 0; i < 26; ++i) {
+            const std::string n = std::to_string(10 + i);
+            CHECK(lib->ImportSermon("downloads/1960/60_01" + n + "_Common.txt",
+                "They went away west over the mountains in the evening of that long day.").ok());
+        }
+        CHECK(lib->ImportSermon("downloads/1961/61_0101_Rare.txt",
+            "And there at the grave the Scripture tells us plainly that Jesus wept for him.").ok());
+        CHECK(lib->IndexVocabularyWithSearchEngine().ok());
+        auto rare = lib->Search("jesus wept", 60, true);
+        CHECK(rare.ok() && rare.value().size() == 1);
+        CHECK(rare.ok() && rare.value().size() == 1 && rare.value()[0].bookId == "Y1961");
+    }
+    eng.ClearVocabulary("table");
+    std::filesystem::remove_all(dir);
+}
+
 void TestTheTableSearchIndexing() {
     auto& eng = s::SearchEngine::Instance();
     CHECK(eng.Initialize().ok());

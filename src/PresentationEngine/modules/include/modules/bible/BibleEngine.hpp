@@ -83,11 +83,15 @@ public:
                                                       std::string_view bibleId = "",
                                                       std::string_view divider = ":") const;
 
+    // A typed reference first; then the verses that SAY the words (the sentence, then the words close together, then
+    // far apart); then, unless `exactWords`, the index's looser matches (typos, completions). `exactWords` keeps whole
+    // words only, together, as typed.
     Result<std::vector<BibleSearchHit>> Search(std::string_view query,
                                                std::string_view bibleId = "",
                                                std::string_view bookId = "",
                                                int chapter = 0,
-                                               std::string_view divider = ":") const;
+                                               std::string_view divider = ":",
+                                               bool exactWords = false) const;
 
     // --- Parallel Bible (align the same reference across versions) ---
     Result<std::vector<ParallelVerse>> Compare(std::string_view refText,

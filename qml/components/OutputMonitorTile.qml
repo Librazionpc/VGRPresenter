@@ -759,6 +759,71 @@ Rectangle {
         }
     }
 
+    // ---- A TAKE THIS OUTPUT IS NOT CONNECTED TO -------------------------------
+    // The camera / screen on air belongs to a bus that is not wired here, so this tile stays empty. It says so, and
+    // the button makes the connection (the same wire Settings · Routing draws).
+    readonly property bool inputUnwired: root.isEnabled && !root.blacked
+                                         && LiveOutputService.inputLabel !== "" && !root.inputAllowed
+    function connectInput() {
+        const label = LiveOutputService.inputLabel
+        // Of the buses holding this source: one that is already in Media's list, then one on the Routing board.
+        let busRow = -1
+        let best = -1
+        for (let b = 0; b < BusListModel.rowCount(); ++b) {
+            const bus = BusListModel.getBus(b)
+            const holds = (bus.routedVideoSources || []).some(
+                (r) => String((VideoSourceListModel.getSource(r) || {}).sublabel || "") === label)
+            const rank = (bus.inMedia === true ? 2 : 0) + (bus.onBoard === true ? 1 : 0)
+            if (holds && rank > best) {
+                best = rank
+                busRow = b
+            }
+        }
+        if (busRow < 0)
+            return
+        for (let o = 0; o < OutputListModel.rowCount(); ++o) {
+            if (String(OutputListModel.getOutput(o).name) !== String(root.name))
+                continue
+            if (RoutingService.assignBus(o, "video", busRow))
+                BusListModel.setBusOnBoard(busRow, true)   // the wire must be visible on the board to be undone there
+            return
+        }
+    }
+
+    Rectangle {
+        anchors.fill: previewPane
+        z: 40
+        visible: root.inputUnwired && !root.hasSlidePreview && !root.mediaOnAir
+        color: "#b3101219"
+
+        Column {
+            anchors.centerIn: parent
+            width: parent.width - 16
+            spacing: 6
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                text: qsTr("The live video isn't connected to this output")
+                color: Theme.textSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: 10
+            }
+            AppButton {
+                objectName: "selfTestTileConnect:" + root.name
+                anchors.horizontalCenter: parent.horizontalCenter
+                implicitHeight: 24
+                horizontalPadding: 10
+                fontSize: 11
+                text: qsTr("Show it here")
+                variant: "primary"
+                onClicked: root.connectInput()
+            }
+        }
+    }
+
     readonly property bool feedStalled: {
         Deps.on(LiveOutputService.feedHealthRev)
         return LiveOutputService.live && root.isEnabled

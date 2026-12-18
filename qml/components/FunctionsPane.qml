@@ -587,7 +587,7 @@ Item {
     }
 
     // Floating add action, like New show and New overlay. The list scrolls underneath it.
-    Rectangle {
+    AccentPill {
         id: newBtn
         // ONE floating add button for the sections that add things: New variable, New dynamic show.
         visible: root.section === "variables" || root.section === "scenes"
@@ -595,47 +595,13 @@ Item {
         anchors.bottom: parent.bottom
         anchors.rightMargin: 22
         anchors.bottomMargin: 16
-        height: 36
-        width: newRow.width + 32
-        radius: 18
-        color: newArea.containsMouse ? Qt.lighter(Theme.accent, 1.08) : Theme.accent
-        Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-        Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: 3; width: parent.width + 6; height: parent.height + 4; radius: 20; color: "#26000000" }
-        Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: 2; width: parent.width + 2; height: parent.height + 2; radius: 19; color: "#33000000" }
-
-        Row {
-            id: newRow
-            anchors.centerIn: parent
-            spacing: 8
-
-            PlusGlyph {
-                anchors.verticalCenter: parent.verticalCenter
-                size: 14
-                color: Theme.controlInk
+        text: root.section === "scenes" ? qsTr("New dynamic show") : qsTr("New variable")
+        onClicked: (mouse) => {
+            if (root.section === "scenes") {
+                dynamicShows.createShow()
+                return
             }
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.section === "scenes" ? qsTr("New dynamic show") : qsTr("New variable")
-                color: Theme.controlInk
-                font.family: Theme.fontFamily
-                font.pixelSize: 14
-                font.weight: Font.Bold
-            }
-        }
-
-        MouseArea {
-            id: newArea
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: (mouse) => {
-                if (root.section === "scenes") {
-                    dynamicShows.createShow()
-                    return
-                }
-                newMenu.openAt(newBtn, mouse.x, mouse.y, root)
-            }
+            newMenu.openAt(newBtn, mouse.x, mouse.y, root)
         }
     }
 

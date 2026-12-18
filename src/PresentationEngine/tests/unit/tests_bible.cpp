@@ -230,6 +230,74 @@ void TestBibleProviders() {
     CHECK(eng.Stop().ok());
     CHECK(eng.Shutdown().ok());
 }
+// A verse that SAYS the words must be found and lead, however many shorter verses merely contain them.
+void TestBibleSearchSentences() {
+    auto& eng = bb::BibleEngine::Instance();
+    auto& search = s::SearchEngine::Instance();
+    CHECK(search.Initialize().ok());
+    CHECK(search.Start().ok());
+    CHECK(eng.Initialize().ok());
+    CHECK(eng.Start().ok());
+
+    std::string src = "<bible abbrev=\"PROX\" name=\"Proximity\"><book num=\"DAN\" name=\"Daniel\"><chapter num=\"8\">";
+    for (int i = 1; i <= 90; ++i)
+        src += "<verse num=\"" + std::to_string(i) + "\">West he came from the city.</verse>";
+    src += "<verse num=\"91\">He came in haste from the far west.</verse>";
+    src += "<verse num=\"92\">And as I was considering, behold, an he goat came from the west on the face of the whole earth, "
+           "and touched not the ground: and the goat had a notable horn between his eyes.</verse>";
+    src += "</chapter><chapter num=\"9\">"
+           "<verse num=\"1\">I don\xE2\x80\x99t know the man of the hour\xE2\x80\xA6 he said.</verse>"
+           "<verse num=\"2\">For the LORD'S portion is his people; he didn\xE2\x80\x99t leave the 144,000 alone.</verse>"
+           "</chapter></book></bible>";
+    CHECK(eng.Import(src, "xml", bb::ImportOptions{std::string("PROX"), std::string(), true, false}).ok());
+
+    const auto find = [&](const char* q, bool exact, const char* book = "", int chapter = 0) {
+        auto r = eng.Search(q, "PROX", book, chapter, ":", exact);
+        CHECK(r.ok());
+        return r.ok() ? r.value() : std::vector<bb::BibleSearchHit>{};
+    };
+
+    // Loose: the sentence first, though ninety shorter verses hold the same words.
+    auto loose = find("came from the west", false);
+    CHECK(!loose.empty() && loose[0].chapter == 8 && loose[0].verse == 92);
+    // ...then the verse with the words in the order typed, ahead of the ones with them jumbled.
+    CHECK(loose.size() >= 2 && loose[1].chapter == 8 && loose[1].verse == 91);
+
+    // Exact: that one verse, nothing else.
+    auto exact = find("came from the west", true);
+    CHECK(exact.size() == 1 && exact[0].verse == 92);
+
+    // Curly apostrophe, a word typed twice, an ellipsis against the last word.
+    auto curly = find("I don't know the man of the hour", true);
+    CHECK(curly.size() == 1 && curly[0].chapter == 9 && curly[0].verse == 1);
+
+    // Apostrophes and commas are never needed.
+    for (const char* q : {"lords portion", "lord's portion", "the lord portion", "he didnt leave", "144000 alone", "144,000 alone"}) {
+        auto hits = find(q, true);
+        const bool ok = hits.size() == 1 && hits[0].chapter == 9 && hits[0].verse == 2;
+        if (!ok) std::printf("    exact \"%s\": %zu hits\n", q, hits.size());
+        CHECK(ok);
+    }
+    auto plain = find("I dont know the man of the hour", true);
+    CHECK(plain.size() == 1 && plain[0].chapter == 9 && plain[0].verse == 1);
+
+    // The chapter lock and the book lock hold for both modes.
+    CHECK(find("came from the west", true, "DAN", 9).empty());
+    CHECK(find("came from the west", true, "DAN", 8).size() == 1);
+    CHECK(find("came from the west", true, "DAN", 0).size() == 1);
+    for (const auto& h : find("came from the west", false, "DAN", 9))
+        CHECK(h.chapter == 9);
+    CHECK(find("came from the west", true, "GEN", 0).empty());
+
+    // A reference is still a reference, locked or not.
+    auto ref = find("Daniel 8:92", true);
+    CHECK(!ref.empty() && ref[0].verse == 92);
+
+    CHECK(eng.RemoveBible("PROX").ok());
+    CHECK(eng.Stop().ok());
+    CHECK(eng.Shutdown().ok());
+}
+
 void TestBibleEngine() {
     auto& eng = bb::BibleEngine::Instance();
     auto& search = s::SearchEngine::Instance();

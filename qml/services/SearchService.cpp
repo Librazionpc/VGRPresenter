@@ -67,9 +67,30 @@ QVariantMap makeResult(const QString &kind, const QString &title, const QString 
     };
 }
 
-// The query's words, lower-cased (word = letter/digit run).
-QStringList splitWords(const QString &s)
+// Text or a query without the marks nobody types in a hurry: "don’t" -> "dont", "144,000" -> "144000" (the rule of
+// textmatch::FoldLower, which the engines read their text with).
+QString plainText(const QString &s)
 {
+    QString out;
+    out.reserve(s.size());
+    for (qsizetype i = 0; i < s.size(); ++i) {
+        const QChar c = s.at(i);
+        const bool inside = i > 0 && i + 1 < s.size();
+        if (inside && (c == QLatin1Char('\'') || c.unicode() == 0x2018 || c.unicode() == 0x2019)
+            && s.at(i - 1).isLetterOrNumber() && s.at(i + 1).isLetter())
+            continue;
+        if (inside && c == QLatin1Char(',') && s.at(i - 1).isDigit() && i + 3 < s.size() && s.at(i + 1).isDigit()
+            && s.at(i + 2).isDigit() && s.at(i + 3).isDigit() && (i + 4 == s.size() || !s.at(i + 4).isDigit()))
+            continue;
+        out += c;
+    }
+    return out;
+}
+
+// The query's words, lower-cased (word = letter/digit run).
+QStringList splitWords(const QString &text)
+{
+    const QString s = plainText(text);
     QStringList out;
     QString cur;
     for (const QChar &c : s) {
@@ -78,16 +99,6 @@ QStringList splitWords(const QString &s)
     }
     if (!cur.isEmpty()) out << cur;
     return out;
-}
-
-// Exact lock semantics: every typed token must occur as a complete word in
-// the same verse. Word order and intervening words do not matter.
-bool containsAllExactWords(std::string_view text, const std::vector<std::string> &terms)
-{
-    const auto words = ts::TokenizeWords(text);
-    return !terms.empty() && std::all_of(terms.begin(), terms.end(), [&](const std::string &term) {
-        return std::find(words.begin(), words.end(), term) != words.end();
-    });
 }
 
 int wholeWordAt(const QString &hay, const QString &needle)
@@ -135,8 +146,9 @@ int matchScoreList(const QString &needle, const QStringList &fields, bool exactW
     const QStringList words = splitWords(needle);
     if (words.isEmpty()) return needle.trimmed().isEmpty() ? 0 : -1;
     int best = -1;
-    for (const QString &f : fields) {
-        if (f.isEmpty()) continue;
+    for (const QString &raw : fields) {
+        if (raw.isEmpty()) continue;
+        const QString f = plainText(raw);
         // Exact pass: every word present (as a WHOLE word when the search is locked).
         bool all = true;
         int worst = 0;
@@ -420,6 +432,7 @@ QVariantList SearchService::readResolveWords(const QString &text) const
         m.insert(QStringLiteral("resolved"), QString::fromStdString(r));
         m.insert(QStringLiteral("weight"), resolved.value()[i].weight);
         m.insert(QStringLiteral("changed"), r != typed);
+        m.insert(QStringLiteral("known"), resolved.value()[i].known);
         if (i + 1 == words.size()) {
             std::vector<std::string> ladder =
                 bs::SearchEngine::Instance().PrefixCandidates(typed);
@@ -569,7 +582,9 @@ QVariantList SearchService::readSearch(const QString &rawText, int perKind, bool
             resolved = readResolveWords(text);
         for (const QVariant &row : resolved) {
             const QVariantMap word = row.toMap();
+            // (A word the libraries really have is never put right: "wept" is not a slip for "west".)
             if (!word.value(QStringLiteral("changed")).toBool()
+                || word.value(QStringLiteral("known")).toBool()
                 || word.value(QStringLiteral("weight")).toDouble() >= 1.0)
                 continue;
             const QString typed = word.value(QStringLiteral("typed")).toString();
@@ -584,10 +599,6 @@ QVariantList SearchService::readSearch(const QString &rawText, int perKind, bool
     }
     if (cancelled && cancelled())
         return {};
-    // The padlock's words (lower-cased): every surface whose engine matching
-    // cannot be locked (Bible, songs, media) has its hits filtered against these.
-    const QStringList exactQueryWords = exactWords ? splitWords(text) : QStringList();
-
     // ---- A typed Bible reference goes first ("john 3:16", "ps 23") ------------
     const std::vector<std::string> bibleIds = bb::BibleEngine::Instance().BibleIds();
     bool referenceFound = false;
@@ -764,14 +775,8 @@ QVariantList SearchService::readSearch(const QString &rawText, int perKind, bool
         return {};
     if (!bibleIds.empty() && !referenceFound && text.size() >= 3) {
         auto &bible = bb::BibleEngine::Instance();
-        auto hits = bible.Search(text.toStdString());
-        // The locked words as plain std::string, once — ContainsNearPhrase takes
-        // the engine's own term shape, not Qt's.
-        std::vector<std::string> exactTerms;
-        if (exactWords) {
-            exactTerms.reserve(size_t(exactQueryWords.size()));
-            for (const QString &w : exactQueryWords) exactTerms.push_back(w.toStdString());
-        }
+        // Locked, the engine itself answers with whole words said together (and nothing else).
+        auto hits = bible.Search(text.toStdString(), {}, {}, 0, ":", exactWords);
         if (hits.ok()) {
             int n = 0;
             for (const bb::BibleSearchHit &h : hits.value()) {
@@ -780,9 +785,6 @@ QVariantList SearchService::readSearch(const QString &rawText, int perKind, bool
                 auto wholeVerse = bible.GetVerse(h.bibleId, h.bookId, h.chapter, h.verse);
                 if (wholeVerse.ok())
                     exactVerseText = qstr(wholeVerse.value().text);
-                if (exactWords && (!wholeVerse.ok()
-                                   || !containsAllExactWords(wholeVerse.value().text, exactTerms)))
-                    continue;
                 ++n;
                 const QString name = bookNameFor(bible, h.bibleId, h.bookId, std::string());
                 QString body = cleanVerse(qstr(h.snippet));

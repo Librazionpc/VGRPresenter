@@ -67,6 +67,7 @@ public:
         std::string term;      // the word to search for (the input when unresolved)
         double weight = 1.0;   // its BM25 contribution weight
         std::vector<std::string> candidates;
+        bool known = false;    // the word AS TYPED is in the vocabulary: an exact search must not correct it
     };
     Result<std::vector<ResolvedQueryTerm>> ResolveTerms(
         const std::vector<std::string>& terms) const;

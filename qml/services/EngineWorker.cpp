@@ -11,9 +11,8 @@
 namespace vgr {
 EngineWorker &EngineWorker::instance()
 {
-    static EngineWorker *s = nullptr;
-    if (!s)
-        s = new EngineWorker();
+    // Made in the initialiser, which C++ runs once even when two threads arrive together. Never deleted.
+    static EngineWorker *s = new EngineWorker();
     return *s;
 }
 
@@ -39,7 +38,12 @@ EngineWorker::~EngineWorker()
 
 void EngineWorker::runOffThread(std::function<void()> fn)
 {
-    if (!fn || shuttingDown_)
+    if (!fn)
+        return;
+    // Held for the start AND the post (neither waits): two first callers make one thread, and shutdown() cannot
+    // take worker_ away between the check and the post.
+    std::lock_guard<std::mutex> lock(threadMutex_);
+    if (shuttingDown_)
         return;   // nothing runs after shutdown(): the engines are going away
     if (!thread_) {
         // One worker for the whole layer, started on the first hand-off.
@@ -68,13 +72,22 @@ void EngineWorker::runOffThreadCancellable(const bps::JobTicketPtr &ticket, std:
 
 void EngineWorker::shutdown()
 {
-    shuttingDown_ = true;
+    QThread *thread = nullptr;
+    QObject *worker = nullptr;
+    {
+        // After this no hand-off is accepted, so every one that was is ahead of the drain below. The waits
+        // themselves run without the lock: a job still running may call runOffThread.
+        std::lock_guard<std::mutex> lock(threadMutex_);
+        shuttingDown_ = true;
+        thread = std::exchange(thread_, nullptr);
+        worker = std::exchange(worker_, nullptr);
+    }
     if (pool_) {
         pool_->clear();   // a job not started yet never starts
         if (!pool_->waitForDone(2000))
             qWarning("EngineWorker: pooled jobs still running after 2s — the teardown goes ahead");
     }
-    if (!thread_)
+    if (!thread)
         return;
     // DRAIN THE QUEUE FIRST: quit() ends the event loop, and every write still posted behind it (a reader
     // record's last save, a settings flush) would go with it. One no-op posted after them proves the queue is
@@ -82,21 +95,15 @@ void EngineWorker::shutdown()
     // no-op can never touch a dead stack frame.
     {
         auto reached = std::make_shared<QSemaphore>();
-        QMetaObject::invokeMethod(worker_, [reached] { reached->release(); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(worker, [reached] { reached->release(); }, Qt::QueuedConnection);
         if (!reached->tryAcquire(1, 2000))
             qWarning("EngineWorker: the queue did not drain within 2s — quitting anyway");
     }
-    thread_->quit();
-    if (!thread_->wait(2000)) {
+    thread->quit();
+    if (!thread->wait(2000)) {
         qWarning("EngineWorker: worker did not stop within 2s — leaving it detached");
-        thread_->setParent(nullptr);
-        worker_->setParent(nullptr);
-        worker_ = nullptr;
-        thread_ = nullptr;   // posts stop here (the engine is being torn down)
         return;
     }
-    worker_ = nullptr;
-    delete thread_;
-    thread_ = nullptr;
+    delete thread;
 }
 } // namespace vgr

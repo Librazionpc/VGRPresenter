@@ -838,6 +838,57 @@ void TestBlankCarrierCompositorPixels() {
     (void)std::filesystem::remove(img, ec);
 }
 
+// The operator's Next / Previous / jump run on the interface thread while the live loop swaps a new song in on
+// its own thread. With nothing between the two, a step read the slides the swap was freeing: the app closed
+// mid-service (and this test dies with a SIGSEGV in under a second).
+void TestLiveStepWhileSwapping() {
+    auto& eng = p::PresentationEngine::Instance();
+    CHECK(eng.Initialize().ok());
+    (void)bps::ConfigurationManager::Instance().Set(
+        "render.backend", bps::json::Value::String("software"));
+    auto& render = r::RenderEngine::Instance();
+    CHECK(render.Initialize().ok());
+    CHECK(render.Start().ok());
+    CHECK(render.SetBackend("software").ok());
+    auto& live = l::LiveOutputController::Instance();
+    CHECK(live.Initialize().ok());
+    CHECK(live.Start().ok());
+
+    const auto deck = [](int n) {
+        std::vector<p::Slide> slides(size_t(2 + n % 5));
+        for (size_t i = 0; i < slides.size(); ++i) {
+            slides[i].title = "song " + std::to_string(n) + ", verse " + std::to_string(i)
+                              + ", with a title too long to be stored inline";
+            slides[i].tags = {"verse"};
+        }
+        return slides;
+    };
+    CHECK(live.StartFromSlides("songs", deck(0)).ok());
+    const uint64_t publishedBefore = live.OnAirSnapshotSerial();
+
+    using Clock = std::chrono::steady_clock;
+    const auto until = Clock::now() + std::chrono::seconds(4);
+    auto nextSong = Clock::now();
+    int song = 0;
+    for (auto now = Clock::now(); now < until; now = Clock::now()) {
+        if (now >= nextSong) {
+            (void)live.StartFromSlides("songs", deck(++song));
+            nextSong = now + std::chrono::milliseconds(15);
+        }
+        (void)eng.Next();
+        (void)eng.JumpByTag("verse");
+        (void)eng.Previous();
+        (void)eng.JumpTo(1);
+        std::this_thread::yield();
+    }
+
+    CHECK(live.OnAirSnapshotSerial() > publishedBefore);   // songs really were swapped in underneath
+    CHECK(live.IsLive());
+    CHECK(eng.State() == p::PresentationState::Live);
+    CHECK(live.StopLive().ok());
+    CHECK(eng.Delete("temp:songs").ok());   // leave the registry as the other suites expect it
+}
+
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 void TestGoLivePaths() {

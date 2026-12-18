@@ -4,7 +4,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <thread>
+
+#include "core/threading/QtThread.hpp"
 
 #include <QByteArray>
 #include <QHash>
@@ -244,7 +245,7 @@ private:
     bool importing_ = false;
     QVariantMap progress_;
 
-    std::thread indexWorker_;
+    bps::QtThread indexWorker_;
     std::atomic<bool> indexCancel_{false};   // shutdownIndexing: end the walk between documents
     std::atomic<bool> indexReindex_{false};  // a startIndexing() arrived while a pass ran
 };

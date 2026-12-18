@@ -1515,7 +1515,9 @@ void TheTableService::startIndexing()
     indexReindex_.store(false, std::memory_order_relaxed);
     EngineBridge::write(QStringLiteral("info"), QStringLiteral("StartupTrace"),
                         QStringLiteral("The Table search indexing worker starting"));
-    indexWorker_ = std::thread([this] {
+    // A QtThread, not a std::thread: a pass with no cache saves one through the PAL (a QFile), and a thread Qt does
+    // not own that has touched Qt faults in Qt6Core as it ends.
+    indexWorker_ = bps::QtThread([this] {
         // A pass tokenizes the whole library (tens of seconds of pure CPU and allocator
         // work). The interface and the output feed must win every contest for the cores and
         // the heap, so the pass runs below normal priority and simply takes longer when the

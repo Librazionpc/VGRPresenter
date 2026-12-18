@@ -100,16 +100,18 @@ Item {
     }
     readonly property string pageFit: root.storedFit !== "" ? root.storedFit : "contain"
 
-    // A sound's level, 0-100: the playing file's own, or the loudest of the bus's metered inputs.
+    // A sound's level, 0-100: the playing file's own, or the bus's by the one rule its card and Routing use.
     function soundPeak(channel) {
-        let labels = []
-        if (root.isBus)
-            labels = root.audioLabels
-        else if (root.onAir && root.isAudio && root.playing)   // a paused file has no level
-            labels = [LiveOutputService.mediaMeterLabel]
-        if (labels.length === 0)
-            return 0
         const list = EngineBridge.inputLevels
+        if (root.isBus) {
+            for (let b = 0; b < BusListModel.rowCount(); ++b)
+                if ("bus:" + BusListModel.getBus(b).id === String(root.item.ref || ""))
+                    return SoundLevels.busLevels(list, b)[channel === 0 ? 0 : 1] * 100
+            return 0
+        }
+        if (!(root.onAir && root.isAudio && root.playing))   // a paused file has no level
+            return 0
+        const labels = [LiveOutputService.mediaMeterLabel]
         let best = 0
         for (let i = 0; i < list.length; ++i) {
             const snap = list[i]

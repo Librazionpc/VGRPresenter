@@ -410,8 +410,8 @@ std::vector<ShowEntry> ShowLibrary::Search(std::string_view text) const {
     struct Hit { ShowEntry entry; int rank; long long number; };
     std::vector<Hit> hits;
     for (const auto& e : entries_) {
-        const std::string name = Lower(e.name);
-        const std::string cat = Lower(e.category);
+        const std::string name = textmatch::FoldLower(e.name);
+        const std::string cat = textmatch::FoldLower(e.category);
         bool all = true;
         std::size_t inName = 0;   // how many of the typed words the show's OWN name carries
         for (const std::vector<std::string>& alts : lookFor) {

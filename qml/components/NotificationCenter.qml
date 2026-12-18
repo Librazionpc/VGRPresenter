@@ -5,7 +5,7 @@ import VGRPresenterUI
 Item {
     id: root
 
-    // FIFO: oldest first. NotificationOverlay displays only items[0], so a
+    // In the order they will be shown (see placed()). NotificationOverlay displays only items[0], so a
     // queued notice's reading timer does not start until it reaches the front.
     property var items: []
     readonly property var current: items.length > 0 ? items[0] : null
@@ -54,9 +54,34 @@ Item {
         return (level || "info") + "\u001f" + (title || "") + "\u001f" + message
     }
 
+    // WHO GOES FIRST. One card shows at a time, so a plain "Going live…" must not hold up the notice that tells the
+    // operator what to press: errors, then helpers (a notice with a button), then warnings, then plain news. Within
+    // a rank the oldest is first, except helpers: the newest answers what the operator just did.
+    function rankOf(level, action) {
+        if (level === "error") return 3
+        if (action) return 2
+        return level === "warning" ? 1 : 0
+    }
+    function placed(list, entry) {
+        const rank = root.rankOf(entry.level, entry.action)
+        let i = 0
+        while (i < list.length) {
+            const other = root.rankOf(list[i].level, list[i].action)
+            if (other < rank || (other === rank && rank === 2))
+                break
+            ++i
+        }
+        return list.slice(0, i).concat([entry], list.slice(i))
+    }
+
     function push(level, title, message, topic, crux, action) {
         const key = root.groupKeyOf(level, title, message)
-        const seen = root.items.find((e) => e.groupKey === key)
+        let seen = root.items.find((e) => e.groupKey === key)
+        // A helper that is raised again is shown again, at once and for its full time: it answers a new click.
+        if (seen && action) {
+            root.items = root.items.filter((e) => e !== seen)
+            seen = null
+        }
         if (seen) {
             root.items = root.items.map((e) => e === seen
                 ? Object.assign({}, e, {
@@ -83,7 +108,7 @@ Item {
             topic: topic || "",
             ts: Date.now(),
         }
-        root.items = root.items.concat([entry])
+        root.items = root.placed(root.items, entry)
         return entry.id
     }
 

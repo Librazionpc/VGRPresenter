@@ -306,12 +306,46 @@ Item {
 
     // A LIVE CAMERA / SCREEN / NDI THAT NO OUTPUT WILL SHOW. An input held by a bus is drawn only on the outputs
     // that bus is wired to (OutputListModel::videoInputAllowed), so a take from a bus with no wire lights the card
-    // and leaves every tile empty. Said once per (source, what is missing), with the button to the board.
+    // and leaves every tile empty. Said with the button to the board: when such a source goes on air, on every GO LIVE,
+    // and on every click on its bus. Otherwise once per (source, what is missing) — the input changes with every frame.
     property string inputUnshownKey: ""
     Connections {
         target: LiveOutputService
         // Not restart(): a running capture moves the input many times a second, and the check would never fire.
         function onInputChanged() { if (!inputUnshownCheck.running) inputUnshownCheck.start() }
+        function onGoLivePressed() {
+            root.inputUnshownKey = ""
+            inputUnshownCheck.restart()
+        }
+    }
+    property int pressedBusId: -1
+    Connections {
+        target: EventBus
+        function onEventPosted(topic, payload) {
+            if (topic !== "ui.bus.pressed")
+                return
+            root.pressedBusId = Number(payload.id)
+            busPressCheck.restart()      // a double-click is two presses: answer once, after it
+        }
+    }
+    Timer {
+        id: busPressCheck
+        interval: 450
+        onTriggered: {
+            for (let b = 0; b < BusListModel.rowCount(); ++b) {
+                const bus = BusListModel.getBus(b)
+                if (Number(bus.id) !== root.pressedBusId)
+                    continue
+                const row = SourceHealth.videoRow(bus)
+                const v = row >= 0 ? VideoSourceListModel.getSource(row) : null
+                if (!v || String(v.kind) === "media")
+                    return
+                const problem = root.inputUnshownProblem(String(v.sublabel || ""))
+                if (problem)
+                    root.sayInputUnshown(problem)
+                return
+            }
+        }
     }
     Timer {
         id: inputUnshownCheck
@@ -344,10 +378,14 @@ Item {
         const placed = holding.filter((h) => h.bus.onBoard === true)
         const bus = (placed.length > 0 ? placed[0] : holding[0]).bus
         const busName = String(bus.name || "")
-        let message = placed.length > 0
-            ? qsTr("“%1” is live, but no output is showing it. Its bus “%2” is in Settings · Routing and is not connected to an output yet: connect it to the outputs you want.")
-            : qsTr("“%1” is live, but no output is showing it. Add its bus “%2” to Settings · Routing first, then connect it to the outputs you want.")
-        message = message.arg(sourceName).arg(busName)
+        // On air, the tiles already offer the button; before that it takes the double-click to get there.
+        const lead = LiveOutputService.inputLabel === label
+            ? qsTr("“%1” is live, but no output is showing it. Press Show it here on the output you want,")
+            : qsTr("“%1” isn’t connected to any output yet. Double-click it and press Show it here on the output you want,")
+        const rest = placed.length > 0
+            ? qsTr("or connect its bus “%2” in Settings · Routing.")
+            : qsTr("or add its bus “%2” to Settings · Routing and connect it there.")
+        let message = (lead + " " + rest).arg(sourceName).arg(busName)
         if (String(bus.type || "") === "both")
             message += " " + qsTr("It carries sound too, so connect the bus's sound to hear it.")
         return { key: label + "\u001f" + bus.id + "\u001f" + (placed.length > 0 ? "wire" : "add"),
@@ -362,6 +400,12 @@ Item {
         if (problem.key === root.inputUnshownKey)
             return
         root.inputUnshownKey = problem.key
+        root.sayInputUnshown(problem)
+    }
+    function sayInputUnshown(problem) {
+        // One of these at a time: what an earlier click said is out of date.
+        for (const e of NotificationCenter.items.filter((n) => n.topic === "routing.input.unshown"))
+            NotificationCenter.dismiss(e.id)
         console.log("[ROUTINGNOTICE] " + problem.message)
         EventBus.notify(problem.message, "warning", qsTr("Not on any output"), "routing.input.unshown",
                         problem.crux, { id: "routing.open", label: qsTr("Open Routing") })

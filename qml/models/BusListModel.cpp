@@ -522,6 +522,8 @@ void BusListModel::rebuildFromGraph()
                                                   : "audio");
             const auto shown = r.value().meta.find("uiOnBoard");
             item.onBoard = shown != r.value().meta.end() && shown->second == "1";
+            const auto listed = r.value().meta.find("uiInMedia");
+            item.inMedia = listed != r.value().meta.end() && listed->second == "1";
         }
         m_buses.append(item);
     }
@@ -674,6 +676,8 @@ void BusListModel::pullRow(int row)
             ? QString() : QString::fromStdString(templateId->second);
         const auto shown = r.value().meta.find("uiOnBoard");
         item.onBoard = shown != r.value().meta.end() && shown->second == "1";
+        const auto listed = r.value().meta.find("uiInMedia");
+        item.inMedia = listed != r.value().meta.end() && listed->second == "1";
     }
     // `type` stays cached: it's this model's routing policy, mirrored onto
     // both plane nodes (which always exist).
@@ -708,6 +712,7 @@ QVariant BusListModel::data(const QModelIndex &index, int role) const
     case RoutedAudioInputsRole: return toVariantList(item.routedAudioInputs);
     case RoutedVideoSourcesRole: return toVariantList(item.routedVideoSources);
     case OnBoardRole: return item.onBoard;
+    case InMediaRole: return item.inMedia;
     default: return {};
     }
 }
@@ -723,7 +728,24 @@ QHash<int, QByteArray> BusListModel::roleNames() const
         { RoutedAudioInputsRole, "routedAudioInputs" },
         { RoutedVideoSourcesRole, "routedVideoSources" },
         { OnBoardRole, "onBoard" },
+        { InMediaRole, "inMedia" },
     };
+}
+
+void BusListModel::setBusInMedia(int index, bool inMedia)
+{
+    if (index < 0 || index >= m_buses.size())
+        return;
+    BusItem &item = m_buses[index];
+    if (item.inMedia == inMedia)
+        return;
+    item.inMedia = inMedia;
+    GraphEdit edit;
+    for (const QString &id : { item.engineId, item.engineIdVideo })
+        logIfFailed("SetMeta(uiInMedia)",
+                    graph().SetMeta(id.toStdString(), "uiInMedia", inMedia ? "1" : "0"));
+    const QModelIndex changed = this->index(index, 0);
+    emit dataChanged(changed, changed, { InMediaRole });
 }
 
 void BusListModel::addBus(const QString &name, const QString &type)
@@ -875,6 +897,12 @@ bool BusListModel::restoreRemovedBus()
                     graph().SetMeta(audio, "uiOnBoard", "1"));
         logIfFailed("SetMeta(uiOnBoard video)",
                     graph().SetMeta(video, "uiOnBoard", "1"));
+    }
+    if (back.item.inMedia) {
+        logIfFailed("SetMeta(uiInMedia audio)",
+                    graph().SetMeta(audio, "uiInMedia", "1"));
+        logIfFailed("SetMeta(uiInMedia video)",
+                    graph().SetMeta(video, "uiInMedia", "1"));
     }
     const bps::production::VolumeControl v{ dbFromLevel(back.item.level), back.item.muted,
                                             false, 0.0, 0.0 };
@@ -1400,5 +1428,7 @@ QVariantMap BusListModel::getBus(int index) const
         { "templateId", item.templateId },
         // Whether this bus has a card on the Routing board (see BusItem::onBoard).
         { "onBoard", item.onBoard },
+        // Whether the operator put this bus in the Media > Buses list (see BusItem::inMedia).
+        { "inMedia", item.inMedia },
     };
 }

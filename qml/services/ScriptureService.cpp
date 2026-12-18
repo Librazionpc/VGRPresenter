@@ -45,20 +45,6 @@ QString referenceDivider()
     return d.isEmpty() ? QStringLiteral(":") : d;
 }
 
-// The query's words, lower-cased (a word = a letter/digit run) — what the
-// padlock's whole-word filter tests each verse against.
-QStringList queryWords(const QString &text)
-{
-    QStringList out;
-    QString cur;
-    for (const QChar &c : text) {
-        if (c.isLetterOrNumber()) cur += c.toLower();
-        else if (!cur.isEmpty()) { out << cur; cur.clear(); }
-    }
-    if (!cur.isEmpty()) out << cur;
-    return out;
-}
-
 // The engine's default scripture template (the id the template catalog gives the plain "Scripture" layout).
 constexpr const char *kDefaultTemplate = "tpl-scripture";
 
@@ -807,45 +793,17 @@ QVariantList ScriptureService::readSearch(const QString &text, const QString &bi
     // that one passage before it ranks (see BibleEngine::Search) — so a locked
     // query is answered from the open chapter, not from the whole Bible filtered
     // down to whatever survived the engine's candidate cap.
+    // The padlock goes into the engine too: it reads the verses for the sentence itself, so nothing here has to
+    // filter (or re-rank) a capped list of guesses. The rows come back best first.
     auto hits = engine.Search(text.toStdString(), bibleId.toStdString(),
-                              scopeBookId.toStdString(), scopeChapter, divider.toStdString());
+                              scopeBookId.toStdString(), scopeChapter, divider.toStdString(), exactWords);
     if (!hits.ok())
         return out;
-    // THE PADLOCK: the engine's index matches fuzzily (completions, corrections)
-    // and has no exact switch, so the locked search filters its hits here — the
-    // verse itself must carry every typed word as a WHOLE word. The verse text is
-    // fetched per surviving hit (capped by `limit`), never per candidate verse.
-    const QStringList words = exactWords ? queryWords(text) : QStringList();
-    if (exactWords && words.isEmpty())
-        return out;
-    struct RankedRow {
-        int phraseRank = 1;
-        QVariantMap row;
-    };
-    std::vector<RankedRow> ranked;
-    std::vector<std::string> phraseTerms;
-    if (exactWords) {
-        phraseTerms.reserve(static_cast<size_t>(words.size()));
-        for (const QString &word : words)
-            phraseTerms.push_back(word.toStdString());
-    }
     for (const bb::BibleSearchHit &h : hits.value()) {
+        if (out.size() >= limit)
+            break;
         if (!bibleId.isEmpty() && qstr(h.bibleId) != bibleId)
             continue;
-        int phraseRank = 1;
-        if (exactWords) {
-            auto verse = engine.GetVerse(h.bibleId, h.bookId, h.chapter, h.verse);
-            if (!verse.ok())
-                continue;
-            const std::string hay = bps::search::textmatch::Lower(qstr(verse.value().text).toStdString());
-            bool all = true;
-            for (const QString &w : words)
-                if (!bps::search::textmatch::ContainsWord(hay, w.toStdString())) { all = false; break; }
-            if (!all)
-                continue;
-            if (bps::search::textmatch::ContainsPhrase(hay, phraseTerms, nullptr, true))
-                phraseRank = 0;
-        }
         auto book = engine.GetBook(h.bibleId, h.bookId);
         const QString bookName = book.ok() ? qstr(book.value().name) : qstr(h.bookId);
         QVariantMap row{
@@ -854,20 +812,7 @@ QVariantList ScriptureService::readSearch(const QString &text, const QString &bi
             { QStringLiteral("chapter"), h.chapter }, { QStringLiteral("verse"), h.verse },
             { QStringLiteral("snippet"), qstr(h.snippet) },
         };
-        if (exactWords)
-            ranked.push_back({ phraseRank, std::move(row) });
-        else
-            out.append(row);
-        if (!exactWords && out.size() >= limit)
-            break;
-    }
-    if (exactWords) {
-        std::stable_sort(ranked.begin(), ranked.end(), [](const RankedRow &a, const RankedRow &b) {
-            return a.phraseRank < b.phraseRank;
-        });
-        const int resultLimit = std::max(0, limit);
-        for (int i = 0; i < resultLimit && i < static_cast<int>(ranked.size()); ++i)
-            out.append(ranked[static_cast<size_t>(i)].row);
+        out.append(row);
     }
     return out;
 }

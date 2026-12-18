@@ -12,6 +12,7 @@ PresentationRuntime::PresentationRuntime() = default;
 // Binding
 // ---------------------------------------------------------------------------
 Result<void> PresentationRuntime::Open(const Presentation& presentation) {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex_);
     if (pres_)
         return Error::Make(Err::Presentation_AlreadyOpen, "PresentationRuntime",
                            "a presentation is already open");
@@ -32,18 +33,25 @@ Result<void> PresentationRuntime::Open(const Presentation& presentation) {
 }
 
 Result<void> PresentationRuntime::Close() {
-    if (!pres_) return Ok();
-    (void)Stop();
+    if (!IsOpen()) return Ok();
+    (void)Stop();   // publishes: before the lock
+    std::lock_guard<std::recursive_mutex> lock(contentMutex_);
     pres_ = nullptr;
     sm_.Reset(PresentationState::Closed);
-    nav_.ClearHistory();
+    nav_ = PresentationNavigator{};
     timeline_.Clear();
     compiled_ = CompiledPresentation{};
     lastIssues_.clear();
     return Ok();
 }
 
+void PresentationRuntime::ReleaseSlides() {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex_);
+    nav_ = PresentationNavigator{};
+}
+
 std::string PresentationRuntime::ActivePresentationId() const {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex_);
     return pres_ ? pres_->id : std::string{};
 }
 
@@ -114,6 +122,7 @@ Result<void> PresentationRuntime::RebuildScenes(SceneBuilder& builder,
 
 Result<void> PresentationRuntime::SwapLive(const Presentation& content,
                                            const PresentationCompiler& compiler) {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex_);
     if (sm_.State() != PresentationState::Live)
         return Error::Make(Err::Presentation_InvalidState, "PresentationRuntime",
                            "SwapLive is only legal while live");
@@ -130,20 +139,29 @@ Result<void> PresentationRuntime::SwapLive(const Presentation& content,
 }
 
 Result<void> PresentationRuntime::GoLive() {
-    if (!pres_) return Error::Make(Err::Presentation_NotOpen, "PresentationRuntime",
-                                   "no presentation open");
-    auto r = sm_.TransitionTo(PresentationState::Live);
-    if (!r.ok()) return r;
-    clockSec_.store(0.0);
-    autoAdvanceAccum_ = 0.0;
-    timeline_.Reset();
-    const Slide* slide = CurrentSlide();
-    Logger::Instance().Info("Presentation LIVE: '" + pres_->name + "'", "PresentationRuntime");
+    std::string name;
+    SlideChange first;
+    bool haveSlide = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(contentMutex_);
+        if (!pres_) return Error::Make(Err::Presentation_NotOpen, "PresentationRuntime",
+                                       "no presentation open");
+        auto r = sm_.TransitionTo(PresentationState::Live);
+        if (!r.ok()) return r;
+        clockSec_.store(0.0);
+        autoAdvanceAccum_ = 0.0;
+        timeline_.Reset();
+        name = pres_->name;
+        first.presentationId = pres_->id;
+        first.newIndex = nav_.Current();
+        haveSlide = CaptureLocked(first.newIndex, first);
+    }
+    Logger::Instance().Info("Presentation LIVE: '" + name + "'", "PresentationRuntime");
     (void)EventBus::Instance().Publish(
-        events::PresentationStarted{pres_->id, static_cast<int>(CurrentIndex())});
-    if (slide)
+        events::PresentationStarted{first.presentationId, static_cast<int>(first.newIndex)});
+    if (haveSlide)
         (void)EventBus::Instance().Publish(events::SlideChanged{
-            static_cast<int>(CurrentIndex()), static_cast<int>(nav_.Count()), slide->title});
+            static_cast<int>(first.newIndex), static_cast<int>(first.count), first.title});
     return Ok();
 }
 
@@ -184,83 +202,78 @@ Result<void> PresentationRuntime::Finish() {
 // ---------------------------------------------------------------------------
 // Controller commands
 // ---------------------------------------------------------------------------
-void PresentationRuntime::PublishSlideChanged(size_t prevIndex, size_t newIndex,
-                                              const Slide& slide) {
+bool PresentationRuntime::CaptureLocked(size_t prevIndex, SlideChange& out) const {
+    const Slide* slide = nav_.CurrentSlide();
+    if (!slide) return false;
+    out.presentationId = pres_ ? pres_->id : std::string{};
+    out.prevIndex = prevIndex;
+    out.newIndex = nav_.Current();
+    out.count = nav_.Count();
+    out.title = slide->title;
+    out.transition = slide->transitionIn;
+    return true;
+}
+
+void PresentationRuntime::PublishSlideChanged(const SlideChange& change) {
     (void)EventBus::Instance().Publish(events::PresentationTransitionStarted{
-        ActivePresentationId(), static_cast<int>(prevIndex), static_cast<int>(newIndex),
-        ToString(slide.transitionIn)});
+        change.presentationId, static_cast<int>(change.prevIndex), static_cast<int>(change.newIndex),
+        ToString(change.transition)});
     (void)EventBus::Instance().Publish(events::SlideChanged{
-        static_cast<int>(newIndex), static_cast<int>(nav_.Count()), slide.title});
+        static_cast<int>(change.newIndex), static_cast<int>(change.count), change.title});
     (void)EventBus::Instance().Publish(events::PresentationTransitionCompleted{
-        ActivePresentationId(), static_cast<int>(newIndex)});
+        change.presentationId, static_cast<int>(change.newIndex)});
+}
+
+template <class Move>
+Result<void> PresentationRuntime::Step(Move&& move) {
+    SlideChange change;
+    bool changed = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(contentMutex_);
+        const size_t prev = nav_.Current();
+        Result<void> r = move(nav_);
+        if (!r.ok()) return r;
+        changed = CaptureLocked(prev, change);
+    }
+    if (changed) PublishSlideChanged(change);
+    return Ok();
 }
 
 Result<void> PresentationRuntime::Next() {
-    const size_t prev = CurrentIndex();
-    auto r = nav_.Next();
-    if (!r.ok()) return r;
-    if (const Slide* s = CurrentSlide()) PublishSlideChanged(prev, CurrentIndex(), *s);
-    return Ok();
+    return Step([](PresentationNavigator& nav) { return nav.Next(); });
 }
 
 Result<void> PresentationRuntime::Previous() {
-    const size_t prev = CurrentIndex();
-    auto r = nav_.Previous();
-    if (!r.ok()) return r;
-    if (const Slide* s = CurrentSlide()) PublishSlideChanged(prev, CurrentIndex(), *s);
-    return Ok();
+    return Step([](PresentationNavigator& nav) { return nav.Previous(); });
 }
 
 Result<void> PresentationRuntime::First() {
-    const size_t prev = CurrentIndex();
-    auto r = nav_.First();
-    if (!r.ok()) return r;
-    if (const Slide* s = CurrentSlide()) PublishSlideChanged(prev, CurrentIndex(), *s);
-    return Ok();
+    return Step([](PresentationNavigator& nav) { return nav.First(); });
 }
 
 Result<void> PresentationRuntime::Last() {
-    const size_t prev = CurrentIndex();
-    auto r = nav_.Last();
-    if (!r.ok()) return r;
-    if (const Slide* s = CurrentSlide()) PublishSlideChanged(prev, CurrentIndex(), *s);
-    return Ok();
+    return Step([](PresentationNavigator& nav) { return nav.Last(); });
 }
 
 Result<void> PresentationRuntime::JumpTo(size_t index) {
-    const size_t prev = CurrentIndex();
-    auto r = nav_.JumpTo(index);
-    if (!r.ok()) return r;
-    if (const Slide* s = CurrentSlide()) PublishSlideChanged(prev, CurrentIndex(), *s);
-    return Ok();
+    return Step([index](PresentationNavigator& nav) { return nav.JumpTo(index); });
 }
 
 Result<void> PresentationRuntime::JumpById(std::string_view slideId) {
-    const size_t prev = CurrentIndex();
-    auto r = nav_.JumpById(slideId);
-    if (!r.ok()) return r;
-    if (const Slide* s = CurrentSlide()) PublishSlideChanged(prev, CurrentIndex(), *s);
-    return Ok();
+    return Step([slideId](PresentationNavigator& nav) { return nav.JumpById(slideId); });
 }
 
 Result<void> PresentationRuntime::JumpByTag(std::string_view tag) {
-    const size_t prev = CurrentIndex();
-    auto r = nav_.JumpByTag(tag);
-    if (!r.ok()) return r;
-    if (const Slide* s = CurrentSlide()) PublishSlideChanged(prev, CurrentIndex(), *s);
-    return Ok();
+    return Step([tag](PresentationNavigator& nav) { return nav.JumpByTag(tag); });
 }
 
 Result<size_t> PresentationRuntime::Search(std::string_view query) const {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex_);
     return nav_.Search(query);
 }
 
 Result<void> PresentationRuntime::Back() {
-    const size_t prev = CurrentIndex();
-    auto r = nav_.Back();
-    if (!r.ok()) return r;
-    if (const Slide* s = CurrentSlide()) PublishSlideChanged(prev, CurrentIndex(), *s);
-    return Ok();
+    return Step([](PresentationNavigator& nav) { return nav.Back(); });
 }
 
 // ---------------------------------------------------------------------------
@@ -274,22 +287,26 @@ Result<size_t> PresentationRuntime::Tick(double dt) {
     size_t fired = timeline_.Tick(clockSec_.load(), ctx);
 
     // Auto-advance for Timed/Automatic slides with a duration.
-    const Slide* slide = CurrentSlide();
-    if (timedAdvance_ && slide && slide->durationMs > 0.0) {
-        autoAdvanceAccum_ += dt;
-        if (autoAdvanceAccum_ >= slide->durationMs / 1000.0) {
-            autoAdvanceAccum_ = 0.0;
-            auto r = nav_.Next();
-            if (r.ok()) {
-                if (const Slide* s = CurrentSlide())
-                    PublishSlideChanged(CurrentIndex() - 1, CurrentIndex(), *s);
-            } else if (pres_ && pres_->mode == PlaybackMode::Loop) {
-                (void)nav_.First();
-                if (const Slide* s = CurrentSlide())
-                    PublishSlideChanged(CurrentIndex(), CurrentIndex(), *s);
+    SlideChange change;
+    bool changed = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(contentMutex_);
+        const Slide* slide = nav_.CurrentSlide();
+        if (TimedAdvance() && slide && slide->durationMs > 0.0) {
+            autoAdvanceAccum_ += dt;
+            if (autoAdvanceAccum_ >= slide->durationMs / 1000.0) {
+                autoAdvanceAccum_ = 0.0;
+                const size_t prev = nav_.Current();
+                if (nav_.Next().ok()) {
+                    changed = CaptureLocked(prev, change);
+                } else if (pres_ && pres_->mode == PlaybackMode::Loop) {
+                    (void)nav_.First();
+                    changed = CaptureLocked(nav_.Current(), change);
+                }
             }
         }
     }
+    if (changed) PublishSlideChanged(change);
     return fired;
 }
 
@@ -312,15 +329,20 @@ Result<void> PresentationRuntime::FireAudioCue(std::string_view assetId) {
 // Recovery
 // ---------------------------------------------------------------------------
 Result<void> PresentationRuntime::RecoverTo(size_t slideIndex) {
-    if (!pres_) return Error::Make(Err::Presentation_RecoveryNotFound,
-                                   "PresentationRuntime", "no presentation open");
-    auto r = sm_.TransitionTo(PresentationState::Recovering);
-    if (!r.ok()) return r;
-    if (slideIndex >= nav_.Count()) slideIndex = 0;
-    (void)nav_.JumpTo(slideIndex);
-    (void)sm_.TransitionTo(PresentationState::Ready);
+    std::string id;
+    {
+        std::lock_guard<std::recursive_mutex> lock(contentMutex_);
+        if (!pres_) return Error::Make(Err::Presentation_RecoveryNotFound,
+                                       "PresentationRuntime", "no presentation open");
+        auto r = sm_.TransitionTo(PresentationState::Recovering);
+        if (!r.ok()) return r;
+        if (slideIndex >= nav_.Count()) slideIndex = 0;
+        (void)nav_.JumpTo(slideIndex);
+        (void)sm_.TransitionTo(PresentationState::Ready);
+        id = pres_->id;
+    }
     (void)EventBus::Instance().Publish(
-        events::PresentationRecovered{pres_->id, static_cast<int>(slideIndex)});
+        events::PresentationRecovered{id, static_cast<int>(slideIndex)});
     Logger::Instance().Info(std::format("Presentation recovered at slide {}", slideIndex),
                             "PresentationRuntime");
     return Ok();
@@ -334,10 +356,12 @@ PresentationState PresentationRuntime::State() const {
 }
 
 size_t PresentationRuntime::CurrentIndex() const {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex_);
     return nav_.Current();
 }
 
 const Slide* PresentationRuntime::CurrentSlide() const {
+    std::lock_guard<std::recursive_mutex> lock(contentMutex_);
     return nav_.CurrentSlide();
 }
 

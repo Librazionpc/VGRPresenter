@@ -5,7 +5,9 @@
 #include <QMetaObject>
 #include <QObject>
 
+#include <atomic>
 #include <functional>
+#include <mutex>
 #include <utility>
 
 class QThread;
@@ -45,9 +47,10 @@ private:
     explicit EngineWorker(QObject *parent = nullptr);
     ~EngineWorker() override;
 
+    std::mutex threadMutex_;         // thread_ and worker_: runOffThread is called from any thread
     QThread *thread_ = nullptr;      // created lazily on the first runOffThread
     QThreadPool *pool_ = nullptr;   // runPooledOffThread's threads (made in the constructor)
     QObject *worker_ = nullptr;      // lives on thread_
-    bool shuttingDown_ = false;      // set by shutdown(): no new hand-offs
+    std::atomic<bool> shuttingDown_{false};   // set by shutdown(): no new hand-offs
 };
 } // namespace vgr

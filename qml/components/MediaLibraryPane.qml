@@ -40,20 +40,32 @@ Item {
     readonly property bool inputsMode: selection === "inputs"
 
     readonly property var inputRoster: ({ label: qsTr("Buses"), icon: "volume2", kind: "bus" })
-    // The bus rows that match the search (all of them with no search).
+    // THE LIST IS THE OPERATOR'S: only the buses added here (BusItem::inMedia), not every bus the app has. A self-test
+    // that drives the cards of the machine's own buses sets showAllBuses instead of editing that list.
+    property bool showAllBuses: false
+    function listsBus(row) {
+        return root.showAllBuses || BusListModel.getBus(row).inMedia === true
+    }
+    // The bus rows in the list that match the search (all of them with no search).
     readonly property var inputRows: {
-        const _ = root.modelsRev   // reactivity dependency
+        Deps.on(root.modelsRev)
         const n = BusListModel.rowCount()
         const needle = root.query.toLowerCase()
         const rows = []
         for (let i = 0; i < n; ++i)
-            if (needle === "" || root.cardName(i, "bus").toLowerCase().indexOf(needle) >= 0)
+            if (root.listsBus(i)
+                    && (needle === "" || root.cardName(i, "bus").toLowerCase().indexOf(needle) >= 0))
                 rows.push(i)
         return rows
     }
     readonly property int inputTotal: {
         Deps.on(root.modelsRev)    // (a bare read is dropped by the compiled binding: the count stayed behind)
-        return BusListModel.rowCount()
+        const n = BusListModel.rowCount()
+        let listed = 0
+        for (let i = 0; i < n; ++i)
+            if (root.listsBus(i))
+                ++listed
+        return listed
     }
 
     // ---- the media grid's items ----------------------------------------------
@@ -384,21 +396,19 @@ Item {
         }
         let video = null
         let videoLabel = ""
-        if (needsVideo) {
-            for (const row of videoRows) {
-                const candidate = VideoSourceListModel.getSource(row)
-                const label = candidate && candidate.sublabel !== undefined
-                    ? String(candidate.sublabel).trim() : ""
-                const kind = candidate && candidate.kind !== undefined ? String(candidate.kind) : ""
-                if (label === "" || ["camera", "screen", "ndi", "media"].indexOf(kind) < 0)
-                    continue
-                if (!LiveOutputService.inputHealthy(label, kind))
-                    continue
+        const videoRow = needsVideo ? SourceHealth.videoRow(bus) : -1
+        if (videoRow >= 0) {
+            const candidate = VideoSourceListModel.getSource(videoRow)
+            const label = String(candidate.sublabel).trim()
+            if (LiveOutputService.inputHealthy(label, String(candidate.kind))) {
                 video = candidate
                 videoLabel = label
-                break
             }
         }
+        // A source that is on air is already running, and the card draws it: there is no preview to open.
+        const videoOnAir = videoLabel !== "" && (String(video.kind) === "media"
+            ? LiveOutputService.mediaOnAir && LiveOutputService.mediaPath === videoLabel
+            : LiveOutputService.inputLabel === videoLabel)
         if (needsAudio && audioLabels.length === 0) {
             root.notifyBusNeedsSource(qsTr("This bus has no available routed audio input. Check its routes in Settings - Audio & Video."),
                                       "warning", "media.bus.preview.audio-unavailable", bus)
@@ -457,7 +467,9 @@ Item {
             root.busMonitorAudioBusId = busId
             root.busMonitorAudioLabels = audioLabels
         }
-        if (needsVideo && String(video.kind) === "media") {
+        if (videoOnAir) {
+            // (nothing to start; the audio meters above are all this click adds)
+        } else if (needsVideo && String(video.kind) === "media") {
             // A file has no tap to start: the card plays it itself and meters it (videoMeterTargets).
             root.busMonitorVideoBusId = busId
             root.busMonitorVideoLabel = videoLabel
@@ -860,7 +872,7 @@ Item {
                         delegate: Rectangle {
                             id: card
                             objectName: "selfTestBusCard_" + modelData
-                            readonly property alias stateWinImage: stateWinImage
+                            readonly property Item stateWinImage: feedPicture.image
                             required property int modelData
                             readonly property int index: modelData
                             readonly property string kind: root.inputRoster.kind
@@ -881,24 +893,10 @@ Item {
                             // with the tap plainly running. Follow the monitor when this bus holds one.
                             readonly property int busVideoSourceIndex: {
                                 if (!busCard) return -1
-                                void root.modelsRev
-                                void root.busMonitorVideoBusId
-                                void root.busMonitorVideoLabel
-                                const b = BusListModel.getBus(index)
-                                const routed = b.routedVideoSources || []
-                                const held = card.busStableId >= 0
-                                             && root.busMonitorVideoBusId === card.busStableId
-                                             ? String(root.busMonitorVideoLabel).trim() : ""
-                                if (held !== "") {
-                                    for (const r of routed) {
-                                        const s = VideoSourceListModel.getSource(r)
-                                        const label = s && s.sublabel !== undefined
-                                                      ? String(s.sublabel).trim() : ""
-                                        if (label === held)
-                                            return r
-                                    }
-                                }
-                                return routed.length > 0 ? routed[0] : -1
+                                Deps.on(root.modelsRev)
+                                Deps.on(SourceHealth.rev)
+                                Deps.on(LiveOutputService.inputRev)
+                                return SourceHealth.videoRow(BusListModel.getBus(index))
                             }
                             readonly property var busVideoSource: {
                                 if (busVideoSourceIndex < 0) return ({})
@@ -944,10 +942,12 @@ Item {
                                 const v = VideoSourceListModel.getSource(index)
                                 return v.kind !== undefined ? v.kind : ""
                             }
-                            readonly property bool taken: videoCard && sub !== ""
-                                                          && (LiveOutputService.inputLabel === sub
-                                                              || (LiveOutputService.mediaOnAir
-                                                                  && LiveOutputService.mediaPath === sub))
+                            readonly property bool taken: {
+                                Deps.on(LiveOutputService.inputRev)
+                                const label = videoCard ? sub : busCard ? busVideoLabel : ""
+                                return label !== "" && (LiveOutputService.inputLabel === label
+                                    || (LiveOutputService.mediaOnAir && LiveOutputService.mediaPath === label))
+                            }
                             // A BUS CARD SHOWS THE SOURCE THE MONITOR OPENED for it (see busVideoSourceIndex);
                             // the first routed source is only the stand-in when nothing is being monitored.
                             readonly property string heldVideoLabel: {
@@ -1007,18 +1007,17 @@ Item {
                                 return b.type !== undefined ? b.type : "audio"
                             }
                             readonly property var busChannelLevels: {
-                                void root.meterList
-                                void root.modelsRev
+                                Deps.on(root.modelsRev)
                                 if (!busCard) return [0, 0]
-                                if (card.busStableId < 0
-                                        || (root.busMonitorAudioBusId !== card.busStableId
-                                            && root.busMonitorVideoBusId !== card.busStableId))
-                                    return [0, 0]
                                 // THE BUS'S OWN SOUND, by the one rule (SoundLevels.busLevels = the engine's mix):
                                 // every routed source — microphone, media file, NDI feed — through its knobs, its
                                 // channel matrix and its fader, then the bus's fader, mute and L/R switches.
+                                // NOT gated on this card having been clicked: reading opens nothing, and a source
+                                // somebody else is listening to (the centre, an output, Routing) must move here too.
                                 return SoundLevels.busLevels(root.meterList, index)
                             }
+                            readonly property bool busSounding: busCard
+                                && Math.max(card.busChannelLevels[0], card.busChannelLevels[1]) > 0.001
                             readonly property bool healthy: {
                                 void root.modelsRev
                                 void root.devicesRev
@@ -1076,6 +1075,8 @@ Item {
                                     } else if (audioCard) {
                                         root.toggleAudioMeter(sub)
                                     } else if (busCard) {
+                                        // (heard by AppBehaviors, which says so if no output would show this bus)
+                                        EventBus.publish("ui.bus.pressed", { id: card.busStableId })
                                         // The centre preview shows the bus at once (it starts nothing).
                                         root.showBusInCentre(index)
                                         // Preview opens after the double-click interval (see busClickBusId):
@@ -1091,6 +1092,7 @@ Item {
                                     // interaction is for — and a card left holding a monitor kept its L/R pair
                                     // animating after it went on air, with nothing on screen saying why.
                                     if (busCard) {
+                                        EventBus.publish("ui.bus.pressed", { id: card.busStableId })
                                         root.busClickBusId = -1
                                         busClickTimer.stop()
                                         if (card.busStableId >= 0
@@ -1174,34 +1176,24 @@ Item {
                                 border.width: 1
                                 border.color: card.taken ? Qt.alpha(Theme.accent, 0.45) : Theme.border
 
-                                Image {
-                                    id: stateWinImage
+                                FeedPicture {
+                                    id: feedPicture
                                     anchors.fill: parent
-                                    // THE PICTURE FOLLOWS THE PREVIEW. It used to ALSO require inputProducing(),
-                                    // a second and stricter test than "this label is previewing": when the two
-                                    // disagreed a single click started the tap, spun the warm-up ring and showed
-                                    // no thumbnail at all. The provider simply paints nothing until its first
-                                    // frame arrives; the ring already says that is what is happening.
-                                    visible: {
-                                        void LiveOutputService.inputRev
-                                        return (videoCard && card.holding
-                                                || busCard && card.busVideoDevicePreviewing)
-                                            && card.heldVideoLabel !== ""
-                                    }
-                                    source: visible
-                                        ? "image://videopreview/" + encodeURIComponent(card.heldVideoLabel)
-                                          + "?n=" + LiveOutputService.inputRev : ""
-                                    fillMode: Image.PreserveAspectCrop
-                                    cache: false
-                                    asynchronous: false
+                                    visible: card.healthy
+                                    label: videoCard ? card.sub
+                                         : busCard && card.busType !== "audio" ? card.heldVideoLabel : ""
+                                    kind: videoCard ? card.rowKind
+                                        : String(card.busVideoSource.kind || "")
                                 }
                                 // A media FILE held by a bus card plays right here — through the SAME shared
                                 // surface the monitor tiles and the Stage use: the one player the take
                                 // started, not a second decode of the same file inside this card.
                                 LiveMediaSurface {
                                     anchors.fill: parent
-                                    visible: card.busMediaPlaying
-                                    active: card.busMediaPlaying
+                                    readonly property bool shows: card.busMediaPlaying
+                                        || (busCard && card.taken && String(card.busVideoSource.kind || "") === "media")
+                                    visible: shows
+                                    active: shows
                                             && LiveOutputService.mediaIsVideo
                                             && LiveOutputService.mediaPath === String(card.heldVideoLabel)
                                     fit: LiveOutputService.mediaFit
@@ -1243,46 +1235,12 @@ Item {
                                                 return AudioInputListModel.channelGain(card.index, modelData)
                                             }
                                             level: {
-                                                void root.meterList
-                                                void root.modelsRev
-                                                const input = AudioInputListModel.getInput(card.index)
-                                                if (!input || input.muted) return 0
-                                                const s = root.meterSnapshot(card.sub)
-                                                if (!s || s.peaks === undefined
-                                                    || s.peaks.length <= modelData)
-                                                    return 0
-                                                const raw = Math.max(0, Math.min(1, s.peaks[modelData]))
-                                                    * AudioInputListModel.channelGain(card.index, modelData)
-                                                    * Math.max(0, Math.min(1, Number(input.level || 0) / 100))
-                                                return Math.sqrt(raw)
+                                                Deps.on(root.modelsRev)
+                                                return Math.sqrt(SoundLevels.audioInputLevels(root.meterList, card.index)[modelData])
                                             }
                                             onToggled: Qt.callLater(() =>
                                                 AudioInputListModel.toggleChannelGain(card.index, modelData))
                                         }
-                                    }
-                                }
-                                Item {
-                                    anchors.centerIn: parent
-                                visible: {
-                                    void LiveOutputService.inputRev
-                                    return (videoCard && card.holding
-                                            || busCard && card.busVideoPreviewing)
-                                        && !LiveOutputService.inputProducing(card.heldVideoLabel)
-                                        && !card.busMediaPlaying   // a file that is playing has no warm-up
-                                        && card.healthy && card.previewFailure === ""
-                                }
-                                    width: 34; height: 34
-                                    SequentialAnimation on scale {
-                                        loops: Animation.Infinite
-                                        NumberAnimation { from: 0.85; to: 1.1; duration: 700 }
-                                        NumberAnimation { from: 1.1; to: 0.85; duration: 700 }
-                                    }
-                                    Rectangle {
-                                        anchors.centerIn: parent
-                                        width: 26; height: 26; radius: 13
-                                        color: "transparent"
-                                        border.width: 2.2
-                                        border.color: Theme.accent
                                     }
                                 }
                                 Item {
@@ -1391,11 +1349,9 @@ Item {
                                 Row {
                                     id: busAudioRow
                                     visible: busCard
-                                    // INERT UNTIL CLICKED: the pair is the bus's live-audio control and its
-                                    // monitor switch (see toggleBusMonitorPreview), so an untouched bus
-                                    // sits dim and silent — full strength only while this bus is held (or
-                                    // hovered, so it can be found). Nothing reads a level before the click.
-                                    opacity: (card.busHeld || cardHover.hovered) ? 1 : 0.4
+                                    // Dim while the bus is silent and untouched; full strength when sound is
+                                    // arriving, when this card is held, or on hover (so it can be found).
+                                    opacity: (card.busSounding || card.busHeld || cardHover.hovered) ? 1 : 0.4
                                     Behavior on opacity { NumberAnimation { duration: Theme.hoverFade } }
                                     readonly property bool centred: card.busType === "audio"
                                     width: implicitWidth
@@ -1471,19 +1427,13 @@ Item {
                                                 void root.modelsRev
                                                 return VideoSourceListModel.channelGain(card.index, modelData)
                                             }
+                                            // With nothing playing the pill rests at the row's fader.
                                             level: {
-                                                void root.meterList
                                                 if (vidAudioRow.storedMuted)
                                                     return 0
-                                                const s = root.meterSnapshot(card.sub)
-                                                if (!s || s.peaks === undefined || s.peaks.length === 0)
+                                                if (!vidAudioRow.liveAudio)
                                                     return vidAudioRow.storedLevel
-                                                const src = s.peaks.length === 1 ? 0 : modelData
-                                                if (src >= s.peaks.length)
-                                                    return vidAudioRow.storedLevel
-                                                const raw = Math.max(0, Math.min(1, s.peaks[src]))
-                                                            * vidAudioRow.storedLevel
-                                                return Math.sqrt(raw)
+                                                return Math.sqrt(SoundLevels.videoSourceLevels(root.meterList, card.index)[modelData])
                                             }
                                             // The small overlay pair (it sits over
                                             // the feed — see ChannelPill.compact).
@@ -1527,7 +1477,7 @@ Item {
                     horizontalAlignment: Text.AlignHCenter
                     text: root.query !== ""
                           ? qsTr("Nothing named \u201c%1\u201d.").arg(root.query)
-                          : qsTr("No buses yet — make one with the button below.")
+                          : qsTr("No buses in this list yet. Add the ones you want with the button below.")
                     color: Theme.textMuted
                     font.family: Theme.fontFamily; font.pixelSize: 14
                     wrapMode: Text.WordWrap
@@ -1568,7 +1518,7 @@ Item {
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("New Bus")
+                    text: qsTr("Add Bus")
                     color: Theme.controlInk
                     font.family: Theme.fontFamily; font.pixelSize: 14; font.weight: Font.DemiBold
                 }
@@ -1584,16 +1534,20 @@ Item {
     BusSourceModal {
         id: newBusDialog
         objectName: "newBusPicker"
-        mode: "newBus"
+        mode: "mediaBus"
         onCancelled: newBusDialog.open = false
+        onApplied: (bus) => {
+            newBusDialog.open = false
+            BusListModel.setBusInMedia(root.rowOfBusId(Number(bus.id)), true)
+            root.selection = "inputs"
+        }
         onCreated: (busRow) => {
             // The picker reports and leaves `open` alone (see its header), so the
             // caller that opened it closes it.
             newBusDialog.open = false
-            // The pane that owns the row is the roster the whole app reads, so
-            // land on the list the new bus appeared in.
+            // Made from this list, so it goes into this list.
+            BusListModel.setBusInMedia(busRow, true)
             root.selection = "inputs"
-            void busRow
         }
     }
 
@@ -1605,30 +1559,18 @@ Item {
         if (!bus || Object.keys(bus).length === 0)
             return
         const busName = root.cardName(row, "bus")
-        if (String(bus.type || "audio").toLowerCase() !== "audio") {
-            let pick = null
-            for (const r of (bus.routedVideoSources || [])) {
-                const v = VideoSourceListModel.getSource(r)
-                const label = v && v.sublabel !== undefined ? String(v.sublabel).trim() : ""
-                if (label === "" || ["camera", "screen", "ndi", "media"].indexOf(String(v.kind)) < 0)
-                    continue
-                const healthy = LiveOutputService.inputHealthy(label, v.kind)
-                if (pick === null || healthy)
-                    pick = v
-                if (healthy)
-                    break
+        const videoRow = SourceHealth.videoRow(bus)
+        if (videoRow >= 0) {
+            const pick = VideoSourceListModel.getSource(videoRow)
+            const item = { type: String(pick.kind), ref: String(pick.sublabel).trim(), name: busName }
+            if (item.type === "media") {
+                item.level = pick.level !== undefined ? pick.level : 100
+                item.muted = pick.muted === true
+            } else {
+                item.mode = pick.mode !== undefined ? pick.mode : ""
             }
-            if (pick !== null) {
-                const item = { type: String(pick.kind), ref: String(pick.sublabel).trim(), name: busName }
-                if (item.type === "media") {
-                    item.level = pick.level !== undefined ? pick.level : 100
-                    item.muted = pick.muted === true
-                } else {
-                    item.mode = pick.mode !== undefined ? pick.mode : ""
-                }
-                root.itemActivated(item)
-                return
-            }
+            root.itemActivated(item)
+            return
         }
         const audio = []
         for (const r of (bus.routedAudioInputs || [])) {
@@ -1925,7 +1867,16 @@ Item {
         onDismissed: batchDeleteConfirm.close()
     }
 
-    // ---- a bus's own menu: rename, duplicate, remove ----------------------------------
+    // ---- a bus's own menu: rename, duplicate, take off the list -----------------------
+    // No Delete here: a bus is deleted in Settings · Audio & Video. This list only holds it or lets it go.
+    function removeBusFromList(row) {
+        const id = root.busStableIdAt(row)
+        if (id < 0)
+            return
+        if (root.busMonitorVideoBusId === id) root.stopBusMonitorVideo()
+        if (root.busMonitorAudioBusId === id) root.stopBusMonitorAudio()
+        BusListModel.setBusInMedia(row, false)
+    }
     property int busMenuId: -1
     property string busMenuName: ""
     function openBusMenu(source, index, mx, my) {
@@ -1938,7 +1889,7 @@ Item {
             { label: qsTr("Rename…"), payload: "rename" },
             { label: qsTr("Duplicate"), payload: "duplicate" },
             { divider: true },
-            { label: qsTr("Delete…"), danger: true, payload: "delete" }
+            { label: qsTr("Remove from this list"), payload: "unlist" }
         ]
         busMenu.openAt(source, mx, my, root.Window.contentItem)
     }
@@ -1969,11 +1920,11 @@ Item {
             if (payload === "rename") {
                 busNameDialog.open(root.busMenuName)
             } else if (payload === "duplicate") {
-                BusListModel.duplicateBus(row)
-            } else if (payload === "delete") {
-                busDeleteConfirm.message = qsTr("\u201c%1\u201d is removed, and any slide using it loses its feed. An Undo appears for a few seconds afterwards.")
-                                                .arg(root.busMenuName)
-                busDeleteConfirm.open()
+                const copy = BusListModel.duplicateBus(row)
+                if (copy >= 0)
+                    BusListModel.setBusInMedia(copy, true)   // duplicated from this list, so it appears in it
+            } else if (payload === "unlist") {
+                root.removeBusFromList(row)
             }
         }
     }
@@ -1991,20 +1942,6 @@ Item {
         }
         onDismissed: busNameDialog.close()
     }
-    ConfirmDialog {
-        id: busDeleteConfirm
-        z: 30000
-        title: qsTr("Delete this bus?")
-        confirmLabel: qsTr("Delete")
-        onConfirmed: {
-            busDeleteConfirm.close()
-            const row = root.rowOfBusId(root.busMenuId)
-            if (row >= 0)
-                BusListModel.deleteBus(row)   // the operator's delete: its notice offers the Undo
-        }
-        onDismissed: busDeleteConfirm.close()
-    }
-
     // Card label helpers - one lookup per roster so the delegates stay dumb.
     function cardName(i, kind) {
         if (kind === "video") {

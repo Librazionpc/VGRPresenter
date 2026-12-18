@@ -2,6 +2,7 @@
 
 #include "core/cache/Cbor.hpp"
 #include "core/config/Json.hpp"
+#include "modules/search/TextMatching.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -26,10 +27,14 @@ std::vector<std::string> Tokenize(std::string_view text) {
             cur.clear();
         }
     };
-    for (unsigned char c : text) {
+    const std::string folded = textmatch::FoldLower(text);
+    for (unsigned char c : folded) {
         if (std::isalnum(c) || c >= 0x80) {
-            cur.push_back(static_cast<char>(std::tolower(c)));
+            cur.push_back(static_cast<char>(c));
         } else {
+            // "God's" is found under "gods" and under "god".
+            if (c == static_cast<unsigned char>(textmatch::kPossessive) && cur.size() > 1)
+                tokens.push_back(cur.substr(0, cur.size() - 1));
             flush();
         }
     }
@@ -138,8 +143,8 @@ size_t IndexStorage::UpsertLocked(const SearchDocument& doc) {
     // whole content on every query — the megabytes-per-keystroke churn).
     DocRecord rec;
     rec.doc = doc;
-    rec.lowerTitle = Lower(doc.title);
-    rec.lowerContent = Lower(doc.content);
+    rec.lowerTitle = textmatch::FoldLower(doc.title);
+    rec.lowerContent = textmatch::FoldLower(doc.content);
 
     std::map<std::string, size_t, std::less<>> freqs;
     for (const auto& field : AllFields(doc)) {
@@ -615,8 +620,8 @@ Result<size_t> IndexStorage::ImportType(std::string_view bytes) {
     documents_.reserve(documents_.size() + docs.size());   // (no rehash per thousand documents)
     for (size_t i = 0; i < docs.size(); ++i) {
         DocRecord rec = std::move(docs[i]);
-        rec.lowerTitle = Lower(rec.doc.title);
-        rec.lowerContent = Lower(rec.doc.content);
+        rec.lowerTitle = textmatch::FoldLower(rec.doc.title);
+        rec.lowerContent = textmatch::FoldLower(rec.doc.content);
         totalTokens_ += rec.tokenCount;
         uint32_t ord;
         if (!freeSlots_.empty()) { ord = freeSlots_.back(); freeSlots_.pop_back(); }

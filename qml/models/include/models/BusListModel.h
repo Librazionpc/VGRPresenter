@@ -26,6 +26,8 @@ struct BusItem
     QString type = QStringLiteral("audio");
     QString templateId;
     bool onBoard = false;
+    // In the Media > Buses list. The operator adds and removes it there; the bus itself is not affected.
+    bool inMedia = false;
     qreal level = 75;  // practical headroom by default, mapped to gainDb (-60..0 dB)
     bool muted = false;
     // PER-SIDE trim of the bus's own output, index 0 = L, 1 = R (1.0 = open,
@@ -68,6 +70,7 @@ public:
         RoutedVideoSourcesRole,
         // Whether this bus has a card on the Routing board (see BusItem::onBoard).
         OnBoardRole,
+        InMediaRole,
     };
     Q_ENUM(Role)
 
@@ -81,6 +84,8 @@ public:
     Q_INVOKABLE void addBus(const QString &name, const QString &type);
     // Add / take this bus off the Routing board. Never touches the bus itself.
     Q_INVOKABLE void setBusOnBoard(int index, bool onBoard);
+    // Add / take this bus off the Media > Buses list. Never touches the bus itself.
+    Q_INVOKABLE void setBusInMedia(int index, bool inMedia);
     Q_INVOKABLE int addTemplateBus(const QString &name, const QString &templateId);
     Q_INVOKABLE void removeBus(int index);
     Q_INVOKABLE bool deleteBus(int index);

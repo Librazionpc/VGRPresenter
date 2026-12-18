@@ -1,5 +1,6 @@
 import QtQuick
 import VGRPresenterUI
+import "SearchWords.js" as SearchWords
 import "../shortcuts"
 import "HistoryWindow.js" as HistoryWindow
 
@@ -2719,7 +2720,7 @@ Item {
     function selectMatchingSubpart(number, query) {
         if (!root.book || !root.adapter || root.adapter.contentType !== "table")
             return
-        const words = String(query || "").toLowerCase().match(/[a-z0-9]+/g) || []
+        const words = SearchWords.words(query)
         if (words.length === 0)
             return
         // `words` contains only alphanumerics, so it is safe to insert directly
@@ -2735,9 +2736,9 @@ Item {
                 const lower = text.toLowerCase()
                 let count = 0
                 for (const word of words)
-                    if (new RegExp("\\b" + word + "\\b", "i").test(text))
+                    if (SearchWords.test(new RegExp("\\b" + word + "\\b", "i"), text))
                         ++count
-                const phrase = ordered.test(lower)
+                const phrase = SearchWords.test(ordered, lower)
                 if (!best || (phrase && !best.phrase) || (phrase === best.phrase && count > best.count))
                     best = { slideIndex: slideIndex, partIndex: Number(part.partIndex), count: count, phrase: phrase }
             }
@@ -2942,7 +2943,7 @@ Item {
         const words = root.highlightQuery.trim().toLowerCase().split(/\s+/).filter((w) => w.length >= 2)
         if (words.length === 0)
             return null   // nothing to highlight (an empty or one-letter query)
-        const safeWords = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        const safeWords = words.map((w) => SearchWords.pattern(w))
         const boundary = root.exact ? "\\b" : ""
         return new RegExp(boundary + "(" + safeWords.join("|") + ")" + boundary, "gi")
     }
@@ -3322,7 +3323,7 @@ Item {
     }
 
     readonly property string highlightQuery: {
-        const typed = root.activeQuery.trim().toLowerCase().match(/[a-z0-9]+/g) || []
+        const typed = SearchWords.words(root.activeQuery)
         if (root.exact)
             return typed.join(" ")
         // (No Array.flat in the QML JS engine — plain loops keep it portable.)
@@ -3367,7 +3368,7 @@ Item {
         const fit = perChar > 0 ? Math.max(24, Math.floor(availableWidth / perChar)) : 90
         const span = Math.ceil(fit * 1.25)
         const words = root.highlightQuery.split(/\s+/).filter((w) => w.length >= 2)
-        const low = text.toLowerCase()
+        const low = SearchWords.plain(text).toLowerCase()   // (only places the window: a few characters' drift is fine)
         let hit = -1
         let bestCovered = 0
         for (const w of words) {
@@ -6021,7 +6022,7 @@ Item {
             width: Math.min(referenceTextMetrics.advanceWidth
                              + (versesCol.width > 560
                                 ? referenceSourceLabel.implicitWidth + refRow.spacing : 0) + 24,
-                             Math.max(60, parent.width - pill.width - 36))
+                             Math.max(60, parent.width - (root.searching ? pill.width : searchPill.width) - 36))
             radius: 15
             color: Qt.alpha(Theme.windowBg, 0.9)
             border.color: Theme.border
@@ -6061,11 +6062,12 @@ Item {
             }
         }
 
-        // ---- the floating controls (FreeShow's right FloatingInputs): previous / next verse, search ----
+        // ---- the floating search, bottom-right ----
         Rectangle {
             id: pill
+            visible: root.searching
             x: parent.width - width - 12; y: parent.height - height - 12 - root.crossBottomInset
-            height: 34; width: pillRow.width + (root.searching ? 8 : 12) + 8; radius: 17
+            height: 34; width: pillRow.width + 8; radius: 17
             color: Qt.alpha(Theme.windowBg, 0.9)
             border.color: Theme.border
 
@@ -6211,109 +6213,23 @@ Item {
                     }
                 }
 
-                Repeater {
-                    model: root.searching ? [] : [
-                        { glyph: "chevronLeft", dir: -1, tip: qsTr("Previous") },
-                        { glyph: "chevronRight", dir: 1, tip: qsTr("Next") }
-                    ]
-                    delegate: Item {
-                        id: stepBtn
-                        required property var modelData
-                        objectName: "selfTestStep" + (stepBtn.modelData.dir > 0 ? "Next" : "Prev")
-                                    + (root.adapter && root.adapter.contentType
-                                       ? "-" + root.adapter.contentType : "")
-                        width: 28; height: 26
-                        Rectangle { anchors.fill: parent; radius: 13; color: stepHover.hovered ? Theme.hoverBg : "transparent" }
-                        IconGlyph {
-                            anchors.centerIn: parent
-                            name: stepBtn.modelData.glyph
-                            color: Theme.textPrimary
-                            width: 13; height: 13
-                            fit: true
-                        }
-                        PositionHoverArea {
-                            id: stepHover
-                            anchors.fill: parent
-                            checkAncestors: false
-                            onClicked: root.stepAndPlay(stepBtn.modelData.dir)
-                        }
-                        HoverDetail {
-                            anchors.fill: parent
-                            title: stepBtn.modelData.tip
-                            detail: qsTr("Step and stage the neighbouring passage")
-                        }
-                    }
-                }
+            }
+        }
 
-                Rectangle { visible: !root.searching; width: 1; height: 16; color: Theme.border; anchors.verticalCenter: parent.verticalCenter }
-
-                Item {
-                    id: playPickedButton
-                    visible: !root.searching
-                    width: 28; height: 26
-                    readonly property bool isOurs: root.adapter && root.adapter.liveIsOurs
-                                                   ? root.adapter.liveIsOurs(root.lineStepOwnerRef !== "" ? root.lineStepOwnerRef : root.referenceText)
-                                                   : false
-                    Rectangle { anchors.fill: parent; radius: 13; color: playPickedHover.hovered || parent.isOurs ? Theme.hoverBg : "transparent" }
-                    IconGlyph {
-                        anchors.centerIn: parent
-                        name: parent.isOurs ? "stop" : "play"
-                        color: parent.isOurs ? Theme.successLight : Theme.textPrimary
-                        width: 13; height: 13
-                        fit: true
-                    }
-                    PositionHoverArea {
-                        id: playPickedHover
-                        anchors.fill: parent
-                        checkAncestors: false
-                        onClicked: playPickedButton.isOurs ? LiveOutputService.stop() : root.playPicked()
-                    }
-                    HoverDetail {
-                        anchors.fill: parent
-                        title: playPickedButton.isOurs ? qsTr("Stop") : qsTr("Play")
-                        detail: playPickedButton.isOurs
-                                ? qsTr("Take this passage off air")
-                                : qsTr("Go live with the picked passage")
-                    }
-                }
-
-                Rectangle { visible: !root.searching; width: 1; height: 16; color: Theme.border; anchors.verticalCenter: parent.verticalCenter }
-
-                Item {
-                    width: 28; height: 26
-                    Rectangle { anchors.fill: parent; radius: 13; color: searchHover.hovered || root.searching ? Theme.hoverBg : "transparent" }
-                    IconGlyph {
-                        anchors.centerIn: parent
-                        name: "search"
-                        color: Theme.textPrimary
-                        width: 13; height: 13
-                        fit: true
-                    }
-                    PositionHoverArea {
-                        id: searchHover
-                        anchors.fill: parent
-                        checkAncestors: false
-                        // ONE WAY IN, ONE WAY OUT: the magnifier opens the search and
-                        // keeps it open (a second press only puts the caret back in the
-                        // field); closing it is the × in the results corner or Esc, so a
-                        // press here can never throw away what was typed by accident.
-                        onClicked: {
-                            if (root.searching) {
-                                searchInput.forceActiveFocus()
-                                return
-                            }
-                            root.searching = true
-                            root.searchResults = []
-                            searchInput.text = ""
-                            searchInput.forceActiveFocus()
-                        }
-                    }
-                    HoverDetail {
-                        anchors.fill: parent
-                        title: qsTr("Search")
-                        detail: root.adapter ? root.adapter.searchPlaceholder : qsTr("Search")
-                    }
-                }
+        // Closed, the search is one labelled pill; open, the field above takes its place. Closing it again is
+        // the × in the results corner or Esc, so a press can never throw away what was typed by accident.
+        AccentPill {
+            objectName: "selfTestSearchPill"
+            id: searchPill
+            visible: !root.searching
+            x: parent.width - width - 12; y: parent.height - height - 12 - root.crossBottomInset
+            text: qsTr("Search")
+            glyph: "search"
+            onClicked: {
+                root.searching = true
+                root.searchResults = []
+                searchInput.text = ""
+                searchInput.forceActiveFocus()
             }
         }
 

@@ -129,6 +129,10 @@ public:
 private:
     bool RepresentLastFrame(rendering::RenderEngine& render);
     void ApplyPendingLiveContent();
+    // Puts `next` on air in place of liveContent_ and rebuilds its scenes; on a failed rebind the previous slides
+    // are back on air. The ONE way liveContent_ is replaced while live: the interface thread steps through those
+    // slides at the same time (see PresentationRuntime::LockContent). Caller holds control_ and has checked pres_.
+    Result<void> ReplaceOnAir(presentation::Presentation next, rendering::RenderEngine& render);
     void ApplyPendingReadingSlide();
     // The shared off-air cleanup both stop paths run (unbind the runtime,
     // clear per-session state). Caller holds lifecycle_.

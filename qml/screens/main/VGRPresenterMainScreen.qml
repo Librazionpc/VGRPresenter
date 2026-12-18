@@ -1669,7 +1669,7 @@ Rectangle {
                                 HoverGlow {
                                     anchors.fill: parent
                                     radius: parent.radius
-                                    hovered: rowHover.hovered && !newShowDockHover.hovered
+                                    hovered: rowHover.hovered && !new_show_dock_btn.hovered
                                     glowColor: Theme.hoverBg
                                 }
                                 PositionHoverArea {
@@ -1790,7 +1790,7 @@ Rectangle {
                         height: table_body.height - 4
                         x: table_body.x + table_body.width + 4   // into the gutter, beside the sidebar
                     }
-                    Rectangle {
+                    AccentPill {
                         id: new_show_dock_btn
 
                         visible: media_tab_bar.currentPane === "shows"
@@ -1801,50 +1801,9 @@ Rectangle {
                         anchors.bottom: parent.bottom
                         anchors.bottomMargin: 16
 
-                        height: 36
-                        width: new_show_1.width + 32
-                        radius: 18
-                        color: newShowDockHover.hovered ? Qt.darker(Theme.accent, 1.1) : Theme.accent
-                        Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
-
-                        // the soft shadow (drawn first, so it sits under the pill)
-                        Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: 3; width: parent.width + 6; height: parent.height + 4; radius: 20; color: "#26000000" }
-                        Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: 2; width: parent.width + 2; height: parent.height + 2; radius: 19; color: "#33000000" }
-
-                        PositionHoverArea {
-                            id: newShowDockHover
-                            anchors.fill: parent
-                            onClicked: vGRPresenter_Main_Screen.newShowRequested()
-                        }
-
-                        Row {
-                            id: new_show_1
-
-                            anchors.centerIn: parent
-                            spacing: 8
-
-                            IconGlyph {
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.verticalCenterOffset: 1
-                                name: "newShow"
-                                color: Theme.controlInk
-                                strokeWidth: 2
-                                width: 16; height: 16
-                            }
-
-                            Text {
-                                id: new_show_1_label
-
-                                anchors.verticalCenter: parent.verticalCenter
-
-                                color: Theme.controlInk
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 14
-                                font.weight: Font.Bold
-                                text: qsTr("New show")
-                                textFormat: Text.PlainText
-                            }
-                        }
+                        text: qsTr("New show")
+                        glyph: "newShow"
+                        onClicked: vGRPresenter_Main_Screen.newShowRequested()
                     }   // new_show_dock_btn
                 }   // media_table
                 // ---- The clock, in the preview column ----------------------

@@ -904,7 +904,7 @@ std::vector<LibraryItem> MediaLibrary::Search(std::string_view text, std::string
     struct Hit { int rank; size_t order; LibraryItem item; };
     std::vector<Hit> hits;
     for (size_t i = 0; i < pool.size(); ++i) {
-        const std::string name = Lower(pool[i].name);
+        const std::string name = textmatch::FoldLower(pool[i].name);   // (punctuation never decides a match)
         bool all = true;
         for (const std::vector<std::string>& alts : lookFor) {
             bool any = false;

@@ -58,6 +58,17 @@ in the middle of a service.
 
 ## Improvements
 
+- **Show a live camera or screen on an output in one press.** If what you put on air isn't connected to an output yet,
+  that output's monitor tile says so and has a **Show it here** button. Press it and the picture appears there, without
+  going to Settings · Routing.
+- **You are told when a bus won't appear on any output.** Click a bus, or press GO LIVE, and if none of your outputs
+  would show its picture a message says so and what to press.
+- **The messages that need you come first.** A message with a button, or a problem, no longer waits behind an ordinary
+  one such as "Going live…".
+- **Media · Buses shows only the buses you choose.** Press **Add Bus** to put a bus in the list, and right-click it and
+  choose **Remove from this list** to take it out again. Removing it from the list does not delete it.
+- **A bus is only deleted in Audio & Video.** In Settings · Routing and on the Media tab you can take a bus off the page,
+  but not delete it by mistake. Deleting several cards at once in Routing leaves the buses alone.
 - **Choose which outputs show dynamic shows.** In Settings · Routing each output can now show or leave out dynamic
   shows (the **D** button on its card), so a feed such as a lower third can stay clear of them.
 - **Sound meters say Mono or Stereo,** on microphones and video sources, and every bus and video source card now has a meter.
@@ -118,6 +129,26 @@ in the middle of a service.
 
 ## Fixes
 
+- **Exact search finds the whole sentence.** In Scripture, The Table and the search for everything, Exact could miss a
+  sentence that was there and show paragraphs with only its last few words, most often when the sentence had a word like
+  *don't* in it, a quotation mark, a dash or "…". It now finds the sentence, and when it does, that is all it shows.
+- **You don't need to type apostrophes or commas.** *dont* finds *don't*, *gods word* finds *God's word*, and *144000*
+  finds *144,000*.
+- **Words close together come first.** Searching *came from the west* shows the verse or paragraph that says it first,
+  then ones with the words close together, then ones where they are far apart.
+- **A bus keeps its live picture when you put it on air.** Its card on the Media tab went black the moment it went on
+  air. It now keeps showing the camera, screen or NDI feed, with a purple ring while the picture is starting.
+- **A bus's status light says the same thing everywhere.** The light for one bus could be green on one page and a
+  different colour on another. Every page, including Add Bus, now shows the same one.
+- **Connecting an NDI source to a bus no longer crashes the app.** Right after adding an NDI source in Audio & Video
+  and connecting it to a bus, the app could freeze for several seconds and then close.
+- **No more crash when you press Next as a new song goes on air.** Pressing Next or Previous, or jumping to a verse, at
+  the same moment the outputs switched to what you had just picked could close the app.
+- **No more crash after sermons are indexed.** After importing sermons, the app could crash in the background as it
+  finished preparing them for search.
+- **The L and R sound lights move when sound is coming in.** In Settings · Routing they stayed still, with the lines
+  not moving, and on the Media tab a bus's L and R only moved after you clicked its card. They now show the same level
+  everywhere.
 - **Fast scrolling gets to the end.** In Scroll mode, holding an arrow key or spinning the wheel could stop a few lines
   short of the last verse or paragraph, or leave its label behind.
 - **A dynamic show is still there when you come back.** After switching tabs while one was on air, the centre preview

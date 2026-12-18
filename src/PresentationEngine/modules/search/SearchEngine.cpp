@@ -58,7 +58,8 @@ public:
 
 void ParseQuery(std::string_view raw, SearchQuery& out) {
     std::string cur;
-    for (char c : raw) {
+    const std::string folded = textmatch::FoldLower(raw);
+    for (char c : folded) {
         const unsigned char u = static_cast<unsigned char>(c);
         if (std::isalnum(u) || u >= 0x80) {
             cur.push_back(static_cast<char>(std::tolower(u)));
@@ -457,6 +458,7 @@ Result<std::vector<SearchEngine::ResolvedQueryTerm>> SearchEngine::ResolveTermsW
         const bool tail = typingTail && i == last;
         const ResolvedTerm r = ResolveOne(t, storage_, tail);
         ResolvedQueryTerm entry{r.word, r.weight, {}};
+        entry.known = storage_.DfOf(Lower(t)) > 0;
         // A half-typed word whose TYPO reading was not applied is a prefix: hand
         // the caller the ladder of what it can become, most likely first.
         if (tail && r.weight == 1.0 && !r.word.empty() && r.word == Lower(t))

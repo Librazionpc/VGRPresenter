@@ -52,7 +52,10 @@ public:
     Result<std::shared_ptr<Presentation>> Get(std::string_view id) const;
     std::vector<std::string> PresentationIds() const;
     size_t PresentationCount() const;
-    std::string ActivePresentationId() const { return activeId_; }
+    std::string ActivePresentationId() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return activeId_;
+    }
 
     // Slide editing on the registry copy (stable ids).
     Result<std::string> AddSlide(std::string_view presentationId, const Slide& slide);
@@ -64,7 +67,10 @@ public:
     Result<void> Prepare(std::string_view id);   // builds scenes via SceneBuilder
 
     Result<void> PresentLive(const Presentation& content);
-    Result<void> SwapLiveContent(const Presentation& content);
+    // Binds the live runtime to `content` (already on air -> still on air). `content` must outlive the binding, and
+    // its owner holds Runtime().LockContent() across putting the new slides in it and this call. The scenes are a
+    // separate step (RebuildLiveScenes): they are slow, and the lock must not be held for them.
+    Result<void> RebindLiveContent(const Presentation& content);
     // Rebuild every compiled slide's scene IN PLACE: same content, same style, same
     // current index. What changes is what the scenes resolve — a Functions variable's
     // text is filled while a scene is built, so a scene built before an edit draws

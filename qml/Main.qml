@@ -2895,6 +2895,7 @@ ApplicationWindow {
             }
             return false
         }
+        pane.showAllBuses = true
         pane.selection = "inputs"
         return true
     }
@@ -3060,7 +3061,12 @@ ApplicationWindow {
         }
         if (window.newBusStep === 2) {
             // The dialog's card is what the click is measured on; the fade is
-            // 130 ms, so a tick is plenty.
+            // 130 ms, so a tick is plenty. It opens on the buses to add; the
+            // source step is one click further.
+            if (SelfTest.itemVisible("newBusPicker_list")) {
+                SelfTest.clickItem("newBusPicker_new")
+                return
+            }
             if (!SelfTest.itemVisible("newBusPicker_card")) {
                 window.newBusTries++
                 if (window.newBusTries < 3)
@@ -3159,6 +3165,10 @@ ApplicationWindow {
             return
         }
         if (window.newBusStep === 9) {
+            if (SelfTest.itemVisible("newBusPicker_list")) {
+                SelfTest.clickItem("newBusPicker_new")
+                return
+            }
             if (!SelfTest.itemVisible("newBusPicker_card"))
                 return
             SelfTest.clickItem("newBusPicker_cancel")
@@ -3649,6 +3659,7 @@ ApplicationWindow {
                         if (tabs[i].pane === "media") { bar.currentTab = i; break }
                     return
                 }
+                pane.showAllBuses = true       // every bus on this machine, whatever its Media list holds
                 pane.selection = "inputs"      // the BUSES
                 window.busLightStep = 1
                 window.busLightTries = 0
@@ -6890,6 +6901,292 @@ ApplicationWindow {
             window.capNext()
         }
     }
+    // ---- The Media > Buses list (VGR_BUSLIST_TEST=1, =2, =3; tools/selftest/run_bus_list_test.sh) ----
+    // Run 1 adds a bus through Add Bus. Run 2 is a NEW process: the bus must still be listed, and is then taken off
+    // again through its menu, which must not delete it. Uses the first bus that is not in the list, and leaves it out.
+    // Run 3 is the same rule on Settings · Routing. No delete is ever confirmed, and the bus goes back on or off the
+    // board as it was found.
+    property bool listWasOnBoard: false
+    property string listMic: ""
+    // The first microphone on a sound bus that is wired somewhere: what Routing's L/R and moving wires read.
+    function listWiredMic() {
+        const rows = Array.from(RoutingService.rows)
+        for (let b = 0; b < BusListModel.rowCount(); ++b) {
+            if (!rows.some((o) => Array.from(o.audioBuses || []).some((w) => Number(w) === b)))
+                continue
+            for (const r of (BusListModel.getBus(b).routedAudioInputs || [])) {
+                const d = AudioInputListModel.getInput(r)
+                if (d && d.kind === "device" && String(d.sublabel || "").trim() !== "")
+                    return String(d.sublabel).trim()
+            }
+        }
+        return ""
+    }
+    function listMicSnapshot() {
+        return SoundLevels.snapshot(EngineBridge.inputLevels, window.listMic)
+    }
+    function listAction(bar, id) {
+        const found = Array.from(bar.actions).filter((a) => a.id === id)
+        return found.length > 0 ? found[0] : null
+    }
+    function listRoutingStep(step) {
+        if (step === 0) {
+            SelfTest.activate()
+            window.listBusCount = BusListModel.rowCount()
+            let row = -1
+            for (let i = 0; i < window.listBusCount && row < 0; ++i)
+                if (BusListModel.getBus(i).onBoard === true)
+                    row = i
+            window.listWasOnBoard = row >= 0
+            if (row < 0 && window.listBusCount > 0) {
+                row = 0
+                BusListModel.setBusOnBoard(row, true)
+            }
+            window.listCheck(row >= 0, "there is a bus to put on the routing board")
+            if (row < 0)
+                return false
+            window.listBusId = Number(BusListModel.getBus(row).id)
+            SelfTest.clickItem("selfTestTab_media")   // the Buses cards, for the L/R check at the end
+            const tabBar = SelfTest.findItem("selfTestLibraryTabBar")
+            const tabs = tabBar && tabBar.tabs ? tabBar.tabs : []
+            for (let i = 0; i < tabs.length; ++i)
+                if (tabs[i].pane === "media") { tabBar.currentTab = i; break }
+            const pane = SelfTest.findItem("selfTestMediaPane")
+            if (pane)
+                pane.selection = "inputs"
+            window.openSettings("routing")
+            return true
+        }
+        if (step === 10) {
+            window.listCheck(window.listMic === "" || window.listMicSnapshot() === null,
+                             "closing Settings stops listening to the microphone")
+            return true
+        }
+        const screen = SelfTest.findItem("routingScreen")
+        const menu = SelfTest.findItem("selfTestRouteCardMenu")
+        const bar = SelfTest.findItem("selfTestRouteSelectionBar")
+        const row = window.listRowOf(window.listBusId)
+        if (!screen || !menu || !bar || row < 0) {
+            window.listCheck(false, "Routing is open with the bus still there")
+            return false
+        }
+        const key = screen.keyForBus(row)
+        switch (step) {
+        case 1:
+            screen.openCardMenu(key, screen, 260, 190)
+            return true
+        case 2: {
+            const labels = Array.from(menu.model).map((m) => String(m.label || "")).join(" | ")
+            window.listCheck(labels.indexOf("Remove from routing") >= 0, "a bus card's menu offers Remove: " + labels)
+            window.listCheck(labels.indexOf("Delete") < 0, "a bus card's menu has no Delete")
+            SelfTest.grabWindow("", "buslist_3_1_routing_menu.png")
+            menu.itemActivated("Remove from routing", { id: "unboard" })
+            return true
+        }
+        case 3:
+            window.listCheck(BusListModel.getBus(row).onBoard !== true, "Remove took the card off the board")
+            window.listCheck(BusListModel.rowCount() === window.listBusCount, "...and no bus was deleted")
+            BusListModel.setBusOnBoard(row, true)
+            return true
+        case 4:
+            bar.selection.set([key])
+            return true
+        case 5: {
+            const del = window.listAction(bar, "delete")
+            window.listCheck(del !== null && del.enabled === false, "with only a bus selected, Delete is off")
+            SelfTest.grabWindow("", "buslist_3_2_routing_selected.png")
+            const style = Array.from(screen.routeKeys()).filter((k) => String(k).indexOf("style:") === 0)
+            const out = Array.from(screen.routeKeys()).filter((k) => String(k).indexOf("out:") === 0)
+            const other = style.concat(out.reverse())
+            if (other.length === 0) {
+                console.log("[SELFTEST-BUSLIST] skip mixed selection: no style or output on the board")
+                window.listStep = 7
+                return true
+            }
+            bar.selection.set([key, other[0]])
+            return true
+        }
+        case 6: {
+            const del = window.listAction(bar, "delete")
+            window.listCheck(del !== null && del.enabled === true, "with a bus and another card selected, Delete is on")
+            bar.triggered("delete", null)
+            return true
+        }
+        case 7: {
+            const ask = SelfTest.findItem("selfTestRouteDeleteConfirm")
+            window.listCheck(ask !== null && ask.shown, "Delete asks first")
+            window.listCheck(ask !== null && String(ask.message).indexOf("buses are not deleted") >= 0,
+                             "...and says the selected buses are kept")
+            window.listCheck(ask !== null && ask.styles.length + ask.outputs.length === 1,
+                             "...and only the other card is up for deletion")
+            SelfTest.grabWindow("", "buslist_3_3_routing_confirm.png")
+            if (ask)
+                ask.shown = false
+            return true
+        }
+        case 8:
+            bar.selection.clear()
+            BusListModel.setBusOnBoard(row, window.listWasOnBoard)
+            window.listCheck(BusListModel.rowCount() === window.listBusCount, "every bus is still there")
+            return true
+        case 9: {
+            window.listMic = window.listWiredMic()
+            if (window.listMic === "") {
+                console.log("[SELFTEST-BUSLIST] skip meters: no microphone is on a wired sound bus")
+            } else {
+                const snap = window.listMicSnapshot()
+                window.listCheck(snap !== null && snap.peaks !== undefined && snap.peaks.length > 0,
+                                 "with Routing open, " + window.listMic + " is being read for its L/R"
+                                 + (snap ? " peaks=" + JSON.stringify(snap.peaks) : ""))
+                // A listed bus's card on the Media tab, which nobody has clicked, must show that same level.
+                const pane = SelfTest.findItem("selfTestMediaPane")
+                for (let b = 0; pane && b < BusListModel.rowCount(); ++b) {
+                    const card = SelfTest.findItem("selfTestBusCard_" + b)
+                    const want = SoundLevels.busLevels(EngineBridge.inputLevels, b)
+                    if (!card || Math.max(want[0], want[1]) <= 0)
+                        continue    // not listed, or nothing is arriving on it
+                    window.listCheck(Math.max(card.busChannelLevels[0], card.busChannelLevels[1]) > 0,
+                                     "...and the L/R on " + BusListModel.getBus(b).name + "'s card moves without a click "
+                                     + JSON.stringify(Array.from(card.busChannelLevels)))
+                }
+            }
+            SelfTest.grabWindow("", "buslist_3_4_routing_meters.png")
+            SelfTest.keys("\u001b")
+            return true
+        }
+        }
+        return false
+    }
+    property int listStep: 0
+    property int listBusId: -1
+    property int listBusCount: 0
+    property int listFailed: 0
+    function listCheck(ok, what) {
+        if (!ok)
+            window.listFailed++
+        console.log("[SELFTEST-BUSLIST] " + (ok ? "ok   " : "FAIL ") + what)
+    }
+    function listRowOf(id) {
+        for (let i = 0; i < BusListModel.rowCount(); ++i)
+            if (Number(BusListModel.getBus(i).id) === id)
+                return i
+        return -1
+    }
+    function listListed() {
+        const out = []
+        for (let i = 0; i < BusListModel.rowCount(); ++i)
+            if (BusListModel.getBus(i).inMedia === true)
+                out.push(i)
+        return out
+    }
+    Timer {
+        id: selfTestBusList
+        interval: 3500
+        repeat: true
+        onTriggered: {
+            const pane = SelfTest.findItem("selfTestMediaPane")
+            const step = window.listStep++
+            if (SelfTestBusList === 3) {
+                if (window.listRoutingStep(step))
+                    return
+                stop()
+                console.log("[SELFTEST-BUSLIST] done failed=" + window.listFailed)
+                SelfTest.quit()
+                return
+            }
+            if (step === 0) {
+                SelfTest.activate()
+                SelfTest.clickItem("selfTestTab_media")
+                const bar = SelfTest.findItem("selfTestLibraryTabBar")
+                const tabs = bar && bar.tabs ? bar.tabs : []
+                for (let i = 0; i < tabs.length; ++i)
+                    if (tabs[i].pane === "media") { bar.currentTab = i; break }
+                if (pane)
+                    pane.selection = "inputs"
+                window.listBusCount = BusListModel.rowCount()
+                return
+            }
+            const listed = window.listListed()
+            if (step === 1) {
+                window.listCheck(pane && JSON.stringify(Array.from(pane.inputRows)) === JSON.stringify(listed),
+                                 "the pane shows exactly the added buses: " + JSON.stringify(listed)
+                                 + " of " + window.listBusCount)
+                SelfTest.grabWindow("", "buslist_" + SelfTestBusList + "_1_list.png")
+                return
+            }
+            if (SelfTestBusList === 1) {
+                if (step === 2) {
+                    let row = -1
+                    if (SelfTestBusListId >= 0)
+                        row = listed.indexOf(window.listRowOf(SelfTestBusListId)) < 0 ? window.listRowOf(SelfTestBusListId) : -1
+                    for (let i = 0; SelfTestBusListId < 0 && i < BusListModel.rowCount() && row < 0; ++i)
+                        if (listed.indexOf(i) < 0)
+                            row = i
+                    window.listCheck(row >= 0, "there is a bus that is not in the list yet")
+                    if (row < 0) { window.listStep = 99; return }
+                    window.listBusId = Number(BusListModel.getBus(row).id)
+                    SelfTest.clickItem("selfTestBusNew")
+                    return
+                }
+                if (step === 3) {
+                    window.listCheck(SelfTest.itemVisible("newBusPicker_list"), "Add Bus opens on the buses")
+                    for (let i = 0; i < BusListModel.rowCount(); ++i)
+                        window.listCheck((SelfTest.findItem("newBusPicker_bus_" + i) !== null) === (listed.indexOf(i) < 0),
+                                         "\"" + BusListModel.getBus(i).name + "\" is offered only if it is not listed")
+                    SelfTest.clickItem("newBusPicker_bus_" + window.listRowOf(window.listBusId))
+                    return
+                }
+                if (step === 4) {
+                    SelfTest.grabWindow("", "buslist_1_2_add.png")
+                    SelfTest.clickItem("newBusPicker_add")
+                    return
+                }
+                if (step === 5) {
+                    const row = window.listRowOf(window.listBusId)
+                    window.listCheck(listed.indexOf(row) >= 0, "Add put the bus in the list")
+                    window.listCheck(pane && Array.from(pane.inputRows).indexOf(row) >= 0, "...and its card is shown")
+                    window.listCheck(BusListModel.rowCount() === window.listBusCount, "...and no bus was created")
+                    console.log("[SELFTEST-BUSLIST] added id=" + window.listBusId)
+                    SelfTest.grabWindow("", "buslist_1_3_added.png")
+                    return
+                }
+            } else {
+                if (step === 2) {
+                    // Only the bus run 1 added: taking off "the last one" took one of the operator's own out of their list.
+                    const row = window.listRowOf(SelfTestBusListId)
+                    const found = row >= 0 && listed.indexOf(row) >= 0
+                    window.listCheck(found, "the added bus is still listed after a restart")
+                    if (!found) { window.listStep = 99; return }
+                    window.listBusId = Number(BusListModel.getBus(row).id)
+                    pane.openBusMenu(SelfTest.findItem("selfTestMediaPane"), row, pane.width * 0.4, 70)
+                    return
+                }
+                if (step === 3) {
+                    const menu = SelfTest.findItem("selfTestBusCardMenu")
+                    const labels = menu ? Array.from(menu.model).map((m) => String(m.label || "")).join(" | ") : ""
+                    window.listCheck(labels.indexOf("Remove from this list") >= 0, "the menu offers Remove: " + labels)
+                    window.listCheck(labels.indexOf("Delete") < 0, "the menu has no Delete")
+                    SelfTest.grabWindow("", "buslist_2_2_menu.png")
+                    if (menu)
+                        menu.itemPicked(0, "unlist")
+                    return
+                }
+                if (step === 4) {
+                    const row = window.listRowOf(window.listBusId)
+                    window.listCheck(row >= 0, "the removed bus still exists (Audio & Video still has it)")
+                    window.listCheck(row >= 0 && listed.indexOf(row) < 0, "...and it is off the list")
+                    window.listCheck(pane && Array.from(pane.inputRows).indexOf(row) < 0, "...and its card is gone")
+                    window.listCheck(BusListModel.rowCount() === window.listBusCount, "...and no bus was deleted")
+                    SelfTest.grabWindow("", "buslist_2_3_removed.png")
+                    return
+                }
+            }
+            stop()
+            console.log("[SELFTEST-BUSLIST] done failed=" + window.listFailed)
+            SelfTest.quit()
+        }
+    }
+
     // ---- Media > Buses, end to end (VGR_BUSFLOW_TEST=1; tools/selftest/run_bus_flow_test.sh) ----
     // What an operator does, with real clicks on this machine's own buses: look, click a bus (preview),
     // double-click it (take), GO LIVE, open New bus. Each step logs what the cards say and saves a screenshot.
@@ -6935,6 +7232,9 @@ ApplicationWindow {
                                 (b) => String((BusListModel.getBus(Number(b)) || {}).name))))
         SelfTest.grabWindow("", "busflow_" + tag + ".png")
     }
+    function flowTold() {
+        return NotificationCenter.items.some((n) => n.topic === "routing.input.unshown")
+    }
     function flowPress(name, twice) {
         const row = window.flowBusRow(name)
         if (row < 0) {
@@ -6961,27 +7261,57 @@ ApplicationWindow {
                 for (let i = 0; i < tabs.length; ++i)
                     if (tabs[i].pane === "media") { bar.currentTab = i; break }
                 const pane = SelfTest.findItem("selfTestMediaPane")
-                if (pane)
+                if (pane) {
+                    pane.showAllBuses = true
                     pane.selection = "inputs"
+                }
                 break
             }
             case 1: break
             case 2: window.flowReport("01_idle"); window.flowPress("The Table", false); break
-            case 3: window.flowReport("02_table_clicked"); window.flowPress("The Table", true); break
-            case 4: window.flowReport("03_table_taken"); LiveOutputService.goLive(); break
-            case 5:
-                // No wire yet: no tile shows it, and the operator must have been told why. Then wire it to the
-                // first output for one step — the tile must fill — and take the wire off again.
-                window.flowReport("04_table_live")
-                console.log("[SELFTEST-BUSFLOW] wire requested: "
-                            + RoutingService.assignBus(0, "video", window.flowBusRow("The Table")))
+            case 3:
+                window.flowReport("02_table_clicked")
+                console.log("[SELFTEST-BUSFLOW] " + (window.flowTold() ? "ok   " : "FAIL ")
+                            + "a click on a bus no output shows says so")
+                NotificationCenter.clear()
+                window.flowPress("The Table", true)
                 break
-            case 6:
+            case 4:
+                window.flowReport("03_table_taken")
+                console.log("[SELFTEST-BUSFLOW] " + (window.flowTold() ? "ok   " : "FAIL ")
+                            + "the double-click says so again")
+                // Whatever the take said is gone, and a plain notice is in the way: GO LIVE must say it itself, first.
+                NotificationCenter.clear()
+                NotificationCenter.push("info", "Self-test", "a plain notice that was here first")
+                LiveOutputService.goLive()
+                break
+            case 5: {
+                // No wire yet: GO LIVE must have said so, no tile shows it, and each empty tile offers to. Press
+                // "Show it here" on the first output's tile — that tile must fill — and take the wire off again.
+                window.flowReport("04_table_live")
+                console.log("[SELFTEST-BUSFLOW] " + (window.flowTold() ? "ok   " : "FAIL ") + "GO LIVE says no output is showing it")
+                const front = NotificationCenter.current
+                console.log("[SELFTEST-BUSFLOW] " + (front && front.topic === "routing.input.unshown" ? "ok   " : "FAIL ")
+                            + "...and it is shown ahead of the plain notice")
+                const tileName = String(OutputListModel.getOutput(0).name)
+                const offered = SelfTest.itemVisible("selfTestTileConnect:" + tileName)
+                console.log("[SELFTEST-BUSFLOW] " + (offered ? "ok   " : "FAIL ") + tileName + " offers Show it here")
+                if (offered)
+                    SelfTest.clickItem("selfTestTileConnect:" + tileName)
+                break
+            }
+            case 6: {
                 window.flowReport("04b_table_wired")
-                console.log("[SELFTEST-BUSFLOW] unwire requested: "
-                            + RoutingService.unwireBus(0, "video", window.flowBusRow("The Table")))
+                const first = String(OutputListModel.getOutput(0).name)
+                const allowed = OutputListModel.videoInputAllowedForName(first, LiveOutputService.inputLabel)
+                console.log("[SELFTEST-BUSFLOW] " + (allowed ? "ok   " : "FAIL ") + first + " shows the live bus after the press")
+                console.log("[SELFTEST-BUSFLOW] " + (SelfTest.itemVisible("selfTestTileConnect:" + first) ? "FAIL " : "ok   ")
+                            + "the button is gone once connected")
+                for (let b = 0; b < BusListModel.rowCount(); ++b)
+                    RoutingService.unwireBus(0, "video", b)
                 SelfTest.clickItem("selfTestBusNew")
                 break
+            }
             case 7: window.flowReport("05_newbus_open"); SelfTest.keys("\u001b"); break
             case 8: window.flowReport("06_newbus_closed"); window.flowPress("Camera", false); break
             case 9: window.flowReport("07_camera_clicked"); window.flowPress("Camera", true); break
@@ -11779,6 +12109,7 @@ ApplicationWindow {
                     const pane = SelfTest.findItem("selfTestMediaPane")
                     console.log("[SELFTEST-CARD] pane=" + (pane ? "found" : "MISSING"))
                     if (!pane) { SelfTest.quit(); return }
+                    pane.showAllBuses = true
                     pane.selection = "inputs"
                     const rows = pane.inputRows
                     console.log("[SELFTEST-CARD] bus rows=" + JSON.stringify(rows))
@@ -11850,6 +12181,11 @@ ApplicationWindow {
                 }
             }
 
+            Timer {
+                running: typeof SelfTestBusList !== "undefined" && SelfTestBusList > 0
+                interval: 5000
+                onTriggered: selfTestBusList.restart()
+            }
             Timer {
                 running: typeof SelfTestBusFlow !== "undefined" && SelfTestBusFlow
                 interval: 5000           // boot, then the scenario paces itself

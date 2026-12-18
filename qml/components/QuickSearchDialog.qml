@@ -1,5 +1,6 @@
 import QtQuick
 import VGRPresenterUI
+import "SearchWords.js" as SearchWords
 
 ModalCard {
     id: root
@@ -145,7 +146,7 @@ ModalCard {
         SettingsService.setValue(picksKey, JSON.stringify(root.picks))
     }
     function queryMatchRank(result) {
-        const words = root.highlightSource.toLowerCase().match(/[A-Za-z0-9]+/g) || []
+        const words = SearchWords.words(root.highlightSource)
         if (words.length === 0) return 3
         const esc = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
         const exactPhrase = new RegExp("\\b" + esc.join("\\b\\W+") + "\\b", "i")
@@ -154,14 +155,14 @@ ModalCard {
         for (const value of [result.title, result.subtitle, result.text, result.fullText]) {
             const source = String(value ?? "")
             if (source === "") continue
-            if (!words.every((word) => new RegExp("\\b" + word + "\\b", "i").test(source))) continue
-            if (exactPhrase.test(source)) return 0
-            best = Math.min(best, nearPhrase.test(source) ? 1 : 2)
+            if (!words.every((word) => SearchWords.test(new RegExp("\\b" + word + "\\b", "i"), source))) continue
+            if (SearchWords.test(exactPhrase, source)) return 0
+            best = Math.min(best, SearchWords.test(nearPhrase, source) ? 1 : 2)
         }
         return best
     }
     function queryCoverage(result) {
-        const words = root.highlightSource.toLowerCase().match(/[A-Za-z0-9]+/g) || []
+        const words = SearchWords.words(root.highlightSource)
         if (words.length === 0) return 0
         const source = [result.title, result.subtitle, result.text, result.fullText]
             .map((v) => String(v ?? "")).join(" ")
@@ -170,13 +171,13 @@ ModalCard {
         for (let i = 0; i < words.length; ++i) {
             const safe = words[i].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
             const re = new RegExp(i + 1 === words.length ? "\\b" + safe : "\\b" + safe + "\\b", "i")
-            if (re.test(source)) carried++
+            if (SearchWords.test(re, source)) carried++
         }
         return carried
     }
     readonly property var adjacencyBonus: [0.90, 0.55, 0.20, 0.0]
     function matchRating(result) {
-        const words = root.highlightSource.toLowerCase().match(/[A-Za-z0-9]+/g) || []
+        const words = SearchWords.words(root.highlightSource)
         if (words.length === 0)
             return 0
         const carried = root.queryCoverage(result)
@@ -192,14 +193,14 @@ ModalCard {
         return Math.round(root.matchRating(result) * (root.closenessFactor[root.queryMatchRank(result)] ?? 1.0))
     }
     function isExactWordsMatch(result) {
-        const words = root.highlightSource.toLowerCase().match(/[A-Za-z0-9]+/g) || []
+        const words = SearchWords.words(root.highlightSource)
         if (words.length === 0)
             return false
         const source = [result.text, result.fullText]
             .map((v) => String(v ?? "")).join(" ")
         return words.every((word) => {
             const safe = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-            return new RegExp("\\b" + safe + "\\b", "i").test(source)
+            return SearchWords.test(new RegExp("\\b" + safe + "\\b", "i"), source)
         })
     }
     function rankByPicks(results) {
@@ -275,7 +276,7 @@ ModalCard {
                  : w.typed + " \u2192 " + w.resolved).join("   ")
         root.highlightSource = words.length === 0 ? root.query
             : words.reduce((acc, w) => acc.concat(
-                  (root.exact && Number(w.weight) >= 1.0
+                  (root.exact && (w.known === true || Number(w.weight) >= 1.0)
                    ? String(w.typed) : String(w.resolved)).split(/\s+/)), []).join(" ")
         if (root.exact)
             return
@@ -334,11 +335,11 @@ ModalCard {
         const source = String(text ?? "")
         if (source === "")
             return ""
-        const words = root.highlightSource.trim().toLowerCase().split(/\s+/).filter((w) => w.length >= 2)
+        const words = SearchWords.words(root.highlightSource).filter((w) => w.length >= 2)
         if (words.length === 0)
             return source
         const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-        const safeWords = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        const safeWords = words.map((w) => SearchWords.pattern(w))
         const boundary = root.exact ? "\\b" : ""
         const re = new RegExp(boundary + "(" + safeWords.join("|") + ")" + boundary, "gi")
         const gold = String(Theme.highlightInk)

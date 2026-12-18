@@ -163,6 +163,7 @@ std::string ProductionGraph::NextId(
 Result<std::string> ProductionGraph::AddSource(std::string_view id,
                                                std::string_view name,
                                                SignalType type, ResourceCost cost) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::string nid = NextId(nodes_, "src", id);
     if (nodes_.count(nid)) return Error::Make(Err::Production_AlreadyExists,
                                               "ProductionGraph", "node exists: " + nid);
@@ -180,6 +181,7 @@ Result<std::string> ProductionGraph::AddSource(std::string_view id,
 
 Result<std::string> ProductionGraph::AddBus(std::string_view id, std::string_view name,
                                             BusRole role, SignalType type) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::string nid = NextId(nodes_, "bus", id);
     if (nodes_.count(nid)) return Error::Make(Err::Production_AlreadyExists,
                                               "ProductionGraph", "node exists: " + nid);
@@ -197,6 +199,7 @@ Result<std::string> ProductionGraph::AddBus(std::string_view id, std::string_vie
 Result<std::string> ProductionGraph::AddProcessor(std::string_view id,
                                                   std::string_view name,
                                                   SignalType type, ResourceCost cost) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::string nid = NextId(nodes_, "proc", id);
     if (nodes_.count(nid)) return Error::Make(Err::Production_AlreadyExists,
                                               "ProductionGraph", "node exists: " + nid);
@@ -213,6 +216,7 @@ Result<std::string> ProductionGraph::AddProcessor(std::string_view id,
 
 Result<std::string> ProductionGraph::AddMixer(std::string_view id, std::string_view name,
                                               SignalType type) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::string nid = NextId(nodes_, "mix", id);
     if (nodes_.count(nid)) return Error::Make(Err::Production_AlreadyExists,
                                               "ProductionGraph", "node exists: " + nid);
@@ -228,6 +232,7 @@ Result<std::string> ProductionGraph::AddMixer(std::string_view id, std::string_v
 
 Result<std::string> ProductionGraph::AddScene(std::string_view id, std::string_view name,
                                               SignalType type) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::string nid = NextId(nodes_, "scene", id);
     if (nodes_.count(nid)) return Error::Make(Err::Production_AlreadyExists,
                                               "ProductionGraph", "node exists: " + nid);
@@ -243,6 +248,7 @@ Result<std::string> ProductionGraph::AddScene(std::string_view id, std::string_v
 
 Result<std::string> ProductionGraph::AddOutput(std::string_view id, std::string_view name,
                                                SignalType type, const OutputConfig& cfg) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::string nid = NextId(nodes_, "out", id);
     if (nodes_.count(nid)) return Error::Make(Err::Production_AlreadyExists,
                                               "ProductionGraph", "node exists: " + nid);
@@ -260,6 +266,7 @@ Result<std::string> ProductionGraph::AddOutput(std::string_view id, std::string_
 Result<std::string> ProductionGraph::AddVirtualSource(std::string_view id,
                                                       std::string_view name,
                                                       SignalType type) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::string nid = NextId(nodes_, "vs", id);
     if (nodes_.count(nid)) return Error::Make(Err::Production_AlreadyExists,
                                               "ProductionGraph", "node exists: " + nid);
@@ -274,6 +281,7 @@ Result<std::string> ProductionGraph::AddVirtualSource(std::string_view id,
 }
 
 Result<std::string> ProductionGraph::AddDataNode(std::string_view id, std::string_view name) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::string nid = NextId(nodes_, "data", id);
     if (nodes_.count(nid)) return Error::Make(Err::Production_AlreadyExists,
                                               "ProductionGraph", "node exists: " + nid);
@@ -289,6 +297,7 @@ Result<std::string> ProductionGraph::AddDataNode(std::string_view id, std::strin
 
 Result<std::string> ProductionGraph::AddControlNode(std::string_view id,
                                                     std::string_view name) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::string nid = NextId(nodes_, "ctrl", id);
     if (nodes_.count(nid)) return Error::Make(Err::Production_AlreadyExists,
                                               "ProductionGraph", "node exists: " + nid);
@@ -303,6 +312,7 @@ Result<std::string> ProductionGraph::AddControlNode(std::string_view id,
 }
 
 Result<void> ProductionGraph::RemoveNode(std::string_view id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = nodes_.find(std::string(id));
     if (it == nodes_.end()) return Error::Make(Err::Production_NodeNotFound,
                                                "ProductionGraph", "no node: " + std::string(id));
@@ -346,12 +356,14 @@ bool ProductionGraph::Reachable(
 }
 
 bool ProductionGraph::WouldCreateCycle(std::string_view from, std::string_view to) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     // Adding edge from -> to creates a cycle iff `to` can already reach `from`.
     return Reachable(to, from, edges_);
 }
 
 bool ProductionGraph::CanConnect(std::string_view from, std::string_view to,
                                  SignalType type) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     const auto fit = nodes_.find(std::string(from));
     const auto tit = nodes_.find(std::string(to));
     if (fit != nodes_.end() && !Accepts(type, fit->second))
@@ -373,6 +385,7 @@ bool ProductionGraph::CanConnect(std::string_view from, std::string_view to,
 
 Result<void> ProductionGraph::Connect(std::string_view from, std::string_view to,
                                       SignalType type) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (auto r = EnsureNode(from); !r.ok()) return r;
     if (auto r = EnsureNode(to); !r.ok()) return r;
     if (edges_[std::string(from)].count(std::string(to))) return Ok();  // idempotent
@@ -398,6 +411,7 @@ Result<void> ProductionGraph::Connect(std::string_view from, std::string_view to
 }
 
 Result<void> ProductionGraph::Disconnect(std::string_view from, std::string_view to) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto fit = edges_.find(std::string(from));
     if (fit == edges_.end() || !fit->second.count(std::string(to)))
         return Error::Make(Err::Production_NodeNotFound, "ProductionGraph",
@@ -410,6 +424,7 @@ Result<void> ProductionGraph::Disconnect(std::string_view from, std::string_view
 }
 
 std::vector<std::string> ProductionGraph::TopologicalOrder() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     // Kahn: repeatedly emit nodes with no remaining incoming edges.
     std::map<std::string, size_t, std::less<>> indegree;
     for (const auto& [id, n] : nodes_) indegree[id] = 0;
@@ -441,18 +456,21 @@ std::vector<std::string> ProductionGraph::TopologicalOrder() const {
 }
 
 std::vector<std::string> ProductionGraph::Downstream(std::string_view id) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = edges_.find(std::string(id));
     if (it == edges_.end()) return {};
     return std::vector<std::string>(it->second.begin(), it->second.end());
 }
 
 std::vector<std::string> ProductionGraph::Upstream(std::string_view id) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = reverse_.find(std::string(id));
     if (it == reverse_.end()) return {};
     return std::vector<std::string>(it->second.begin(), it->second.end());
 }
 
 Result<void> ProductionGraph::SetEnabled(std::string_view id, bool enabled) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (auto r = EnsureNode(id); !r.ok()) return r;
     nodes_[std::string(id)].enabled = enabled;
     QueuePersist();
@@ -460,6 +478,7 @@ Result<void> ProductionGraph::SetEnabled(std::string_view id, bool enabled) {
 }
 
 Result<void> ProductionGraph::RenameNode(std::string_view id, std::string_view name) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (auto r = EnsureNode(id); !r.ok()) return r;
     nodes_[std::string(id)].displayName = std::string(name);
     QueuePersist();
@@ -467,6 +486,7 @@ Result<void> ProductionGraph::RenameNode(std::string_view id, std::string_view n
 }
 
 Result<void> ProductionGraph::SetSourceState(std::string_view id, SourceState state) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (auto r = EnsureNode(id); !r.ok()) return r;
     nodes_[std::string(id)].sourceState = state;
     QueuePersist();
@@ -474,6 +494,7 @@ Result<void> ProductionGraph::SetSourceState(std::string_view id, SourceState st
 }
 
 Result<void> ProductionGraph::SetSceneState(std::string_view id, SceneState state) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (auto r = EnsureNode(id); !r.ok()) return r;
     nodes_[std::string(id)].sceneState = state;
     QueuePersist();
@@ -481,6 +502,7 @@ Result<void> ProductionGraph::SetSceneState(std::string_view id, SceneState stat
 }
 
 Result<void> ProductionGraph::SetVolume(std::string_view id, const VolumeControl& vol) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (auto r = EnsureNode(id); !r.ok()) return r;
     nodes_[std::string(id)].volume = vol;
     QueuePersist();
@@ -488,6 +510,7 @@ Result<void> ProductionGraph::SetVolume(std::string_view id, const VolumeControl
 }
 
 Result<VolumeControl> ProductionGraph::Volume(std::string_view id) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = nodes_.find(std::string(id));
     if (it == nodes_.end()) return Error::Make(Err::Production_NodeNotFound,
                                                "ProductionGraph", "no node: " + std::string(id));
@@ -496,6 +519,7 @@ Result<VolumeControl> ProductionGraph::Volume(std::string_view id) const {
 
 Result<void> ProductionGraph::SetMeta(std::string_view id, std::string_view key,
                                       std::string_view value) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (auto r = EnsureNode(id); !r.ok()) return r;
     nodes_[std::string(id)].meta[std::string(key)] = std::string(value);
     QueuePersist();
@@ -504,6 +528,7 @@ Result<void> ProductionGraph::SetMeta(std::string_view id, std::string_view key,
 
 Result<void> ProductionGraph::SetSend(std::string_view id, std::string_view source,
                                       const SendSettings &send) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (auto r = EnsureNode(id); !r.ok()) return r;
     auto &sends = nodes_[std::string(id)].sends;
     if (send.Neutral() && send.ui.empty())
@@ -515,6 +540,7 @@ Result<void> ProductionGraph::SetSend(std::string_view id, std::string_view sour
 }
 
 Result<void> ProductionGraph::SetLayout(std::string_view id, ChannelLayout layout) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (auto r = EnsureNode(id); !r.ok()) return r;
     nodes_[std::string(id)].layout = layout;
     QueuePersist();
@@ -522,6 +548,7 @@ Result<void> ProductionGraph::SetLayout(std::string_view id, ChannelLayout layou
 }
 
 Result<void> ProductionGraph::AddProcessing(std::string_view id, const ProcessingStage& stage) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (auto r = EnsureNode(id); !r.ok()) return r;
     nodes_[std::string(id)].processing.push_back(stage);
     QueuePersist();
@@ -529,6 +556,7 @@ Result<void> ProductionGraph::AddProcessing(std::string_view id, const Processin
 }
 
 Result<void> ProductionGraph::ClearProcessing(std::string_view id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (auto r = EnsureNode(id); !r.ok()) return r;
     nodes_[std::string(id)].processing.clear();
     QueuePersist();
@@ -537,6 +565,7 @@ Result<void> ProductionGraph::ClearProcessing(std::string_view id) {
 
 Result<void> ProductionGraph::SetFallback(std::string_view sourceId,
                                           std::string_view fallbackId) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (auto r = EnsureNode(sourceId); !r.ok()) return r;
     if (auto r = EnsureNode(fallbackId); !r.ok()) return r;
     if (nodes_.at(std::string(sourceId)).kind != NodeKind::Source)
@@ -551,6 +580,7 @@ Result<void> ProductionGraph::SetFallback(std::string_view sourceId,
 }
 
 Result<NodeInfo> ProductionGraph::GetNode(std::string_view id) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = nodes_.find(std::string(id));
     if (it == nodes_.end()) return Error::Make(Err::Production_NodeNotFound,
                                                "ProductionGraph", "no node: " + std::string(id));
@@ -558,10 +588,12 @@ Result<NodeInfo> ProductionGraph::GetNode(std::string_view id) const {
 }
 
 bool ProductionGraph::HasNode(std::string_view id) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     return nodes_.count(std::string(id)) != 0;
 }
 
 std::vector<std::string> ProductionGraph::NodeIds() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<std::string> out;
     out.reserve(nodes_.size());
     for (const auto& [id, n] : nodes_) out.push_back(id);
@@ -569,6 +601,7 @@ std::vector<std::string> ProductionGraph::NodeIds() const {
 }
 
 std::vector<std::string> ProductionGraph::BusIds() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<std::string> out;
     for (const auto& [id, n] : nodes_)
         if (n.kind == NodeKind::Bus) out.push_back(id);
@@ -576,6 +609,7 @@ std::vector<std::string> ProductionGraph::BusIds() const {
 }
 
 std::vector<std::string> ProductionGraph::SourceIds() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<std::string> out;
     for (const auto& [id, n] : nodes_)
         if (n.kind == NodeKind::Source) out.push_back(id);
@@ -583,6 +617,7 @@ std::vector<std::string> ProductionGraph::SourceIds() const {
 }
 
 std::vector<std::string> ProductionGraph::OutputIds() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<std::string> out;
     for (const auto& [id, n] : nodes_)
         if (n.kind == NodeKind::Output) out.push_back(id);
@@ -590,6 +625,7 @@ std::vector<std::string> ProductionGraph::OutputIds() const {
 }
 
 std::vector<std::string> ProductionGraph::SceneIds() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<std::string> out;
     for (const auto& [id, n] : nodes_)
         if (n.kind == NodeKind::Scene) out.push_back(id);
@@ -597,6 +633,7 @@ std::vector<std::string> ProductionGraph::SceneIds() const {
 }
 
 std::vector<std::string> ProductionGraph::VirtualSourceIds() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<std::string> out;
     for (const auto& [id, n] : nodes_)
         if (n.kind == NodeKind::VirtualSource) out.push_back(id);
@@ -608,6 +645,7 @@ std::vector<std::string> ProductionGraph::VirtualSourceIds() const {
 Result<void> ProductionGraph::AssignOutputBuses(std::string_view outputId,
                                                 std::string_view videoBusId,
                                                 std::string_view audioBusId) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto oit = outputs_.find(std::string(outputId));
     if (oit == outputs_.end())
         return Error::Make(Err::Production_OutputNotFound, "ProductionGraph",
@@ -653,6 +691,7 @@ Result<void> ProductionGraph::AssignOutputBuses(std::string_view outputId,
 
 Result<void> ProductionGraph::ClearOutputBusAssignment(std::string_view outputId,
                                                        SignalType type) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto oit = outputs_.find(std::string(outputId));
     if (oit == outputs_.end())
         return Error::Make(Err::Production_OutputNotFound, "ProductionGraph",
@@ -678,6 +717,7 @@ Result<void> ProductionGraph::ClearOutputBusAssignment(std::string_view outputId
 }
 
 Result<OutputConfig> ProductionGraph::GetOutputConfig(std::string_view outputId) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = outputs_.find(std::string(outputId));
     if (it == outputs_.end())
         return Error::Make(Err::Production_OutputNotFound, "ProductionGraph",
@@ -687,6 +727,7 @@ Result<OutputConfig> ProductionGraph::GetOutputConfig(std::string_view outputId)
 
 Result<void> ProductionGraph::SetOutputPriority(std::string_view outputId,
                                                 OutputPriority p) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = outputs_.find(std::string(outputId));
     if (it == outputs_.end())
         return Error::Make(Err::Production_OutputNotFound, "ProductionGraph",
@@ -698,6 +739,7 @@ Result<void> ProductionGraph::SetOutputPriority(std::string_view outputId,
 
 Result<void> ProductionGraph::SetOutputGroup(std::string_view outputId,
                                              std::string_view group) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = outputs_.find(std::string(outputId));
     if (it == outputs_.end())
         return Error::Make(Err::Production_OutputNotFound, "ProductionGraph",
@@ -709,6 +751,7 @@ Result<void> ProductionGraph::SetOutputGroup(std::string_view outputId,
 
 Result<void> ProductionGraph::SetOutputFailover(std::string_view outputId,
                                                 const std::vector<std::string>& order) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = outputs_.find(std::string(outputId));
     if (it == outputs_.end())
         return Error::Make(Err::Production_OutputNotFound, "ProductionGraph",
@@ -724,6 +767,7 @@ Result<void> ProductionGraph::SetOutputFailover(std::string_view outputId,
 
 Result<void> ProductionGraph::SetOutputEncoder(std::string_view outputId,
                                                std::string_view encoder) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = outputs_.find(std::string(outputId));
     if (it == outputs_.end())
         return Error::Make(Err::Production_OutputNotFound, "ProductionGraph",
@@ -735,6 +779,7 @@ Result<void> ProductionGraph::SetOutputEncoder(std::string_view outputId,
 
 Result<void> ProductionGraph::SetOutputNetworkTarget(std::string_view outputId,
                                                      std::string_view target) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = outputs_.find(std::string(outputId));
     if (it == outputs_.end())
         return Error::Make(Err::Production_OutputNotFound, "ProductionGraph",
@@ -750,6 +795,7 @@ Result<void> ProductionGraph::SetOutputNetworkTarget(std::string_view outputId,
 
 Result<void> ProductionGraph::SaveBusScene(std::string_view busId,
                                            std::string_view sceneName) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = nodes_.find(std::string(busId));
     if (it == nodes_.end() || it->second.kind != NodeKind::Bus)
         return Error::Make(Err::Production_BusNotFound, "ProductionGraph",
@@ -773,6 +819,7 @@ Result<void> ProductionGraph::SaveBusScene(std::string_view busId,
 
 Result<void> ProductionGraph::ApplyBusScene(std::string_view busId,
                                             std::string_view sceneName) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto bit = busScenes_.find(std::string(busId));
     if (bit == busScenes_.end()) return Error::Make(Err::Production_BusNotFound,
                                                     "ProductionGraph", "no bus: " +
@@ -800,6 +847,7 @@ Result<void> ProductionGraph::ApplyBusScene(std::string_view busId,
 }
 
 std::vector<std::string> ProductionGraph::BusSceneNames(std::string_view busId) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<std::string> out;
     auto it = busScenes_.find(std::string(busId));
     if (it == busScenes_.end()) return out;
@@ -810,6 +858,7 @@ std::vector<std::string> ProductionGraph::BusSceneNames(std::string_view busId) 
 // --- Production snapshots ---
 
 Result<std::string> ProductionGraph::SaveSnapshot(std::string_view name) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     ProductionSnapshot snap;
     snap.timestampMs = 0;
     snap.name = std::string(name);
@@ -866,6 +915,7 @@ void ProductionGraph::ApplySnapshot(const ProductionSnapshot& snap) {
 }
 
 Result<void> ProductionGraph::RestoreSnapshot(std::string_view name) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = snapshots_.find(std::string(name));
     if (it == snapshots_.end())
         return Error::Make(Err::Production_SnapshotNotFound, "ProductionGraph",
@@ -876,12 +926,14 @@ Result<void> ProductionGraph::RestoreSnapshot(std::string_view name) {
 }
 
 std::vector<std::string> ProductionGraph::SnapshotNames() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<std::string> out;
     for (const auto& [name, s] : snapshots_) out.push_back(name);
     return out;
 }
 
 Result<ProductionSnapshot> ProductionGraph::GetSnapshot(std::string_view name) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = snapshots_.find(std::string(name));
     if (it == snapshots_.end())
         return Error::Make(Err::Production_SnapshotNotFound, "ProductionGraph",
@@ -1007,10 +1059,12 @@ std::vector<ValidationIssue> ProductionGraph::ValidateGraph(
 }
 
 std::vector<ValidationIssue> ProductionGraph::Validate() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     return ValidateGraph(nodes_, edges_, outputs_);
 }
 
 std::vector<GraphInspectorEntry> ProductionGraph::Inspect() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<GraphInspectorEntry> out;
     auto order = TopologicalOrder();
     for (const auto& id : order) {
@@ -1029,8 +1083,12 @@ std::vector<GraphInspectorEntry> ProductionGraph::Inspect() const {
     return out;
 }
 
-size_t ProductionGraph::NodeCount() const { return nodes_.size(); }
+size_t ProductionGraph::NodeCount() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return nodes_.size();
+}
 size_t ProductionGraph::EdgeCount() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     size_t n = 0;
     for (const auto& [from, tos] : edges_) n += tos.size();
     return n;
@@ -1039,6 +1097,7 @@ size_t ProductionGraph::EdgeCount() const {
 // --- Persistence (full-graph durability) ---
 
 Result<json::Value> ProductionGraph::Serialize() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     json::Value::Object root;
     root["version"] = JNum(1);
 
@@ -1148,6 +1207,7 @@ Result<json::Value> ProductionGraph::Serialize() const {
 }
 
 Result<void> ProductionGraph::Restore(const json::Value& doc) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto* version = doc.Find("version");
     if (!version || static_cast<int>(version->asNumber()) != 1)
         return Error::Make(Err::Config_ParseFailed, "ProductionGraph",
@@ -1298,6 +1358,7 @@ Result<void> ProductionGraph::Restore(const json::Value& doc) {
 }
 
 void ProductionGraph::InstallSaver(std::function<void(json::Value)> saver) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     saver_ = std::move(saver);
 }
 
@@ -1321,13 +1382,19 @@ std::shared_ptr<const GraphSnapshot> ProductionGraph::PublishedSnapshot() const 
 }
 
 Result<void> ProductionGraph::PersistDirty() {
-    if (auto doc = Serialize(); doc.ok() && saver_) saver_(doc.value());
+    std::function<void(json::Value)> saver;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        saver = saver_;
+    }
+    if (auto doc = Serialize(); doc.ok() && saver) saver(doc.value());
     return Ok();
 }
 
 // --- Atomic live changes ---
 
 Result<void> ProductionGraph::BeginEdit() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (inEdit_) return Error::Make(Err::Production_InvalidState, "ProductionGraph",
                                     "edit already in progress");
     baseNodes_ = nodes_;
@@ -1340,6 +1407,7 @@ Result<void> ProductionGraph::BeginEdit() {
 }
 
 Result<void> ProductionGraph::CommitEdit() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!inEdit_) return Error::Make(Err::Production_InvalidState, "ProductionGraph",
                                      "no edit in progress");
     auto issues = Validate();
@@ -1359,6 +1427,7 @@ Result<void> ProductionGraph::CommitEdit() {
 }
 
 void ProductionGraph::RollbackEdit() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!inEdit_) return;
     nodes_ = baseNodes_;
     outputs_ = baseOutputs_;

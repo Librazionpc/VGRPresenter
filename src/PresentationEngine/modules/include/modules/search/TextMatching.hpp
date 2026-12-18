@@ -18,6 +18,95 @@ namespace bps::search::textmatch {
 using bps::Lower;
 using bps::LowerByte;
 
+// THE FORM SEARCH READS TEXT IN: only the words count. Someone searching in a hurry types no apostrophes or commas, so
+// the text is read without them and so is the query (both come through here):
+//   * lowercase;
+//   * an apostrophe inside a word, straight or curly, is dropped: "don't" = "don’t" = "dont";
+//   * a comma inside a number is dropped: "144,000" = "144000";
+//   * other typographic punctuation (U+2000..U+206F: curly quotes, dashes, the ellipsis) is a space. Every matcher below
+//     counts a byte >= 0x80 as part of a word, so otherwise "west…" and "“Come—follow" would each be ONE word.
+// SAME LENGTH as the input, so a position in the folded text is (to within a word) the same position in the original: the
+// bytes a word dropped come back as spaces after it. A possessive leaves kPossessive as the first of them, so that
+// "God's" answers to "gods" AND to "god".
+constexpr char kPossessive = '\x01';
+
+inline void FoldLowerInto(std::string_view s, std::string& out) {
+    out.resize(s.size());
+    const size_t n = s.size();
+    const auto at = [&](size_t i) { return static_cast<unsigned char>(s[i]); };
+    const auto digit = [&](size_t i) { return at(i) >= '0' && at(i) <= '9'; };
+    const auto letter = [&](size_t i) { return (at(i) | 0x20) >= 'a' && (at(i) | 0x20) <= 'z'; };
+    const auto typographic = [&](size_t i) {
+        if (at(i) != 0xE2 || i + 2 >= n) return false;
+        const unsigned char b = at(i + 1), d = at(i + 2);
+        return (b == 0x80 && d >= 0x80 && d <= 0xBF) || (b == 0x81 && d >= 0x80 && d <= 0xAF);
+    };
+    size_t w = 0;              // where the next byte goes: behind i by what the word in hand has dropped
+    bool possessive = false;
+    const auto closeWord = [&](size_t i) {
+        if (w < i && possessive) out[w++] = kPossessive;
+        while (w < i) out[w++] = ' ';
+        possessive = false;
+    };
+    for (size_t i = 0; i < n;) {
+        const unsigned char c = at(i);
+        if ((c == '\'' || c == 0xE2) && i > 0 && (letter(i - 1) || digit(i - 1))) {
+            size_t len = c == '\'' ? 1 : 0;
+            if (c == 0xE2 && i + 2 < n && at(i + 1) == 0x80 && (at(i + 2) == 0x98 || at(i + 2) == 0x99)) len = 3;
+            if (len != 0 && i + len < n && letter(i + len)) {
+                const size_t after = i + len + 1;
+                possessive = (at(i + len) | 0x20) == 's'
+                    && (after >= n || typographic(after)
+                        || (at(after) < 0x80 && !letter(after) && !digit(after) && at(after) != '\''));
+                i += len;
+                continue;
+            }
+        }
+        if (c == ',' && i > 0 && digit(i - 1) && i + 3 < n && digit(i + 1) && digit(i + 2) && digit(i + 3)
+            && (i + 4 >= n || !digit(i + 4))) {
+            ++i;
+            continue;
+        }
+        if (typographic(i)) {
+            closeWord(i);
+            out[i] = out[i + 1] = out[i + 2] = ' ';
+            i += 3;
+            w = i;
+            continue;
+        }
+        if (c < 0x80 && !letter(i) && !digit(i)) {
+            closeWord(i);
+            out[i] = static_cast<char>(c);
+            w = ++i;
+            continue;
+        }
+        out[w++] = LowerByte(c);
+        ++i;
+    }
+    closeWord(n);
+}
+inline std::string FoldLower(std::string_view s) {
+    std::string out;
+    FoldLowerInto(s, out);
+    return out;
+}
+
+// Does a whole word end at `end`? (The "s" of a possessive may follow: "god" is a whole word of "god's".)
+inline bool EndsWordAt(std::string_view hay, size_t end) {
+    if (end >= hay.size()) return true;
+    const unsigned char c = static_cast<unsigned char>(hay[end]);
+    if (!std::isalnum(c) && c < 0x80) return true;
+    return c == 's' && end + 1 < hay.size() && hay[end + 1] == kPossessive;
+}
+
+// Is this word span (see AppendWordSpans) the word `term`?
+inline bool WordIs(std::string_view word, std::string_view term) {
+    if (word == term) return true;
+    if (word.empty() || word.back() != kPossessive) return false;
+    word.remove_suffix(1);
+    return word == term || (word.size() == term.size() + 1 && word.substr(0, term.size()) == term);
+}
+
 struct TermPresence {
     bool found = false;
     bool whole = false;
@@ -33,7 +122,7 @@ inline TermPresence PresenceOf(std::string_view hay, std::string_view needle) {
         out.found = true;
         if (at > 0 && isWord(static_cast<unsigned char>(hay[at - 1]))) continue;   // mid-word
         const size_t end = at + needle.size();
-        if (end >= hay.size() || !isWord(static_cast<unsigned char>(hay[end]))) {
+        if (EndsWordAt(hay, end)) {
             out.whole = true;
             out.start = true;
             return out;
@@ -57,8 +146,7 @@ inline bool ContainsPhrase(std::string_view hay, const std::vector<std::string>&
              at = hay.find(terms.front(), at + 1)) {
             const bool leftOk = at == 0 || !isWord(static_cast<unsigned char>(hay[at - 1]));
             const size_t end = at + terms.front().size();
-            const bool rightOk = end >= hay.size() || !isWord(static_cast<unsigned char>(hay[end]));
-            if (leftOk && rightOk) {
+            if (leftOk && EndsWordAt(hay, end)) {
                 if (matchPos) *matchPos = at;
                 return true;
             }
@@ -72,14 +160,17 @@ inline bool ContainsPhrase(std::string_view hay, const std::vector<std::string>&
          at = hay.find(first, at + 1)) {
         if (at > 0 && isWord(static_cast<unsigned char>(hay[at - 1]))) continue;  // not a word start
         size_t pos = at + first.size();
-        if (pos < hay.size() && isWord(static_cast<unsigned char>(hay[pos]))) continue;
+        if (!EndsWordAt(hay, pos)) continue;
+        if (pos < hay.size() && hay[pos] == 's') ++pos;   // over a possessive's s
         bool ok = true;
         for (size_t t = 1; t < terms.size(); ++t) {
             while (pos < hay.size() && !isWord(static_cast<unsigned char>(hay[pos]))) ++pos;
             if (hay.compare(pos, terms[t].size(), terms[t]) != 0) { ok = false; break; }
             pos += terms[t].size();
-            if ((t < last || lastWhole) && pos < hay.size()
-                && isWord(static_cast<unsigned char>(hay[pos]))) { ok = false; break; }
+            if (t < last || lastWhole) {
+                if (!EndsWordAt(hay, pos)) { ok = false; break; }
+                if (pos < hay.size() && hay[pos] == 's') ++pos;
+            }
         }
         if (ok) {
             if (matchPos) *matchPos = at;
@@ -92,7 +183,8 @@ inline bool ContainsPhrase(std::string_view hay, const std::vector<std::string>&
 inline std::vector<std::string> TokenizeWords(std::string_view text) {
     std::vector<std::string> out;
     std::string cur;
-    for (char c : text) {
+    const std::string folded = FoldLower(text);
+    for (char c : folded) {
         const unsigned char u = static_cast<unsigned char>(c);
         if (std::isalnum(u) || u >= 0x80) {
             cur.push_back(LowerByte(u));
@@ -107,7 +199,8 @@ inline std::vector<std::string> TokenizeWords(std::string_view text) {
 
 // ---- WORD SPANS: the allocation-free half of TokenizeWords ---------------
 
-inline bool IsWordByte(unsigned char c) { return std::isalnum(c) || c >= 0x80; }
+// (the possessive mark stays on its word, so WordIs can see it)
+inline bool IsWordByte(unsigned char c) { return std::isalnum(c) || c >= 0x80 || c == kPossessive; }
 
 inline void AppendWordSpans(const std::string_view* segs, size_t segCount,
                             std::vector<std::string_view>& out) {
@@ -131,13 +224,13 @@ inline bool ContainsNearPhraseWords(const std::vector<std::string_view>& words,
     if (terms.empty()) return false;
     if (words.size() < terms.size()) return false;
     for (size_t start = 0; start + terms.size() <= words.size(); ++start) {
-        if (words[start] != terms[0]) continue;
+        if (!WordIs(words[start], terms[0])) continue;
         size_t pos = start;
         bool ok = true;
         for (size_t t = 1; t < terms.size(); ++t) {
             size_t next = std::string::npos;
             for (size_t j = pos + 1; j <= pos + 1 + maxGapWords && j < words.size(); ++j)
-                if (words[j] == terms[t]) { next = j; break; }
+                if (WordIs(words[j], terms[t])) { next = j; break; }
             if (next == std::string::npos) { ok = false; break; }
             pos = next;
         }
@@ -151,13 +244,13 @@ inline bool ContainsTermRunWords(const std::vector<std::string_view>& words,
                                  size_t termStart, size_t termCount, size_t maxGapWords) {
     if (termCount == 0 || words.empty() || termStart + termCount > terms.size()) return false;
     for (size_t start = 0; start < words.size(); ++start) {
-        if (words[start] != terms[termStart]) continue;
+        if (!WordIs(words[start], terms[termStart])) continue;
         size_t pos = start;
         bool matched = true;
         for (size_t t = 1; t < termCount; ++t) {
             const size_t end = std::min(words.size(), pos + 1 + maxGapWords + 1);
             size_t next = pos + 1;
-            while (next < end && words[next] != terms[termStart + t]) ++next;
+            while (next < end && !WordIs(words[next], terms[termStart + t])) ++next;
             if (next == end) { matched = false; break; }
             pos = next;
         }
@@ -168,23 +261,10 @@ inline bool ContainsTermRunWords(const std::vector<std::string_view>& words,
 
 inline bool ContainsNearPhrase(std::string_view hay, const std::vector<std::string>& terms,
                                size_t maxGapWords) {
-    if (terms.empty()) return false;
-    const std::vector<std::string> words = TokenizeWords(hay);
-    if (words.size() < terms.size()) return false;
-    for (size_t start = 0; start + terms.size() <= words.size(); ++start) {
-        if (words[start] != terms[0]) continue;
-        size_t pos = start;
-        bool ok = true;
-        for (size_t t = 1; t < terms.size(); ++t) {
-            size_t next = std::string::npos;
-            for (size_t j = pos + 1; j <= pos + 1 + maxGapWords && j < words.size(); ++j)
-                if (words[j] == terms[t]) { next = j; break; }
-            if (next == std::string::npos) { ok = false; break; }
-            pos = next;
-        }
-        if (ok) return true;
-    }
-    return false;
+    // (`hay` is text already in search form)
+    std::vector<std::string_view> words;
+    AppendWordSpans(&hay, 1, words);
+    return ContainsNearPhraseWords(words, terms, maxGapWords);
 }
 
 inline bool StartsWord(std::string_view hay, std::string_view needle) {

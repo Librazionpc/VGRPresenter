@@ -679,6 +679,7 @@ file(GLOB_RECURSE APP_QML_FILES
 list(APPEND APP_QML_FILES qml/components/HistoryWindow.js)
 # Splitting a show's long slides by max words (imported by ShowCenter; tested by tools/tests/slide_split_test.mjs).
 list(APPEND APP_QML_FILES qml/components/SlideSplit.js)
+list(APPEND APP_QML_FILES qml/components/SearchWords.js)
 
 file(GLOB_RECURSE APP_ASSET_FILES
     RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"

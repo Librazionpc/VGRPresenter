@@ -701,6 +701,48 @@ void TestProductionGraphSavedToDisk() {
     (void)fs.RemoveAll(dir);
 }
 
+// The app writes this graph from two threads at once: the interface thread connects a source to a bus while the
+// engine worker pushes that source's sound settings, each inside its own BeginEdit / CommitEdit. Unguarded, one
+// thread's BeginEdit copied into the edit base while the other's CommitEdit was clearing it, and the app died with a
+// corrupt heap (0xc0000374) as an NDI input was connected to a bus.
+void TestProductionGraphTwoWriters() {
+    pr::ProductionGraph g;
+    CHECK(g.AddBus("camera", "Camera", pr::BusRole::Program, pr::SignalType::Video).ok());
+    CHECK(g.AddSource("ndi", "NDI", pr::SignalType::Video).ok());
+    for (int i = 0; i < 48; ++i) {
+        const std::string id = "src" + std::to_string(i);
+        CHECK(g.AddSource(id, id, pr::SignalType::Video).ok());
+        CHECK(g.SetMeta(id, "soundSource", "a value long enough to live on the heap, not inline").ok());
+    }
+
+    constexpr int kRounds = 1500;   // unguarded, this dies in about a second
+    std::thread settings([&g] {
+        for (int i = 0; i < kRounds; ++i) {
+            const bool ownsEdit = g.BeginEdit().ok();
+            (void)g.SetVolume("ndi", {-3.0, false, false, 0.0, 0.0});
+            (void)g.SetMeta("ndi", "soundKind", "ndi");
+            (void)g.SetMeta("ndi", "soundSource", "LIBRAZIONPC (DistroAV NDI Output (Main Cam))");
+            if (ownsEdit)
+                (void)g.CommitEdit();
+        }
+    });
+    for (int i = 0; i < kRounds; ++i) {
+        const bool ownsEdit = g.BeginEdit().ok();
+        (void)g.Connect("ndi", "camera", pr::SignalType::Video);
+        (void)g.Upstream("camera");
+        (void)g.Disconnect("ndi", "camera");
+        if (ownsEdit)
+            (void)g.CommitEdit();
+    }
+    settings.join();
+
+    CHECK(!g.InEdit());
+    CHECK(g.NodeCount() == 50);
+    CHECK(g.EdgeCount() == 0);
+    CHECK(g.GetNode("ndi").value().meta.at("soundKind") == "ndi");
+    CHECK(g.GetNode("src7").value().meta.at("soundSource").size() > 20);
+}
+
 void TestProductionGraph() {
     pr::ProductionGraph g;
 

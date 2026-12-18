@@ -9,8 +9,14 @@ Item {
     z: 30000
 
     property bool open: false
+    // "bus"      pick one of the buses (the Edit screen)
+    // "newBus"   make a bus out of a source (Routing's "New bus…")
+    // "mediaBus" add a bus to the Media > Buses list: the buses not in it yet, and "Create new bus", which goes on
+    //            to the same source step as "newBus"
     property string mode: "bus"
-    readonly property bool creating: root.mode === "newBus"
+    readonly property bool listing: root.mode === "mediaBus"
+    property bool newStep: false
+    readonly property bool creating: root.mode === "newBus" || (root.listing && root.newStep)
     readonly property string hookPrefix: root.objectName !== "" ? root.objectName : "busPicker"
 
     property int lightTick: 0
@@ -40,6 +46,7 @@ Item {
         if (root.open)
             root.z = ModalStack.nextZ()
         if (root.open) {
+            root.newStep = false
             root.selectedId = -1
             root.chosenKind = ""
             root.chosenRow = -1
@@ -74,14 +81,20 @@ Item {
     }
 
     readonly property var rows: {
-        void root.rev
+        Deps.on(root.rev)
         const out = []
         const n = BusListModel.rowCount()
         for (let i = 0; i < n; ++i) {
             const b = BusListModel.getBus(i)
+            if (root.listing && b.inMedia === true)
+                continue
             out.push({ row: i, id: b.id !== undefined ? b.id : 0 })
         }
         return out
+    }
+    readonly property bool anyBus: {
+        Deps.on(root.rev)
+        return BusListModel.rowCount() > 0
     }
 
     // ---- what can feed a NEW bus --------------------------------------
@@ -243,7 +256,8 @@ Item {
         id: card
         // Test hook (see tools/selftest/run_newbus_test.sh): create mode's own
         // card name, so a scenario can tell which job the modal opened as.
-        objectName: root.creating ? root.hookPrefix + "_card" : ""
+        objectName: root.creating ? root.hookPrefix + "_card"
+                  : root.listing ? root.hookPrefix + "_list" : ""
         scale: AppScale.cardScale(card)
         transformOrigin: Item.Center
         anchors.centerIn: parent
@@ -295,7 +309,9 @@ Item {
                     wrapMode: Text.WordWrap
                     // New Bus carries no description; only the pick-a-bus mode keeps its line.
                     visible: !root.creating
-                    text: qsTr("Pick the bus this item carries. The window is the bus's live feed; the light says whether it is connected.")
+                    text: root.listing
+                          ? qsTr("Pick the bus to show in Media · Buses. You can take it off the list again later; buses are only deleted in Audio & Video.")
+                          : qsTr("Pick the bus this item carries. The window is the bus's live feed; the light says whether it is connected.")
                     color: Theme.textSecondary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.textSm
@@ -345,10 +361,10 @@ Item {
                                    && Number(busTile.modelData.id) === root.selectedId)
                             readonly property bool hovered: tileHover.hovered
                             // Test hook (see tools/selftest/run_newbus_test.sh):
-                            // one name per pickable SOURCE card.
+                            // one name per pickable SOURCE card, and per bus on the Media list's picker.
                             objectName: root.creating
                                 ? root.hookPrefix + "_row_" + busTile.modelData.kind + "_" + busTile.modelData.row
-                                : ""
+                                : root.listing ? root.hookPrefix + "_bus_" + busTile.modelData.row : ""
                             readonly property int alreadyBus: root.creating
                                 ? root.sourceBus(busTile.modelData.kind, busTile.modelData.row)
                                 : -1
@@ -405,13 +421,10 @@ Item {
                                     color: "#000000"
                                     clip: true
 
-                                    Image {
+                                    FeedPicture {
                                         anchors.fill: parent
-                                        source: monitor.previewSource
-                                        fillMode: Image.PreserveAspectCrop
-                                        cache: false
-                                        asynchronous: false
-                                        visible: monitor.showingFeed
+                                        label: monitor.videoLabel
+                                        kind: monitor.videoKind
                                     }
 
                                     StatusDot {
@@ -500,7 +513,9 @@ Item {
                 visible: !root.creating && root.rows.length === 0
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
-                text: qsTr("No buses yet — add one in Settings · Audio & Video.")
+                text: !root.listing ? qsTr("No buses yet — add one in Settings · Audio & Video.")
+                    : root.anyBus ? qsTr("All your buses are already in the list.")
+                    : qsTr("You have no buses yet. Create one below.")
                 color: Theme.textMuted
                 font.family: Theme.fontFamily
                 font.pixelSize: 12
@@ -530,23 +545,41 @@ Item {
             }
 
             // ---- footer ----------------------------------------------------
-            Row {
-                anchors.right: parent.right
-                spacing: Theme.space3
+            Item {
+                width: parent.width
+                height: footerButtons.height
 
                 AppButton {
-                    objectName: root.creating ? root.hookPrefix + "_cancel" : ""
-                    text: qsTr("Cancel")
+                    objectName: root.listing ? root.hookPrefix + (root.newStep ? "_back" : "_new") : ""
+                    visible: root.listing
+                    anchors.left: parent.left
+                    text: root.newStep ? qsTr("Back") : qsTr("Create new bus")
                     variant: "secondary"
-                    onClicked: root.cancelled()
+                    onClicked: {
+                        root.problem = ""
+                        root.newStep = !root.newStep
+                    }
                 }
-                AppButton {
-                    objectName: root.creating ? root.hookPrefix + "_create" : ""
-                    // (Dimmed, not disabled: pressing it with nothing picked says why, above.)
-                    opacity: root.hasPick ? 1 : 0.4
-                    text: root.creating ? qsTr("Create") : qsTr("Add")
-                    variant: "primary"
-                    onClicked: root.accept()
+                Row {
+                    id: footerButtons
+                    anchors.right: parent.right
+                    spacing: Theme.space3
+
+                    AppButton {
+                        objectName: root.creating || root.listing ? root.hookPrefix + "_cancel" : ""
+                        text: qsTr("Cancel")
+                        variant: "secondary"
+                        onClicked: root.cancelled()
+                    }
+                    AppButton {
+                        objectName: root.creating ? root.hookPrefix + "_create"
+                                  : root.listing ? root.hookPrefix + "_add" : ""
+                        // (Dimmed, not disabled: pressing it with nothing picked says why, above.)
+                        opacity: root.hasPick ? 1 : 0.4
+                        text: root.creating ? qsTr("Create") : qsTr("Add")
+                        variant: "primary"
+                        onClicked: root.accept()
+                    }
                 }
             }
         }

@@ -641,9 +641,8 @@ Item {
                 { id: "edit", label: qsTr("Edit on Audio & Video") },
                 { id: "duplicate", label: qsTr("Duplicate bus") },
                 { divider: true },
-                // Off the board, on it — the card goes, the bus does not.
-                { id: "unboard", label: qsTr("Remove from routing") },
-                { id: "delete", label: qsTr("Delete bus"), danger: true }
+                // Off the board — the card goes, the bus does not. A bus is deleted on Audio & Video only.
+                { id: "unboard", label: qsTr("Remove from routing") }
             ]
         }
         if (layer === 1) {
@@ -805,7 +804,6 @@ Item {
             const row = root.busRowOf(key)
             if (id === "edit") root.editNode(key)
             else if (id === "duplicate") BusListModel.duplicateBus(row)
-            else if (id === "delete") BusListModel.deleteBus(row)   // undoable: the toast carries Undo
             else if (id === "unboard") BusListModel.setBusOnBoard(row, false)
             return
         }
@@ -1473,7 +1471,7 @@ Item {
 
     // ---- Live metering: what the AUDIO halves read --------------------------
     readonly property var meterTargets: {
-        root.modelsRev
+        Deps.on(root.modelsRev)
         const out = []
         const add = (label) => {
             const l = label === undefined || label === null ? "" : String(label).trim()
@@ -1495,7 +1493,7 @@ Item {
     }
     // ---- The OTHER carrier: a video row's own audio --------------------------
     readonly property var streamMeterTargets: {
-        root.modelsRev
+        Deps.on(root.modelsRev)
         const out = []
         const add = (label, kind) => {
             const l = label === undefined || label === null ? "" : String(label).trim()
@@ -1518,63 +1516,21 @@ Item {
         }
         return out
     }
-    property var heldMeters: []
-    property var heldStreamMeters: []
-    function syncMeters() {
-        if (!root)
-            return
-        // A page that is not on screen holds NO device taps. These meters are the only reason a bus's
-        // routed inputs are opened, and every settings page is built at startup — without this the
-        // laptop's microphone was pulled the moment the app launched, with nobody having clicked one.
-        const wanted = root.visible
-                     && EngineBridge.platformCapabilities.audioInputCapture === true
-                     ? root.meterTargets : []
-        const held = root.heldMeters
-        for (const label of held)
-            if (wanted.indexOf(label) < 0)
-                EngineBridge.stopInputMeter(label)
-        for (const label of wanted)
-            if (held.indexOf(label) < 0)
-                EngineBridge.startInputMeter(label)
-        root.heldMeters = wanted
-
-        const wantStreams = root.visible
-                          && EngineBridge.platformCapabilities.audioStreamTaps === true
-                          ? root.streamMeterTargets : []
-        const heldStreams = root.heldStreamMeters
-        const has = (list, t) => list.some(x => x.label === t.label && x.kind === t.kind)
-        for (const t of heldStreams)
-            if (!has(wantStreams, t))
-                EngineBridge.stopStreamMeter(t.label)
-        for (const t of wantStreams)
-            if (!has(heldStreams, t))
-                EngineBridge.startStreamMeter(t.label, t.kind, t.label)
-        root.heldStreamMeters = wantStreams
-    }
-    onMeterTargetsChanged: root.syncMeters()
-    onStreamMeterTargetsChanged: root.syncMeters()
-    Connections {
-        target: EngineBridge
-        function onDevicesChanged() { root.syncMeters() }
+    // Open only while the page is on screen: these meters are the only reason a bus's routed microphones are opened.
+    MeterHold {
+        active: root.visible
+        mics: root.meterTargets
+        streams: root.streamMeterTargets
     }
 
     Component.onCompleted: {
         RoutingService.refresh()
-        root.syncMeters()
         Qt.callLater(root.openRequestedOutput)
     }
-    // Only this page's own holds are released — a trip through Routing must not
-    // silence a meter the Media pane or Audio & Video is still showing.
     Component.onDestruction: {
         // The add list lives in the window overlay: close it with the page.
         if (busAddMenu)
             busAddMenu.visible = false
-        for (const label of root.heldMeters)
-            EngineBridge.stopInputMeter(label)
-        root.heldMeters = []
-        for (const t of root.heldStreamMeters)
-            EngineBridge.stopStreamMeter(t.label)
-        root.heldStreamMeters = []
     }
 
     function pairOk(aKey, aKind, bKey) {
@@ -1961,60 +1917,9 @@ Item {
                 return list[i]
         return null
     }
+    // [L, R] a bus is carrying now, by the one rule every meter uses.
     function busChannelMix(busRow) {
-        const bus = root.busRoster[busRow]
-        if (!bus)
-            return [0, 0]
-        if (bus.muted === true)
-            return [0, 0]
-        const mix = [0, 0]
-        const routed = bus.routedAudioInputs || []
-        for (let r = 0; r < routed.length; ++r) {
-            const data = AudioInputListModel.getInput(routed[r])
-            if (!data || data.muted)
-                continue
-            const snap = root.meterSnapshotFor(data.sublabel)
-            if (!snap || !snap.peaks || snap.peaks.length === 0)
-                continue
-            const fader = Db.faderGain(data.level)
-            for (let c = 0; c < 2; ++c) {
-                // A MONO tap has one peak for both sides, exactly as the pane
-                // reads it — not "left only".
-                const channel = snap.peaks.length === 1 ? 0 : c
-                if (channel >= snap.peaks.length)
-                    continue
-                const gain = AudioInputListModel.channelGain(routed[r], channel)
-                const level = Math.max(0, Math.min(1, Number(snap.peaks[channel]) || 0)) * gain * fader
-                if (level > mix[c])
-                    mix[c] = level
-            }
-        }
-        const routedVideo = bus.routedVideoSources || []
-        for (let r = 0; r < routedVideo.length; ++r) {
-            const data = VideoSourceListModel.getSource(routedVideo[r])
-            if (!data || data.muted)
-                continue
-            const kind = String(data.kind || "")
-            if (kind !== "media" && kind !== "ndi")
-                continue
-            const snap = root.meterSnapshotFor(data.sublabel)
-            if (!snap || !snap.peaks || snap.peaks.length === 0)
-                continue
-            const fader = kind === "media" ? Math.max(0, Math.min(1, Number(data.level || 0) / 100))
-                                           : Db.faderGain(data.level)
-            for (let c = 0; c < 2; ++c) {
-                const channel = snap.peaks.length === 1 ? 0 : c
-                if (channel >= snap.peaks.length)
-                    continue
-                const gain = VideoSourceListModel.channelGain(routedVideo[r], channel)
-                const level = Math.max(0, Math.min(1, Number(snap.peaks[channel]) || 0)) * gain * fader
-                if (level > mix[c])
-                    mix[c] = level
-            }
-        }
-        const busLevel = Db.faderGain(bus.level)
-        return [mix[0] * busLevel * BusListModel.channelGain(busRow, 0),
-                mix[1] * busLevel * BusListModel.channelGain(busRow, 1)]
+        return SoundLevels.busLevels(root.inputMeters, busRow)
     }
     function busVideoValue(busRow) {
         void LiveOutputService.inputRev
@@ -3282,6 +3187,7 @@ Item {
 
     DropdownPanel {
         id: cardMenu
+        objectName: "selfTestRouteCardMenu"
         z: 90
         visible: false
         // A context menu hugs its verbs, the way a native one does, instead of
@@ -3324,6 +3230,7 @@ Item {
     ModelWatch { model: StyleListModel; onRowsMoved: routePicks.clear() }
     ModelWatch { model: OutputListModel; onRowsMoved: routePicks.clear() }
     SelectionBar {
+        objectName: "selfTestRouteSelectionBar"
         selection: routePicks
         anchors.horizontalCenter: canvas.horizontalCenter
         anchors.bottom: canvas.bottom
@@ -3333,8 +3240,9 @@ Item {
               enabled: root.routePickedBuses.length + root.routePickedStyles.length > 0 },
             { id: "unboard", label: qsTr("Take off board"),
               enabled: root.routePickedBuses.length + root.routePickedStyles.length > 0 },
+            // Styles and outputs only: a bus is deleted on Audio & Video, and here only taken off the board.
             { id: "delete", label: qsTr("Delete"), danger: true,
-              enabled: root.routePickedBuses.length + root.routePickedStyles.length + root.routePickedOutputs.length > 0 }
+              enabled: root.routePickedStyles.length + root.routePickedOutputs.length > 0 }
         ]
         onTriggered: (id) => {
             const buses = root.routePickedBuses.slice(), styles = root.routePickedStyles.slice()
@@ -3347,7 +3255,7 @@ Item {
                 for (const r of styles) StyleListModel.setOnBoard(r, false)
                 routePicks.clear()
             } else if (id === "delete") {
-                routeDeleteConfirm.buses = buses
+                routeDeleteConfirm.keptBuses = buses.length
                 routeDeleteConfirm.styles = styles
                 routeDeleteConfirm.outputs = root.routePickedOutputs.slice()
                 routeDeleteConfirm.open()
@@ -3356,16 +3264,18 @@ Item {
     }
     ConfirmDialog {
         id: routeDeleteConfirm
-        property var buses: []
+        objectName: "selfTestRouteDeleteConfirm"
+        property int keptBuses: 0
         property var styles: []
         property var outputs: []
-        title: qsTr("Delete %n card(s)?", "", routeDeleteConfirm.buses.length + routeDeleteConfirm.styles.length + routeDeleteConfirm.outputs.length)
-        message: qsTr("Deleted buses stop carrying what is routed into them, outputs using a deleted style are set to None, and deleted outputs release their buses.")
+        title: qsTr("Delete %n card(s)?", "", routeDeleteConfirm.styles.length + routeDeleteConfirm.outputs.length)
+        message: qsTr("Outputs using a deleted style are set to None, and deleted outputs release their buses.")
+                 + (routeDeleteConfirm.keptBuses > 0
+                    ? " " + qsTr("The selected buses are not deleted. You can delete a bus in Audio & Video.") : "")
         confirmLabel: qsTr("Delete")
         onConfirmed: {
             for (const r of routeDeleteConfirm.outputs) OutputListModel.removeOutput(r)
             for (const r of routeDeleteConfirm.styles) StyleListModel.removeStyle(r)
-            for (const r of routeDeleteConfirm.buses) BusListModel.deleteBus(r)   // each offers its own Undo
             routePicks.clear()
             routeDeleteConfirm.close()
         }

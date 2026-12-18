@@ -340,7 +340,10 @@ Result<void> PresentationEngine::PresentLive(const Presentation& content) {
     (void)runtime_.Close();
     auto open = runtime_.Open(content);
     if (!open.ok()) return open.error();
-    activeId_ = content.id;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        activeId_ = content.id;
+    }
     // Validate first: Compile checks lastIssues_ (this content's, not a stale
     // set from whatever ran before). Only hard errors abort go-live.
     auto issues = runtime_.Validate(validator_);
@@ -357,22 +360,21 @@ Result<void> PresentationEngine::PresentLive(const Presentation& content) {
     return Ok();
 }
 
-Result<void> PresentationEngine::SwapLiveContent(const Presentation& content) {
+Result<void> PresentationEngine::RebindLiveContent(const Presentation& content) {
     if (content.slides.empty())
         return Error::Make(Err::Presentation_NoSlides, "PresentationEngine",
                            "nothing to put on air");
 
-    OutputStyleSpec style;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        style = activeStyle_;
-    }
-    // Live -> Live replace: rebind raw pointer + navigator + recompile, then
-    // rebuild every scene — the state machine never leaves Live.
+    // Live -> Live replace: rebind raw pointer + navigator + recompile. The state
+    // machine never leaves Live.
     auto swapped = runtime_.SwapLive(content, *compiler_);
     if (!swapped.ok()) return swapped.error();
-    activeId_ = content.id;
-    return runtime_.RebuildScenes(*builder_, rendering::RenderEngine::Instance(), style);
+    std::string id = content.id;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        activeId_.swap(id);
+    }
+    return Ok();
 }
 
 Result<void> PresentationEngine::RebuildLiveScenes(rendering::RenderEngine& engine) {

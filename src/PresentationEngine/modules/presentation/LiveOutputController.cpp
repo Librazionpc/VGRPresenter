@@ -286,12 +286,10 @@ Result<void> LiveOutputController::StartFromSlides(std::string_view name,
     }
 
     std::lock_guard<std::mutex> lock(control_);
-    liveContent_ = std::move(content);
-    auto swap = pres.SwapLiveContent(liveContent_);
-    if (!swap.ok()) {
-        liveContent_ = presentation::Presentation{};
+    pres_ = &pres;
+    auto swap = ReplaceOnAir(std::move(content), render);
+    if (!swap.ok())
         return swap.error();
-    }
     ownsOnAirContent_.store(true);   // ours to re-write (see UpdateReadingSlide)
     lastCompiledCount_ = liveContent_.slides.size();
     lastRenderedScene_.clear();
@@ -471,7 +469,13 @@ Result<void> LiveOutputController::StopLiveTail() {
         pres_ = nullptr;
         boundPresentationId_.clear();
         lastCompiledCount_ = 0;
-        liveContent_ = presentation::Presentation{};   // the runtime no longer points here
+        if (toClose) {
+            auto hold = toClose->Runtime().LockContent();
+            toClose->Runtime().ReleaseSlides();
+            liveContent_ = presentation::Presentation{};
+        } else {
+            liveContent_ = presentation::Presentation{};
+        }
         lastRenderedScene_.clear();
         lastStyleRevision_ = 0;
         // OFF AIR: the interface thread's copy goes with it, or a surface would
@@ -500,9 +504,14 @@ void LiveOutputController::Loop(uint64_t generation) {
         (void)threading.SetCurrentThreadPriority(platform::OutputThreadPriority(threading));
     }
     auto& telemetry = settings::Telemetry::Instance();
+    auto& render = rendering::RenderEngine::Instance();
     auto last = std::chrono::steady_clock::now();
     double syncAccum = 0.0;
-    uint64_t styleRevision = pres_ ? pres_->Runtime().StyleRevision() : 0;
+    uint64_t styleRevision = 0;
+    {
+        std::lock_guard<std::mutex> lock(control_);
+        if (pres_) styleRevision = pres_->Runtime().StyleRevision();
+    }
     while (running_.load() && loopGeneration_.load() == generation) {
         const auto now = std::chrono::steady_clock::now();
         double dt = std::chrono::duration<double>(now - last).count();
@@ -510,11 +519,13 @@ void LiveOutputController::Loop(uint64_t generation) {
 
         ApplyPendingLiveContent();   // a whole new pick always wins over a page commit
 
-        if (pres_ && pres_->Runtime().StyleRevision() != styleRevision) {
-            styleRevision = pres_->Runtime().StyleRevision();
-            (void)pres_->Runtime().RebuildScenes(pres_->Builder(),
-                                                 rendering::RenderEngine::Instance(),
-                                                 pres_->ActiveOutputStyle());
+        {
+            // Under control_: a stop on the interface thread unbinds pres_ and closes the runtime.
+            std::lock_guard<std::mutex> lock(control_);
+            if (pres_ && pres_->Runtime().StyleRevision() != styleRevision) {
+                styleRevision = pres_->Runtime().StyleRevision();
+                (void)pres_->RebuildLiveScenes(render);
+            }
         }
 
         syncAccum += dt;
@@ -622,7 +633,31 @@ void LiveOutputController::OnAirPositionSnapshot(size_t& index, size_t& total) c
     total = onAirSnapshot_.size();
 }
 
+Result<void> LiveOutputController::ReplaceOnAir(presentation::Presentation next,
+                                                rendering::RenderEngine& render) {
+    // The runtime holds a pointer to liveContent_, so the move and the rebind are one step for anybody
+    // reading through it. `next` ends up holding whichever slides lost, and frees them after the lock.
+    {
+        auto hold = pres_->Runtime().LockContent();
+        std::swap(liveContent_, next);
+        auto bound = pres_->RebindLiveContent(liveContent_);
+        if (!bound.ok()) {
+            std::swap(liveContent_, next);
+            auto restored = pres_->RebindLiveContent(liveContent_);
+            if (restored.ok())
+                return bound.error();
+            pres_->Runtime().ReleaseSlides();
+            return Error::Make(Err::InvalidState, "LiveOutputController",
+                               bound.error().message + "; previous content restore failed: "
+                                   + restored.error().message);
+        }
+    }
+    return pres_->RebuildLiveScenes(render);
+}
+
 void LiveOutputController::ApplyPendingLiveContent() {
+    // Hoisted before control_ (plain singleton getter — lock-scope guard).
+    auto& render = rendering::RenderEngine::Instance();
     std::optional<presentation::Presentation> pending;
     {
         std::lock_guard<std::mutex> pendingLock(pendingContentMutex_);
@@ -636,17 +671,10 @@ void LiveOutputController::ApplyPendingLiveContent() {
     if (!running_.load() || !pres_)
         return;
 
-    // Keep the current presentation alive until the runtime has rebound to
-    // the new member contents; it stores a pointer to liveContent_.
-    presentation::Presentation previous = std::move(liveContent_);
-    liveContent_ = std::move(*pending);
-    auto swap = pres_->SwapLiveContent(liveContent_);
+    auto swap = ReplaceOnAir(std::move(*pending), render);
     if (!swap.ok()) {
-        liveContent_ = std::move(previous);
-        auto rollback = pres_->SwapLiveContent(liveContent_);
         Logger::Instance().Warning(
-            "LiveOutputController: queued live content replacement failed: " + swap.error().message
-                + (rollback.ok() ? "" : "; previous content restore failed: " + rollback.error().message),
+            "LiveOutputController: queued live content replacement failed: " + swap.error().message,
             "LiveOutputController");
         std::lock_guard<std::mutex> pendingLock(pendingContentMutex_);
         liveContentReplacementPending_.store(pendingLiveContent_.has_value());
@@ -674,6 +702,7 @@ void LiveOutputController::ApplyPendingLiveContent() {
 }
 
 Result<void> LiveOutputController::SyncWithDocument() {
+    auto& render = rendering::RenderEngine::Instance();
     // unique_lock (not lock_guard): the paused rebind below RELEASES the
     // controller lock while RebindPausedRuntime closes/re-opens the runtime.
     std::unique_lock<std::mutex> lock(control_);
@@ -691,7 +720,7 @@ Result<void> LiveOutputController::SyncWithDocument() {
             auto put = pres_->PutPresentation(snapshot);
             if (!put.ok()) return put.error();
             if (smIsLive()) {
-                auto swap = pres_->SwapLiveContent(snapshot);
+                auto swap = ReplaceOnAir(snapshot, render);
                 if (!swap.ok()) return swap.error();
             } else {
                 presentation::PresentationEngine* const target = pres_;
@@ -712,7 +741,7 @@ Result<void> LiveOutputController::SyncWithDocument() {
             auto put = pres_->PutPresentation(snapshot);
             if (!put.ok()) return put.error();
             if (smIsLive()) {
-                auto swap = pres_->SwapLiveContent(snapshot);
+                auto swap = ReplaceOnAir(snapshot, render);
                 if (!swap.ok()) return swap.error();
             } else {
                 auto compile = pres_->Compile(snapshot.id);

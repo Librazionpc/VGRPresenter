@@ -5,6 +5,7 @@
 #include "core/recovery/DocumentRecovery.hpp"
 #include "modules/bible/BibleStoreCache.hpp"
 #include "modules/search/SearchEngine.hpp"
+#include "modules/search/TextMatching.hpp"
 #include "platform/PlatformAccessor.hpp"
 
 #include <algorithm>
@@ -1419,7 +1420,8 @@ Result<std::vector<BibleSearchHit>> BibleEngine::Search(std::string_view query,
                                                         std::string_view bibleId,
                                                         std::string_view bookId,
                                                         int chapter,
-                                                        std::string_view divider) const {
+                                                        std::string_view divider,
+                                                        bool exactWords) const {
     const std::string joiner = divider.empty() ? std::string(":") : std::string(divider);
     std::vector<BibleSearchHit> hits;
     const auto inScope = [&](std::string_view hitBible, std::string_view hitBook, int hitChapter) {
@@ -1465,7 +1467,122 @@ Result<std::vector<BibleSearchHit>> BibleEngine::Search(std::string_view query,
         }
     }
 
-    // 2. Full-text search against actual verse content.
+    namespace textmatch = search::textmatch;
+    const auto listed = [&hits](const BibleSearchHit& hit) {
+        return std::any_of(hits.begin(), hits.end(), [&](const BibleSearchHit& h) {
+            return h.bibleId == hit.bibleId && h.bookId == hit.bookId
+                && h.chapter == hit.chapter && h.verse == hit.verse;
+        });
+    };
+
+    // 2. THE VERSES THAT SAY THE WORDS. Read from the text itself, every verse in scope: the index below answers with
+    // its best few dozen guesses, ranked by how often the words occur and how short the verse is, so the verse that
+    // actually says "came from the west" could miss the list altogether behind shorter ones that merely contain it.
+    // Ranked: the sentence; then the words in the order typed, closest together first; then in any order, closest
+    // first. Loose, a single word is left to the index (nothing to be close to), and the last word may still be half
+    // typed. Locked, whole words only, and only the sentence - or, when no verse says it, the words in order with at
+    // most two others between them.
+    const std::vector<std::string> words = textmatch::TokenizeWords(query);
+    if (!words.empty() && hits.empty() && (exactWords || words.size() > 1)) {
+        std::vector<std::pair<std::string, BiblePtr>> versions;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto& [id, b] : bibles_)
+                if (bibleId.empty() || id == bibleId) versions.emplace_back(id, b);
+        }
+        std::vector<std::string> distinct;
+        for (const std::string& w : words)
+            if (std::find(distinct.begin(), distinct.end(), w) == distinct.end()) distinct.push_back(w);
+        const std::string& last = words.back();
+        const auto matches = [&](std::string_view word, const std::string& term) {
+            if (textmatch::WordIs(word, term)) return true;
+            return !exactWords && term == last && word.size() > term.size()
+                && word.compare(0, term.size(), term) == 0;
+        };
+        struct Said {
+            int tier;       // 0 the sentence, 1 in order, 2 any order
+            size_t span;    // words from the first typed word to the last
+            const std::string* bible;
+            const BibleVerse* verse;
+        };
+        std::vector<Said> said;
+        std::string hay;
+        std::vector<std::string_view> spans;
+        std::vector<int> have(distinct.size(), 0);
+        for (const auto& [id, version] : versions) {
+            for (const BibleVerse& v : version->verses) {
+                if (!inScope(id, v.bookId, v.chapter)) continue;
+                textmatch::FoldLowerInto(v.text, hay);
+                const bool all = std::all_of(distinct.begin(), distinct.end(), [&](const std::string& term) {
+                    const textmatch::TermPresence seen = textmatch::PresenceOf(hay, term);
+                    return seen.whole || (!exactWords && term == last && seen.start);
+                });
+                if (!all) continue;
+                if (textmatch::ContainsPhrase(hay, words, nullptr, exactWords)) {
+                    said.push_back({0, words.size(), &id, &v});
+                    continue;
+                }
+                spans.clear();
+                const std::string_view whole(hay);
+                textmatch::AppendWordSpans(&whole, 1, spans);
+                size_t inOrder = 0;
+                for (size_t s = 0; s < spans.size(); ++s) {
+                    if (!matches(spans[s], words[0])) continue;
+                    size_t end = s, k = 1;
+                    for (size_t w = s + 1; w < spans.size() && k < words.size(); ++w)
+                        if (matches(spans[w], words[k])) { ++k; end = w; }
+                    if (k < words.size()) continue;
+                    if (inOrder == 0 || end - s + 1 < inOrder) inOrder = end - s + 1;
+                }
+                if (inOrder != 0) {
+                    said.push_back({1, inOrder, &id, &v});
+                    continue;
+                }
+                if (exactWords) continue;
+                std::fill(have.begin(), have.end(), 0);
+                size_t best = 0, covered = 0, left = 0;
+                for (size_t right = 0; right < spans.size(); ++right) {
+                    for (size_t d = 0; d < distinct.size(); ++d)
+                        if (matches(spans[right], distinct[d]) && have[d]++ == 0) ++covered;
+                    while (covered == distinct.size()) {
+                        const size_t span = right - left + 1;
+                        if (best == 0 || span < best) best = span;
+                        for (size_t d = 0; d < distinct.size(); ++d)
+                            if (matches(spans[left], distinct[d]) && --have[d] == 0) --covered;
+                        ++left;
+                    }
+                }
+                if (best != 0) said.push_back({2, best, &id, &v});
+            }
+        }
+        if (exactWords) {
+            const bool sentence = std::any_of(said.begin(), said.end(), [](const Said& s) { return s.tier == 0; });
+            said.erase(std::remove_if(said.begin(), said.end(), [&](const Said& s) {
+                return sentence ? s.tier != 0 : s.span > words.size() + 2;
+            }), said.end());
+        }
+        // (stable: equals keep the order of the Bible)
+        std::stable_sort(said.begin(), said.end(), [](const Said& a, const Said& b) {
+            if (a.tier != b.tier) return a.tier < b.tier;
+            return a.span < b.span;
+        });
+        constexpr size_t kMostSaid = 200;
+        if (said.size() > kMostSaid) said.resize(kMostSaid);
+        for (const Said& s : said) {
+            BibleSearchHit hit;
+            hit.bibleId = *s.bible;
+            hit.bookId = s.verse->bookId;
+            hit.chapter = s.verse->chapter;
+            hit.verse = s.verse->verse;
+            hit.reference = std::format("{} {}{}{}", hit.bookId, hit.chapter, joiner, hit.verse);
+            hit.snippet = s.verse->text;
+            hit.score = 1000.0 - 250.0 * s.tier - static_cast<double>(std::min<size_t>(s.span, 200));
+            hits.push_back(std::move(hit));
+        }
+    }
+
+    // 3. The index's looser matches (typos, completions) come after all of that. Locked, there are none.
+    const size_t ahead = hits.size();
     auto& search = search::SearchEngine::Instance();
     search::SearchFilter filter;
     filter.type = "bible";
@@ -1474,7 +1591,9 @@ Result<std::vector<BibleSearchHit>> BibleEngine::Search(std::string_view query,
         filter.idPrefix = std::format("bible:{}:{}:", bibleId, bookId);
         if (chapter > 0) filter.idPrefix += std::format("{}:", chapter);
     }
-    if (auto results = search.Search(query, filter, 50); results.ok()) {
+    if (auto results = exactWords ? Result<std::vector<search::SearchResult>>(std::vector<search::SearchResult>{})
+                                  : search.Search(query, filter, 50);
+        results.ok()) {
         for (const auto& r : results.value()) {
             // Document id: bible:<bible>:<book>:<chapter>:<verse>
             size_t p1 = r.documentId.find(':');
@@ -1496,19 +1615,12 @@ Result<std::vector<BibleSearchHit>> BibleEngine::Search(std::string_view query,
             // scope honest when only a book was named, or no bible id was.)
             if (!inScope(hit.bibleId, hit.bookId, hit.chapter))
                 continue;
-            // Deduplicate against reference hits.
-            bool dup = false;
-            for (const auto& h : hits)
-                if (h.bibleId == hit.bibleId && h.bookId == hit.bookId &&
-                    h.chapter == hit.chapter && h.verse == hit.verse)
-                    dup = true;
-            if (!dup) hits.push_back(std::move(hit));
+            if (!listed(hit)) hits.push_back(std::move(hit));
         }
     }
 
-    std::stable_sort(hits.begin(), hits.end(), [](const BibleSearchHit& a, const BibleSearchHit& b) {
-        return a.score > b.score;
-    });
+    std::stable_sort(hits.begin() + static_cast<std::ptrdiff_t>(ahead), hits.end(),
+                     [](const BibleSearchHit& a, const BibleSearchHit& b) { return a.score > b.score; });
     (void)EventBus::Instance().Publish(
         events::BibleSearchCompleted{std::string(query), hits.size()});
     return hits;

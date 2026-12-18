@@ -61,10 +61,10 @@ QtObject {
         Deps.on(root.rev)
         if (root.sourceMode)
             return root.sourceKind === "video" ? root.sourceRow : -1
-        if (root.busRow < 0 || root.busType === "audio")
+        if (root.busRow < 0)
             return -1
-        const list = root.bus.routedVideoSources
-        return list && list.length > 0 ? list[0] : -1
+        Deps.on(SourceHealth.rev)
+        return SourceHealth.videoRow(root.bus)
     }
     readonly property var videoSource: root.videoSourceIndex >= 0
         ? VideoSourceListModel.getSource(root.videoSourceIndex) : ({})
@@ -76,7 +76,8 @@ QtObject {
     readonly property bool previewing: {
         Deps.on(root.rev)
         Deps.on(LiveOutputService.inputRev)
-        return root.videoLabel !== "" && LiveOutputService.cardPreviews.indexOf(root.videoLabel) >= 0
+        return root.videoLabel !== "" && (LiveOutputService.inputLabel === root.videoLabel
+            || LiveOutputService.cardPreviews.indexOf(root.videoLabel) >= 0)
     }
 
     readonly property bool producing: {

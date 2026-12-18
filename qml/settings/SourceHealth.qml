@@ -90,6 +90,36 @@ QtObject {
         return starved ? "starved" : "offline"
     }
 
+    // WHICH OF A BUS'S VIDEO SOURCES IS ITS PICTURE: a row of VideoSourceListModel, or -1. The card, the centre
+    // preview, the click that opens a preview and the take all ask here, so they cannot show different sources.
+    // In order: the one on air, the one already previewing, the first one that is there, the first one.
+    function videoRow(data) {
+        if (!data || String(data.type || "audio").toLowerCase() === "audio")
+            return -1
+        let best = -1
+        let bestRank = 99
+        for (const r of (data.routedVideoSources || [])) {
+            const v = VideoSourceListModel.getSource(r)
+            const label = v && v.sublabel !== undefined ? String(v.sublabel).trim() : ""
+            const kind = v && v.kind !== undefined ? String(v.kind) : ""
+            if (label === "" || ["camera", "screen", "ndi", "media"].indexOf(kind) < 0)
+                continue
+            let rank = 3
+            if (kind === "media" ? (LiveOutputService.mediaOnAir && LiveOutputService.mediaPath === label)
+                                 : LiveOutputService.inputLabel === label)
+                rank = 0
+            else if (kind !== "media" && LiveOutputService.cardPreviews.indexOf(label) >= 0)
+                rank = 1
+            else if (LiveOutputService.inputHealthy(label, kind))
+                rank = 2
+            if (rank < bestRank) {
+                best = r
+                bestRank = rank
+            }
+        }
+        return best
+    }
+
     function color(status) {
         return status === "connected" ? Theme.success
              : status === "offline" || status === "starved" ? Theme.warning

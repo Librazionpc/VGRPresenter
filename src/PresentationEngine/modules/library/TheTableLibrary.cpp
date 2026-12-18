@@ -78,6 +78,23 @@ bool MightHaveWord(const std::array<uint64_t, N>& bloom, std::string_view word) 
     return true;
 }
 
+// A paragraph's words, into its sermon's summary: "God's" as both "gods" and "god" (see textmatch::kPossessive).
+template <size_t N>
+void AddTextToBloom(std::array<uint64_t, N>& bloom, std::string_view text) {
+    std::string folded;
+    textmatch::FoldLowerInto(text, folded);
+    const std::string_view whole(folded);
+    std::vector<std::string_view> words;
+    textmatch::AppendWordSpans(&whole, 1, words);
+    for (std::string_view word : words) {
+        if (word.back() == textmatch::kPossessive) {
+            word.remove_suffix(1);
+            if (word.size() > 1) AddWordBloom(bloom, word.substr(0, word.size() - 1));
+        }
+        if (!word.empty()) AddWordBloom(bloom, word);
+    }
+}
+
 // HOW TIGHTLY A PARAGRAPH SAYS WHAT WAS TYPED. The length, in WORDS, of the shortest stretch of `words` that holds the
 // query's terms IN THE ORDER TYPED (other words may sit between them) — "i preach what paul preach" in "…if I preach to you
 // just what Paul preached…" is 8 words. When no stretch has them in order, the shortest stretch holding every term in any
@@ -87,7 +104,7 @@ bool MightHaveWord(const std::array<uint64_t, N>& bloom, std::string_view word) 
 size_t TightSpan(const std::vector<std::string_view>& words, const std::vector<std::string>& terms, bool whole) {
     if (terms.size() < 2 || words.empty()) return 0;
     const auto matches = [whole](std::string_view w, const std::string& t) {
-        return whole ? w == t : (w.size() >= t.size() && w.compare(0, t.size(), t) == 0);
+        return whole ? textmatch::WordIs(w, t) : (w.size() >= t.size() && w.compare(0, t.size(), t) == 0);
     };
     size_t best = 0;
     for (size_t s = 0; s < words.size(); ++s) {   // in the order typed: the earliest next word each time is the tightest
@@ -134,24 +151,23 @@ size_t NearPhrasePosition(std::string_view text, const std::vector<std::string>&
     std::vector<size_t> starts;
     for (size_t i = 0; i < text.size();) {
         const unsigned char c = static_cast<unsigned char>(text[i]);
-        if (!std::isalnum(c) && c < 0x80) { ++i; continue; }
+        if (!textmatch::IsWordByte(c)) { ++i; continue; }
         const size_t start = i++;
         while (i < text.size()) {
-            const unsigned char next = static_cast<unsigned char>(text[i]);
-            if (!std::isalnum(next) && next < 0x80) break;
+            if (!textmatch::IsWordByte(static_cast<unsigned char>(text[i]))) break;
             ++i;
         }
         words.emplace_back(text.substr(start, i - start));
         starts.push_back(start);
     }
     for (size_t start = 0; start < words.size(); ++start) {
-        if (words[start] != terms.front()) continue;
+        if (!textmatch::WordIs(words[start], terms.front())) continue;
         size_t pos = start;
         bool matched = true;
         for (size_t t = 1; t < terms.size(); ++t) {
             size_t next = pos + 1;
             while (next < words.size() && next <= pos + maxGapWords + 1
-                   && words[next] != terms[t]) ++next;
+                   && !textmatch::WordIs(words[next], terms[t])) ++next;
             if (next >= words.size() || next > pos + maxGapWords + 1) {
                 matched = false;
                 break;
@@ -1728,7 +1744,7 @@ struct TextBlob {
 namespace tcache {
 constexpr char kMagic[8] = { 'B', 'P', 'S', 'T', 'C', 'H', '0', '1' };
 constexpr char kEnd[8] = { 'B', 'P', 'S', 'T', 'E', 'N', 'D', '0' };
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 4;   // 4: the lowercase copy, the word list and the blooms are in search form (textmatch::FoldLower)
 constexpr size_t kKeyBytes = 8 + 4 + 8 + 8 + 8 + 8 + 8 + 8 + 8;   // magic version size mtime text lower payload hash end
 
 inline uint64_t Hash(const uint8_t* bytes, size_t n) {
@@ -2128,7 +2144,7 @@ Result<void> TheTableLibrary::Load() {
                                 // no second read of the file). Same offsets as the text: uppercase keeps its length.
                                 if (lowerOut && !lowerFailed) {
                                     const auto lowStart = std::chrono::steady_clock::now();
-                                    const std::string low = Lower(chunk);
+                                    const std::string low = textmatch::FoldLower(chunk);
                                     const auto lw = lowerOut->Write(
                                         reinterpret_cast<const uint8_t*>(low.data()), low.size());
                                     lowerCopyUs += traceUs(lowStart, std::chrono::steady_clock::now());
@@ -2716,8 +2732,7 @@ Result<size_t> TheTableLibrary::IndexWithSearchEngine(const std::atomic<bool>* c
             doc.id = TheTableDocId(book.id, ch.number);
             WordBloom bloom{};
             for (const TheTableVerse& verse : ch.verses)
-                for (const std::string& word : textmatch::TokenizeWords(verse.text))
-                    AddWordBloom(bloom, word);
+                AddTextToBloom(bloom, verse.text);
             exactWordBlooms.emplace(doc.id, bloom);
             doc.type = "table";
             doc.title = ch.title;
@@ -2760,10 +2775,11 @@ struct TermHash {
     size_t operator()(std::string_view s) const noexcept { return std::hash<std::string_view>{}(s); }
 };
 void LowerTerms(std::string_view text, std::string& lowered, std::vector<std::string_view>& terms) {
-    lowered.clear();
-    lowered.reserve(text.size());
-    for (unsigned char c : text)
-        lowered.push_back((std::isalnum(c) || c >= 0x80) ? static_cast<char>(std::tolower(c)) : static_cast<char>(0));
+    textmatch::FoldLowerInto(text, lowered);
+    for (char& c : lowered) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (!std::isalnum(u) && u < 0x80) c = static_cast<char>(0);
+    }
     terms.clear();
     size_t i = 0;
     while (i < lowered.size()) {
@@ -2833,8 +2849,7 @@ Result<size_t> TheTableLibrary::IndexVocabularyWithSearchEngine(const std::atomi
                 return indexed;
             WordBloom bloom{};
             for (const TheTableVerse& verse : ch.verses)
-                for (const std::string& word : textmatch::TokenizeWords(verse.text))
-                    AddWordBloom(bloom, word);
+                AddTextToBloom(bloom, verse.text);
             blooms.emplace(TheTableDocId(book.id, ch.number), bloom);
             // This sermon's distinct words (its title and every paragraph), each counted once toward the word's
             // document count — the same words the document index would have posted it under.
@@ -3031,7 +3046,7 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
     // sermons that have it — the old 3-char floor silently dropped half of English).
     std::vector<std::string> terms;
     std::string cur;
-    for (char c : Lower(std::string(query))) {
+    for (char c : textmatch::FoldLower(query)) {
         if (std::isalnum(static_cast<unsigned char>(c))) {
             cur.push_back(c);
         } else if (!cur.empty()) {
@@ -3056,6 +3071,7 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
     }
 
     std::vector<std::string> bonusWords;
+    std::unordered_map<std::string, std::string> replacedBy;   // a term as typed -> what is searched for instead
     auto resolved = search::SearchEngine::Instance().ResolveTermsWithSplits(terms, !exactWords);
     const auto traceResolveEnd = std::chrono::steady_clock::now();
     if (cancelled && cancelled())
@@ -3069,8 +3085,12 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
         fixed.reserve(terms.size() + 1);
         for (size_t i = 0; i < terms.size(); ++i) {
             const std::string& r = resolved.value()[i].term;
-            const bool applyCorrection = !exactWords || resolved.value()[i].weight < 1.0;
+            // Locked, only a word the library does not have at all may be put right: a real word that merely
+            // looks like a commoner one ("wept" / "west") is what was asked for.
+            const bool applyCorrection = !exactWords
+                || (resolved.value()[i].weight < 1.0 && !resolved.value()[i].known);
             const std::string& chosen = (applyCorrection && !r.empty()) ? r : terms[i];
+            if (chosen != terms[i]) replacedBy[terms[i]] = chosen;
             std::istringstream ins(chosen);
             std::string part;
             while (ins >> part) fixed.push_back(part);
@@ -3080,14 +3100,46 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
         }
         terms = std::move(fixed);
     }
+    // THE SENTENCE AS TYPED. `terms` is what a paragraph must contain (each word once, nothing shorter than two
+    // letters); whether it SAYS the sentence is asked of every word in order: "the man of the hour" keeps both "the"s,
+    // "I don't know" keeps its "i" and its "t".
+    std::vector<std::string> phraseTerms;
+    for (const std::string& word : textmatch::TokenizeWords(query)) {
+        const auto it = replacedBy.find(word);
+        if (it == replacedBy.end()) {
+            phraseTerms.push_back(word);
+            continue;
+        }
+        std::istringstream ins(it->second);
+        std::string part;
+        while (ins >> part) phraseTerms.push_back(part);
+    }
+    if (phraseTerms.empty()) phraseTerms = terms;
+    // Where each word of the sentence sits in `terms` (the paragraph bitmasks are indexed by that), -1 = not masked.
+    std::vector<int> phraseBit(phraseTerms.size(), -1);
+    for (size_t j = 0; j < phraseTerms.size(); ++j) {
+        const auto it = std::find(terms.begin(), terms.end(), phraseTerms[j]);
+        if (it != terms.end() && it - terms.begin() < 32) phraseBit[j] = static_cast<int>(it - terms.begin());
+    }
 
     const bool codeShaped = [&query] {
         bool digits = false;
+        size_t letters = 0;   // in the token in hand, while it has no digit: "144000 of them" is words, not a code
+        bool digitInToken = false;
         for (char c : query) {
-            if (std::isdigit(static_cast<unsigned char>(c))) digits = true;
-            else if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == ' '))
+            if (c == ' ') {
+                if (!digitInToken && letters > 1) return false;
+                letters = 0;
+                digitInToken = false;
+            } else if (std::isdigit(static_cast<unsigned char>(c))) {
+                digits = digitInToken = true;
+            } else if (std::isalpha(static_cast<unsigned char>(c))) {
+                ++letters;
+            } else if (c != '-') {
                 return false;
+            }
         }
+        if (!digitInToken && letters > 1) return false;
         return digits;
     }();
     struct CodeCand { const TheTableBook* b; const TheTableChapter* ch; int score; };
@@ -3184,6 +3236,7 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
             }
             std::vector<TheTableSearchHit> out;
             out.reserve(std::min(limit, codeHits.size()));
+            // (a number with no dash that is no sermon's code - "144000" - is something said IN a sermon: read on)
             for (const CodeCand& c : codeHits) {
                 if (c.ch->verses.empty()) continue;
                 TheTableSearchHit hit;
@@ -3198,7 +3251,8 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
                 out.push_back(std::move(hit));
                 if (out.size() >= limit) break;
             }
-            return out;
+            if (!out.empty() || dash)
+                return out;
         }
     }
 
@@ -3235,6 +3289,9 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
 
     struct Acc { const TheTableVerse* v; const TheTableBook* b; const TheTableChapter* ch; int score; bool spanned; bool phrase; int run; int sermonRank; };
     std::vector<Acc> hits;
+    // Locked, the first pass over the library asks only "who says the whole sentence?" - one look at each paragraph,
+    // no word counting. The pass that scores stretches of the sentence runs only when nobody does.
+    bool sentenceOnly = exactWords && phraseTerms.size() > 1;
     auto scanChapter = [&](const TheTableBook& book, const TheTableChapter& ch, int sermonRank) {
         // The lowercase text of THIS sermon only, dropped when the scan of it ends. It used to be kept for every
         // sermon after the first search (a second copy of the whole library: ~100 MB resident for good); lowercasing
@@ -3255,7 +3312,7 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
             if (!verse.lower.empty()) {
                 hay.push_back(verse.lower.view());
             } else {
-                owned.push_back(Lower(verse.text));
+                owned.push_back(textmatch::FoldLower(verse.text));
                 hay.push_back(owned.back());
             }
         }
@@ -3273,6 +3330,33 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
             textmatch::AppendWordSpans(spanSegs, pair ? 2 : 1, spans);
             spansKey = key;
         };
+        if (sentenceOnly) {
+            constexpr size_t kSeam = 512;   // how much of each side of a paragraph break a sentence can reach into
+            std::string seam;
+            for (size_t i = 0; i < n; ++i) {
+                if ((i & 0x3Fu) == 0 && cancelled && cancelled())
+                    return;
+                const int run = int(phraseTerms.size());
+                if (ContainsPhrase(hay[i], phraseTerms, nullptr, true)) {
+                    fillSpans(i, false);
+                    hits.push_back({&ch.verses[i], &book, &ch,
+                                    1500 + 2 * int(terms.size())
+                                        + TightBonus(TightSpan(spans, phraseTerms, true), phraseTerms.size()),
+                                    false, true, run, sermonRank});
+                    continue;
+                }
+                if (i + 1 >= n || ContainsPhrase(hay[i + 1], phraseTerms, nullptr, true))
+                    continue;
+                const std::string_view before = hay[i].substr(hay[i].size() - std::min(kSeam, hay[i].size()));
+                seam.assign(before);
+                seam += ' ';
+                seam += hay[i + 1].substr(0, kSeam);
+                if (ContainsPhrase(seam, phraseTerms, nullptr, true))
+                    hits.push_back({&ch.verses[i], &book, &ch, 500 + 2 * int(terms.size()),
+                                    true, true, run, sermonRank});
+            }
+            return;
+        }
         std::vector<unsigned> bm(n, 0u);   // per-paragraph term-hit bitmask (substring)
         std::vector<unsigned> wm(n, 0u);   // of those, whole-word hits
         for (size_t i = 0; i < n; ++i) {
@@ -3330,20 +3414,20 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
         const bool phraseWhole = exactWords;
         const auto bitsOf = [](unsigned m) { int c = 0; for (; m; m &= m - 1) ++c; return c; };
         if (exactWords) {
-            const size_t floorRun = terms.size() > 1 ? 2 : 1;
+            const size_t floorRun = phraseTerms.size() > 1 ? 2 : 1;
+            const size_t floorBits = terms.size() > 1 ? 2 : 1;
             constexpr size_t kMaxGapWords = 2;
             const auto longestRun = [&](const std::vector<std::string_view>& words, int& outRun,
                                         size_t minK = 1, unsigned present = 0xFFFFFFFFu) {
                 outRun = 0;
-                if (minK > terms.size()) return;
-                for (size_t k = terms.size(); k >= std::max(floorRun, minK); --k)
-                    for (size_t s = 0; s + k <= terms.size(); ++s) {
-                        if (s < 32) {   // (a window past the 32-term bitmask is tested unmasked)
-                            const unsigned need =
-                                (k >= 32 ? 0xFFFFFFFFu : ((1u << k) - 1u)) << s;
-                            if ((present & need) != need) continue;   // a term of this window is absent
-                        }
-                        if (textmatch::ContainsTermRunWords(words, terms, s, k, kMaxGapWords)) {
+                if (minK > phraseTerms.size()) return;
+                for (size_t k = phraseTerms.size(); k >= std::max(floorRun, minK); --k)
+                    for (size_t s = 0; s + k <= phraseTerms.size(); ++s) {
+                        unsigned need = 0;   // (a word with no bit — "i", or one past the 32nd — is tested unmasked)
+                        for (size_t j = s; j < s + k; ++j)
+                            if (phraseBit[j] >= 0) need |= 1u << phraseBit[j];
+                        if ((present & need) != need) continue;   // a term of this window is absent
+                        if (textmatch::ContainsTermRunWords(words, phraseTerms, s, k, kMaxGapWords)) {
                             outRun = int(k);
                             return;
                         }
@@ -3351,9 +3435,9 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
             };
             std::vector<int> runOf(n, 0);
             for (size_t i = 0; i < n; ++i) {
-                if (size_t(bitsOf(bm[i])) < floorRun)
+                if (size_t(bitsOf(bm[i])) < floorBits)
                     continue;
-                if (terms.size() == 1) {
+                if (phraseTerms.size() == 1) {
                     runOf[i] = 1;
                 } else {
                     fillSpans(i, false);
@@ -3361,19 +3445,20 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
                 }
                 if (size_t(runOf[i]) < floorRun)
                     continue;
-                const bool exactPhrase = ContainsPhrase(hay[i], terms, nullptr, true);
+                const bool exactPhrase = ContainsPhrase(hay[i], phraseTerms, nullptr, true);
                 // (`spans` still holds this paragraph's words from the run test above)
-                const int tight = terms.size() > 1 ? TightBonus(TightSpan(spans, terms, true), terms.size()) : 0;
+                const int tight = phraseTerms.size() > 1
+                    ? TightBonus(TightSpan(spans, phraseTerms, true), phraseTerms.size()) : 0;
                 hits.push_back({&ch.verses[i], &book, &ch,
                                 1000 + quality(bm[i], wm[i]) + tight
-                                    + (size_t(runOf[i]) == terms.size() ? 500 : 0)
+                                    + (size_t(runOf[i]) == phraseTerms.size() ? 500 : 0)
                                     + 20 * bonusOf(i, n),
                                 false, exactPhrase, runOf[i], sermonRank});
             }
-            const bool pairPhase = terms.size() > 1;
+            const bool pairPhase = phraseTerms.size() > 1;
             for (size_t i = 0; pairPhase && i + 1 < n; ++i) {
                 const unsigned pair = bm[i] | bm[i + 1];
-                if (size_t(bitsOf(pair)) < floorRun)
+                if (size_t(bitsOf(pair)) < floorBits)
                     continue;
                 // (a pair whose halves already qualify alone was pushed above —
                 // only a spread-out match that BEATS both halves lands here)
@@ -3386,7 +3471,7 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
                     continue;
                 int run = 0;
                 const size_t need = size_t(std::max(runOf[i], runOf[i + 1])) + 1;
-                if (need > terms.size())
+                if (need > phraseTerms.size())
                     continue;
                 fillSpans(i, true);   // the pair's words, in one reused scratch
                 longestRun(spans, run, need, pair);
@@ -3399,23 +3484,24 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
                 std::string joined(hay[i]);
                 joined += ' ';
                 joined += hay[i + 1];
-                const bool exactPhrase = ContainsPhrase(joined, terms, nullptr, true);
+                const bool exactPhrase = ContainsPhrase(joined, phraseTerms, nullptr, true);
                 hits.push_back({&ch.verses[i], &book, &ch,
                                 quality(pair, wm[i] | wm[i + 1])
-                                    + (size_t(run) == terms.size() ? 500 : 0)
+                                    + (size_t(run) == phraseTerms.size() ? 500 : 0)
                                     + 20 * bonusOf(i, i + 1),
                                 true, exactPhrase, run, sermonRank});
             }
         } else {
             for (size_t i = 0; i < n; ++i)
                 if (bm[i] == all) {
-                    if (terms.size() > 1)
+                    if (phraseTerms.size() > 1)
                         fillSpans(i, false);
-                    const bool phrase = ContainsPhrase(hay[i], terms, nullptr, phraseWhole);
-                    const bool near = terms.size() > 1
-                        ? textmatch::ContainsNearPhraseWords(spans, terms, 2)
+                    const bool phrase = ContainsPhrase(hay[i], phraseTerms, nullptr, phraseWhole);
+                    const bool near = phraseTerms.size() > 1
+                        ? textmatch::ContainsNearPhraseWords(spans, phraseTerms, 2)
                         : phrase;
-                    const int tight = terms.size() > 1 ? TightBonus(TightSpan(spans, terms, false), terms.size()) : 0;
+                    const int tight = phraseTerms.size() > 1
+                        ? TightBonus(TightSpan(spans, phraseTerms, false), phraseTerms.size()) : 0;
                     hits.push_back({&ch.verses[i], &book, &ch,
                                     1000 + quality(bm[i], wm[i]) + tight
                                         + (phrase ? 500 : (near ? 300 : 0))
@@ -3431,8 +3517,8 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
                     std::string joined(hay[i]);
                     joined += ' ';
                     joined += hay[i + 1];
-                    const bool phrase = ContainsPhrase(joined, terms, nullptr, phraseWhole);
-                    const bool near = ContainsNearPhrase(joined, terms, 2);
+                    const bool phrase = ContainsPhrase(joined, phraseTerms, nullptr, phraseWhole);
+                    const bool near = ContainsNearPhrase(joined, phraseTerms, 2);
                     hits.push_back({&ch.verses[i], &book, &ch,
                                     quality(pair, wm[i] | wm[i + 1])
                                         + (phrase ? 500 : (near ? 300 : 0))
@@ -3443,31 +3529,40 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
             }
         }
     };
-    int rank = 0;
-    for (const TheTableBook& book : books_) {
-        for (const TheTableChapter& ch : book.chapters) {
-            if (cancelled && cancelled())
-                return std::vector<TheTableSearchHit>{};
-            bool skip = !inScope(book, ch);
-            if (skip) {
-                ++rank;   // the sermon-level tiebreak counts every sermon, scoped or not
-                continue;
-            }
-            if (exactWords && exactWordBloomsReady_) {
-                const auto bloom = exactWordBlooms_.find(TheTableDocId(book.id, ch.number));
-                if (bloom != exactWordBlooms_.end()) {
-                    skip = std::any_of(terms.begin(), terms.end(), [&](const std::string& term) {
-                        return !MightHaveWord(bloom->second, term);
-                    });
+    for (;;) {
+        int rank = 0;
+        for (const TheTableBook& book : books_) {
+            for (const TheTableChapter& ch : book.chapters) {
+                if (cancelled && cancelled())
+                    return std::vector<TheTableSearchHit>{};
+                bool skip = !inScope(book, ch);
+                if (skip) {
+                    ++rank;   // the sermon-level tiebreak counts every sermon, scoped or not
+                    continue;
                 }
+                if (exactWords && exactWordBloomsReady_) {
+                    const auto bloom = exactWordBlooms_.find(TheTableDocId(book.id, ch.number));
+                    if (bloom != exactWordBlooms_.end()) {
+                        skip = std::any_of(terms.begin(), terms.end(), [&](const std::string& term) {
+                            return !MightHaveWord(bloom->second, term);
+                        });
+                    }
+                }
+                if (!skip) scanChapter(book, ch, rank);
+                ++rank;
             }
-            if (!skip) scanChapter(book, ch, rank);
-            ++rank;
         }
+        if (!sentenceOnly || !hits.empty())
+            break;
+        sentenceOnly = false;   // nobody says it whole: now score the stretches
     }
     if (cancelled && cancelled())
         return std::vector<TheTableSearchHit>{};
     const auto traceScanEnd = std::chrono::steady_clock::now();
+    // Locked, and the sentence is in the library: that is the answer. Paragraphs holding only a stretch of it (its
+    // last two words, say) are offered only when nothing says the whole of it.
+    if (exactWords && std::any_of(hits.begin(), hits.end(), [](const Acc& h) { return h.phrase; }))
+        hits.erase(std::remove_if(hits.begin(), hits.end(), [](const Acc& h) { return !h.phrase; }), hits.end());
     std::stable_sort(hits.begin(), hits.end(), [](const Acc& a, const Acc& b) {
         if (a.phrase != b.phrase) return a.phrase;
         if (a.run != b.run) return a.run > b.run;    // THE SENTENCE, then the next combination
@@ -3515,10 +3610,10 @@ Result<std::vector<TheTableSearchHit>> TheTableLibrary::Search(std::string_view 
                 s.fullText += "\n\n" + std::next(verse)->text;
         }
         {
-            const std::string low = Lower(h.v->text);
+            const std::string low = textmatch::FoldLower(h.v->text);
             size_t anchor = std::string::npos;
-            if (!(ContainsPhrase(low, terms, &anchor) && anchor != std::string::npos))
-                anchor = NearPhrasePosition(low, terms, 2);
+            if (!(ContainsPhrase(low, phraseTerms, &anchor) && anchor != std::string::npos))
+                anchor = NearPhrasePosition(low, phraseTerms, 2);
             if (anchor == std::string::npos) {
                 anchor = std::string::npos;
                 for (const auto& t : terms) {

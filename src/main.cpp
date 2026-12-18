@@ -1464,6 +1464,15 @@ int main(int argc, char *argv[])
         QStringLiteral("SelfTestCapture"),
         QVariant(qEnvironmentVariableIsSet("VGR_CAPTURE_TEST")
                  && qEnvironmentVariableIsSet("VGR_SELFTEST")));
+    // The Media > Buses list: 1 = add a bus, 2 = after a restart, take it off again, 3 = the same remove-only rule on
+    // Settings · Routing (run_bus_list_test.sh). 0 = off.
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("SelfTestBusList"),
+        QVariant(qEnvironmentVariableIsSet("VGR_SELFTEST") ? qEnvironmentVariableIntValue("VGR_BUSLIST_TEST") : 0));
+    // ...and the id of the bus it works on. Run 2 must take off the bus run 1 added, never one of the operator's own.
+    bool busListIdSet = false;
+    const int busListId = qEnvironmentVariableIntValue("VGR_BUSLIST_ID", &busListIdSet);
+    engine.rootContext()->setContextProperty(QStringLiteral("SelfTestBusListId"), busListIdSet ? busListId : -1);
     // Media > Buses end to end: preview, take, go live, New bus, with a screenshot per step (run_bus_flow_test.sh).
     engine.rootContext()->setContextProperty(
         QStringLiteral("SelfTestBusFlow"),

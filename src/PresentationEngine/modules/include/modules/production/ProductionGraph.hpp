@@ -41,6 +41,9 @@ inline const std::set<std::string> &SoundTargetsOf(const GraphSnapshot &snap, st
     return wired == snap.edges.end() ? kNone : wired->second;
 }
 
+// Safe to call from any thread: every public call takes mutex_. The app writes it from the interface thread (connecting
+// a source to a bus) and the engine worker (that source's sound settings) at the same moment. The lock is per call and
+// never held between them, so an edit window another thread opened does not block this one.
 class ProductionGraph {
 public:
     // --- Node management ---
@@ -142,12 +145,9 @@ public:
     Result<void> BeginEdit();
     Result<void> CommitEdit();
     void RollbackEdit();
-    bool InEdit() const { return inEdit_; }
-
-    // Internal state access for the planner/engine.
-    const std::map<std::string, NodeInfo, std::less<>>& Nodes() const { return nodes_; }
-    const std::map<std::string, std::set<std::string>, std::less<>>& Edges() const {
-        return edges_;
+    bool InEdit() const {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        return inEdit_;
     }
 
     // The last committed state, safe to read from any thread. Null until the first
@@ -187,6 +187,8 @@ private:
 
     std::function<void(json::Value)> saver_;   // auto-save sink (engine wires the DB)
 
+    mutable std::recursive_mutex mutex_;       // guards everything above (recursive: public calls use each other)
+    // Its own lock, so the audio thread reading the published state never waits for an edit.
     mutable std::mutex snapshotMutex_;         // guards published_ only
     std::shared_ptr<const GraphSnapshot> published_;
 };
