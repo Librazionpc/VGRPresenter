@@ -29,6 +29,10 @@ in the middle of a service.
 - **Speaker Ref and Search History.** The list called History is now **Speaker Ref**. Under it, **Search History** keeps
   what you searched for in that tab: pick a day and a time, click a search to run it again, or press ✕ to remove it.
 
+- **Normal and Advanced monitors.** **Normal** shows one screen at a time: pick which from the list under it.
+  **Advanced** shows every output at once, as before. To switch, right-click a screen and pick **Show all screens** or
+  **Show only this screen**; the choice is remembered.
+
 - **Fewer buttons under the monitors.** Just **Clear all** and the **Scroll mode / Slide mode** switch; the arrow,
   play, lock and Show all buttons are gone. The Edit screen is unchanged.
 

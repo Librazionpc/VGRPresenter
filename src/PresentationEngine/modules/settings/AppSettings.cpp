@@ -289,6 +289,10 @@ std::vector<SettingDef> BuildDefinitions() {
     d.push_back(Text("session.overlaysReading", "session", "Overlays position"));
     d.push_back(Text("session.templatesReading", "session", "Templates position"));
     d.push_back(Text("plugins.featureStates", "plugins", "Plugin feature states"));
+    d.push_back(Choice("session.monitorMode", "session", "Monitor view", "normal", {
+        C("normal", "Normal"), C("advanced", "Advanced"),
+    }));
+    d.push_back(Text("session.monitorOutput", "session", "Screen shown in the monitor"));
     d.push_back(IntRange("session.slideColumns", "session", "Slides across", 4, 2, 10));
     d.push_back(Choice("session.slideView", "session", "Slide view", "grid", {
         C("grid", "Grid"), C("list", "List"), C("lyrics", "Lyrics"),

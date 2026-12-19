@@ -2207,6 +2207,7 @@ Rectangle {
                 objectName: "selfTestMonitorWall"
                 // The tab being looked at decides which Scroll / Slide choice the wall shows (see MonitorWall.activePane).
                 activePane: media_tab_bar.currentPane
+                modeSwitch: true   // (Normal: one screen with a picker; Advanced: every output)
 
                 x: 0
                 y: 0

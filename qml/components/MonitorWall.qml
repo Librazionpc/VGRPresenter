@@ -120,6 +120,40 @@ Item {
     function goTo(page) {
         wall.goTo(page)
     }
+
+    // NORMAL / ADVANCED. Normal shows one screen at a time, picked from a list under it: what a volunteer needs.
+    // Advanced is every output's tile at once. Offered where the host asks (the main screen), and remembered.
+    property bool modeSwitch: false
+    property bool modeInSelfTest: false   // (self-tests photograph the grid: they get Advanced unless they ask)
+    readonly property bool normalMode: root.modeSwitch
+        && (typeof SelfTest === "undefined" || root.modeInSelfTest)
+        && String(SettingsService.values["session.monitorMode"] ?? "normal") !== "advanced"
+    readonly property int pickerHeight: 30
+
+    function openScreenMenu(source) {
+        screenMenu.model = wall.enabledRows.map(row => {
+            const o = OutputListModel.getOutput(row)
+            return { label: String(o.name), payload: row, accent: row === wall.shownRow,
+                     trailing: o.isEnabled === true ? String(o.kind).toUpperCase() : qsTr("PAUSED") }
+        })
+        screenMenu.openAt(source, 0, source.height + 4, root.Window.contentItem)
+    }
+    function showScreen(row) {
+        const o = OutputListModel.getOutput(row)
+        SettingsService.setValue("session.monitorOutput", String(o.id))
+        OutputListModel.setActive(row)   // (selected for the monitor controls, as clicking its tile does)
+    }
+    DropdownPanel {
+        id: screenMenu
+        objectName: "selfTestWallScreenMenu"
+        visible: false
+        matchAnchorWidth: true
+        onItemPicked: (index, row) => { screenMenu.visible = false; root.showScreen(row) }
+    }
+    MenuCatcher {
+        menu: screenMenu
+        closesOnWheel: false
+    }
     // PAUSE / PLAY: the output stops (or starts sending again) and its tile STAYS on the wall — greyed while paused.
     // Turning an output OFF, which takes its tile off the wall, is Settings · Routing's switch.
     function setOutputPaused(index, pause) {
@@ -148,6 +182,10 @@ Item {
         const paused = o.isEnabled !== true
         const items = [{ id: "pause", label: paused ? qsTr("Play output") : qsTr("Pause output"),
                          icon: paused ? "play" : "pause" }]
+        // NORMAL / ADVANCED lives here: right-click any screen.
+        if (root.modeSwitch)
+            items.push({ id: "monitorMode", icon: "eye",
+                         label: root.normalMode ? qsTr("Show all screens") : qsTr("Show only this screen") })
         if (kind === "NDI") {
             items.push({ id: "restartNdi", label: qsTr("Restart NDI"), icon: "cloudSync", disabled: paused })
         } else if (kind === "REC") {
@@ -223,7 +261,12 @@ Item {
         const o = row < 0 ? null : OutputListModel.getOutput(row)
         if (!o || o.id === undefined)
             return
-        if (id === "pause") {
+        if (id === "monitorMode") {
+            const toAll = root.normalMode
+            if (!toAll)
+                root.showScreen(row)   // (the one that was right-clicked)
+            SettingsService.setValue("session.monitorMode", toAll ? "advanced" : "normal")
+        } else if (id === "pause") {
             root.setOutputPaused(row, o.isEnabled === true)
         } else if (id === "restartNdi") {
             LiveOutputService.restartNdiSender(String(o.name))
@@ -293,7 +336,24 @@ Item {
             }
             return rows
         }
-        readonly property int count: enabledRows.length
+        // The one Normal mode shows: the operator's pick, else the selected output, else the first.
+        readonly property int shownRow: {
+            Deps.on(root._wallRev)
+            if (!root.normalMode || enabledRows.length === 0)
+                return -1
+            const want = String(SettingsService.values["session.monitorOutput"] ?? "")
+            let selected = -1
+            for (const row of enabledRows) {
+                const o = OutputListModel.getOutput(row)
+                if (String(o.id) === want)
+                    return row
+                if (o.active === true)
+                    selected = row
+            }
+            return selected >= 0 ? selected : enabledRows[0]
+        }
+        readonly property var shownRows: root.normalMode ? (shownRow >= 0 ? [shownRow] : []) : enabledRows
+        readonly property int count: shownRows.length
         // Keep the same tile grid on every paged view; a sparse last page should
         // not enlarge its tiles or shorten the wall. An odd count therefore leaves
         // its last slot EMPTY — every tile keeps the width of its column.
@@ -308,7 +368,7 @@ Item {
         }
         // A tile's place on the wall: its position among the outputs that are on; -1 for one that is off.
         function enabledIndex(row) {
-            return wall.enabledRows.indexOf(row)
+            return wall.shownRows.indexOf(row)
         }
         // A page that carries ONE output gives it the whole page: full width, and the
         // height of a four-tile page, so paging to a fifth output fills the wall
@@ -345,7 +405,8 @@ Item {
             return Math.floor(slot / columnsForPage(page)) * slotHeightForPage(page)
         }
         // Every tile wears a NAME CARD above its picture.
-        readonly property int headerH: 20
+        // (in Normal mode the card is the screen picker, under the picture)
+        readonly property int headerH: root.normalMode ? root.pickerHeight + 4 : 20
         // ONE ROW OF THE FOUR-TILE GRID, measured at half width. Every paged page is
         // two of these tall, so a solo page matches a full page's height exactly and
         // the wall does not change size as it pages.
@@ -441,7 +502,7 @@ Item {
                 readonly property real tileWidth: wall.slotWidthForPage(page)
 
                 x: wall.slotXForPage(page, slot)
-                y: wall.slotYForPage(page, slot) + wall.headerH
+                y: wall.slotYForPage(page, slot) + (root.normalMode ? 0 : wall.headerH)
                 width: tileWidth
                 // A solo page's tile fills the page under its name strip; on the grid
                 // this is exactly the tile's own 16:9 height.
@@ -517,9 +578,9 @@ Item {
                 readonly property real tileWidth: wall.slotWidthForPage(page)
 
                 x: wall.slotXForPage(page, slot)
-                y: wall.slotYForPage(page, slot)
+                y: root.normalMode ? wall.slotHeightForPage(page) - root.pickerHeight : wall.slotYForPage(page, slot)
                 width: tileWidth
-                height: wall.headerH
+                height: root.normalMode ? root.pickerHeight : wall.headerH
 
                 // The app's own hover detector (what every other button binds to), over the whole plate.
                 // A plain Qt HoverHandler here was blocked by the hover areas of the name and the eye
@@ -539,14 +600,15 @@ Item {
                     // A plain rectangle, one pixel taller than the strip so its bottom border lands
                     // exactly on the frame's top border below: the name plate and the picture read
                     // as one card (each output its own) instead of a pill sitting over a box.
-                    anchors.bottomMargin: -1
-                    radius: 0
+                    anchors.bottomMargin: root.normalMode ? 0 : -1
+                    radius: root.normalMode ? Theme.radiusMd : 0
                     // A PLAIN BUTTON, like every other: flat ground, hairline border, the shared
                     // HoverGlow below for hover. No accent tint — the selected output is told by its
                     // brighter, heavier name, not by colouring the button.
-                    color: Theme.windowBg
+                    color: root.normalMode ? Theme.inset : Theme.windowBg
                     border.width: 1
-                    border.color: Theme.borderSubtle
+                    border.color: !root.normalMode ? Theme.borderSubtle
+                                  : screenMenu.visible ? Theme.accent : Theme.border
                 }
                 // THE APP'S ONE HOVER: the shared HoverGlow (grey wash from Theme.hoverBg, timed by
                 // Theme.hoverFade / hoverEasing) — the very layer AppButton and the other buttons
@@ -558,11 +620,16 @@ Item {
                     glowColor: Theme.hoverBg
                 }
 
-                // Select (strip).
+                // Select (strip). In Normal mode the card is the picker: it opens the list of screens.
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: OutputListModel.setActive(nameCard.index)
+                    onClicked: {
+                        if (root.normalMode)
+                            root.openScreenMenu(nameCard)
+                        else
+                            OutputListModel.setActive(nameCard.index)
+                    }
                 }
                 // Right-click anywhere on the plate: the output's menu.
                 MouseArea {
@@ -621,11 +688,23 @@ Item {
                     height: parent.height
                     title: nameCard.name
                     detail: nameCard.screenWord !== "" ? String(nameCard.screenProblem.text)
+                            : root.normalMode ? qsTr("Click to pick which screen to show here.")
                             : nameCard.active
                             ? qsTr("Selected output. Click another output to switch the monitor.")
                             : qsTr("Click to select this output for the monitor controls.")
+                    IconGlyph {
+                        visible: root.normalMode
+                        x: Math.min(nameText.implicitWidth + 6, parent.width - width)
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.verticalCenterOffset: 2
+                        name: screenMenu.visible ? "chevronUp" : "chevronDown"
+                        color: Theme.textSecondary
+                        width: 12; height: 12
+                    }
                     Text {
+                        id: nameText
                         anchors.fill: parent
+                        anchors.rightMargin: root.normalMode ? 18 : 0
                         text: nameCard.name
                         elide: Text.ElideRight
                         verticalAlignment: Text.AlignVCenter
