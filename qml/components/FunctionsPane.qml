@@ -311,7 +311,7 @@ Item {
                                         text: {
                                             const n = varRow.listEntries.length
                                             if (n === 0)
-                                                return qsTr("Empty — push History into it")
+                                                return qsTr("Empty — push Speaker Ref into it")
                                             let on = 0
                                             for (const e of varRow.listEntries)
                                                 if (e.on !== false)
@@ -435,7 +435,7 @@ Item {
                                     anchors.leftMargin: 8
                                     height: varRow.entryRowH
                                     verticalAlignment: Text.AlignVCenter
-                                    text: qsTr("Nothing pushed yet — right-click a row in History (The Table or Scripture) and choose Push to this list.")
+                                    text: qsTr("Nothing pushed yet — right-click a row in Speaker Ref (The Table or Scripture) and choose Push to this list.")
                                     color: Theme.textMuted
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.textSm

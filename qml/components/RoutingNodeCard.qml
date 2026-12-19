@@ -26,6 +26,9 @@ Rectangle {
     // A connect-drag is live and this card is / is not a legal target.
     property bool dropValid: false
     property bool dropInvalid: false
+    // Another card is under the pointer: null = none, else { key: true } for it and every card wired to it.
+    property var linkedKeys: null
+    readonly property bool linked: root.linkedKeys !== null && root.linkedKeys[root.nodeKey] === true
     property string actionLabel: ""
     property bool actionActive: false
 
@@ -53,12 +56,13 @@ Rectangle {
     radius: Theme.radiusLg
     color: Theme.card
     border.width: 1
-    border.color: root.dropValid ? root.accent
+    border.color: root.dropValid || root.linked ? root.accent
                 : root.hovered ? Theme.borderSubtle
                 : Theme.border
     // The design's own feedback for a typed edge: while a drag is live, a card
     // that cannot take it steps back instead of refusing silently on release.
-    opacity: root.dropInvalid ? 0.32 : 1
+    // Hovering does the same for the cards the hovered one is not wired to.
+    opacity: root.dropInvalid || (root.linkedKeys !== null && !root.linked) ? 0.32 : 1
 
     Behavior on opacity { NumberAnimation { duration: 110 } }
     Behavior on border.color { ColorAnimation { duration: 110 } }
@@ -70,8 +74,12 @@ Rectangle {
         edge: false
     }
 
-    HoverHandler {
+    // The app's shared hover (it follows the pointer itself): a HoverHandler here never fired.
+    PositionHoverArea {
         id: hover
+        anchors.fill: parent
+        showCursor: false
+        clickEnabled: false
         onHoveredChanged: root.hoverChanged(root.nodeKey, hover.hovered)
     }
 

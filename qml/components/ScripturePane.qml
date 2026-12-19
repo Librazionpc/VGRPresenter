@@ -18,7 +18,8 @@ ReferencePane {
         readonly property bool sourceListWithRail: true
         readonly property var sidebarRows: () => [
             { key: "collections", label: qsTr("Collections"),     icon: "bible", count: ScriptureService.bibles.length },
-            { key: "history",     label: qsTr("History"),         icon: "clock", count: ScriptureService.recentChapterCount(pane.sourceId) },
+            { key: "history",     label: qsTr("Speaker Ref"),         icon: "clock", count: ScriptureService.recentChapterCount(pane.sourceId) },
+            { key: "searches",  label: qsTr("Search History"), icon: "search", count: ScriptureService.searchHistoryCount() },
             { key: "favourite",   label: qsTr("Favourite"),       icon: "star",  count: ScriptureService.favouriteChapterCount(pane.sourceId) },
             { key: "highlights",  label: qsTr("Highlights"),      icon: "highlighter", count: ScriptureService.highlightRows(pane.sourceId).length },
             { key: "frequent",   label: qsTr("Frequently used"), icon: "zap",   count: ScriptureService.frequentChapterCount(pane.sourceId) }
@@ -26,6 +27,8 @@ ReferencePane {
         readonly property var sectionRows: (key) => {
             if (key === "history")
                 return ScriptureService.recentChapters(pane.sourceId)
+            if (key === "searches")
+                return ScriptureService.searchHistory()
             if (key === "favourite")
                 return ScriptureService.favouriteChapters(pane.sourceId)
             if (key === "frequent")
@@ -35,6 +38,8 @@ ReferencePane {
             return []
         }
         function sectionEmptyText(key) {
+            if (key === "searches")
+                return qsTr("No searches yet — what you search for in this tab lands here.")
             if (key === "history")
                 return qsTr("No chapters opened yet — a chapter you open or put on air lands here.")
             if (key === "favourite")
@@ -42,7 +47,7 @@ ReferencePane {
             if (key === "frequent")
                 return qsTr("Nothing used yet — the chapters you use most gather here.")
             if (key === "highlights")
-                return qsTr("No highlights yet — pick a verse, then press Highlight above the verses.")
+                return qsTr("No highlights yet — drag across some words on the preview, then press Highlight.")
             return ""
         }
         readonly property var isFavourite: (bookId, chapter) => ScriptureService.isChapterFavourite(String(bookId), Number(chapter))
@@ -122,7 +127,9 @@ ReferencePane {
             chapterUserData: ad.chapterUserData,
             setNote: ad.setNote,
             setHighlighted: ad.setHighlighted,
-            notes: ad.notes
+            notes: ad.notes,
+            noteSearch: (words, paused) => ScriptureService.noteSearch(words, paused === true),
+            removeSearch: (key) => ScriptureService.removeSearch(key)
         })
         signal changed()
         signal searchCached(string text)

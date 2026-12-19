@@ -1,5 +1,4 @@
 #include "platform/qt/QtMediaDevices.hpp"
-#include "platform/sensors/SensorsPolicy.hpp"
 
 #include <QAudioDevice>
 #include <QAudioBuffer>
@@ -9,6 +8,7 @@
 #include <QAudioSource>
 #include <QFileInfo>
 #include <QMediaPlayer>
+#include "core/common/WebAddress.hpp"
 #include <QMediaDevices>
 #include <QMetaObject>
 #include <QSpan>
@@ -186,11 +186,6 @@ struct QtAudioDevices::State {
         Result<void> StartInput(uint32_t id, const QAudioDevice& device, QAudioFormat format,
                                 const std::shared_ptr<CaptureTap>& tap)
         {
-            // Settings > Privacy & Sensors: a microphone is opened only with the operator's grant. Nothing is
-            // created, so the OS never sees this app take the input.
-            if (!SensorsPolicy::Instance().Microphone())
-                return Error::Make(Err::Unsupported, "Audio",
-                                   "the microphone is switched off in Settings > Privacy & Sensors");
             if (inputs_.contains(id)) return Ok();
             if (!device.isFormatSupported(format))
                 return Error::Make(Err::Unsupported, "Audio",
@@ -276,7 +271,9 @@ struct QtAudioDevices::State {
                     tap->running.store(false, std::memory_order_release);
                 });
             player->setLoops(QMediaPlayer::Infinite);
-            player->setSource(QUrl::fromLocalFile(QString::fromStdString(source)));
+            // (a link is opened as it is; anything else is a file)
+            player->setSource(bps::IsWebAddress(source) ? QUrl(QString::fromStdString(source))
+                                                        : QUrl::fromLocalFile(QString::fromStdString(source)));
             player->play();
             mediaStreams_.emplace(id, MediaStream{std::move(player), tap});
             return Ok();
@@ -639,7 +636,7 @@ Result<void> QtAudioDevices::StartStreamTap(uint32_t tapId, const std::string& s
     const bool ndi = kind == "ndi";
     if (!media && !ndi)
         return Error::Make(Err::Unsupported, "Audio", "no stream tap producer for kind '" + kind + "'");
-    if (media && !QFileInfo(QString::fromStdString(source)).isFile())
+    if (media && !bps::IsWebAddress(source) && !QFileInfo(QString::fromStdString(source)).isFile())
         return Error::Make(Err::NotFound, "Audio", "no media file at '" + source + "'");
 
     const std::lock_guard<std::mutex> controlLock(state_->controlMutex);

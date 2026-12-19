@@ -42,6 +42,8 @@ public:
 
     // The field set a NEW preset of `kind` starts from.
     Q_INVOKABLE QVariantMap defaultConfig(const QString &kind) const;
+    // A YouTube preset that goes live through the signed-in account (recommended) rather than a pasted stream key.
+    Q_INVOKABLE static bool usesAccount(const QVariantMap &config);
     // "" when `config` is acceptable for `kind`, else the sentence that says why
     // (the dialog shows it; add/update refuse with the same text).
     Q_INVOKABLE QString validate(const QString &kind, const QVariantMap &config) const;

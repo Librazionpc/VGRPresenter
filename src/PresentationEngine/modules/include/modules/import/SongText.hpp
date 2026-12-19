@@ -20,7 +20,7 @@ ImportedShow ParseSongText(const std::string& text, const SongTextOptions& optio
 std::string FindGroupMatch(const std::string& label);
 // The display label of a standard group id ("pre_chorus" -> "Pre-Chorus"); a custom group is returned as it is.
 std::string GroupLabel(const std::string& group);
-// 0..1 how alike two strings are (FreeShow's edit-distance measure).
+// 0..1 how alike two strings are (an edit-distance measure).
 double TextSimilarity(const std::string& a, const std::string& b);
 
 std::vector<std::string> AutoGroupSections(std::vector<std::string>& sections, bool autoGroups = true);

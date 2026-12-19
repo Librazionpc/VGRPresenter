@@ -19,9 +19,22 @@ struct Picture {
     bool empty() const { return width <= 0 || height <= 0 || rgba.empty(); }
 };
 
+// What a media address holds, as the player sees it.
+struct StreamProbe {
+    bool hasVideo = false;
+    bool hasAudio = false;
+};
+
 class IFrameSource {
 public:
     virtual ~IFrameSource() = default;
+
+    // Opens a web address and says what is in it; an error when the player cannot play it. Blocks: never on the
+    // interface thread.
+    virtual Result<StreamProbe> Probe(const std::string& url, int timeoutMs) {
+        (void)url; (void)timeoutMs;
+        return Error::Make(Err::Unsupported, "FrameSource", "this platform cannot open links");
+    }
 
     virtual Result<Picture> Grab(const std::string& path, MediaKind kind, double fraction,
                                int targetWidth) = 0;

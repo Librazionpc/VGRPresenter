@@ -30,7 +30,7 @@ Item {
         anchors.fill: parent
         spacing: 4
 
-        // Signal dot — on/off, not level-proportional (FreeShow's own convention).
+        // Signal dot — on/off, not level-proportional.
         Rectangle {
             id: dot
             visible: root.showDot
@@ -69,7 +69,7 @@ Item {
                 anchors.bottom: parent.bottom
                 width: bar.width * root.pct
                 clip: true
-                // FreeShow's own Mic.svelte transition: width 0.05s ease.
+                // The level's transition: width 0.05s ease.
                 Behavior on width { NumberAnimation { duration: 50; easing.type: Easing.OutQuad } }
 
                 Rectangle {

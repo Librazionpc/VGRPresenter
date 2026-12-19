@@ -76,7 +76,7 @@ void TestImportFormats() {
         CHECK(!f.name.empty() && !f.section.empty() && !f.icon.empty());
         for (const std::string& e : f.extensions) CHECK(!e.empty() && e.find('.') == std::string::npos && std::none_of(e.begin(), e.end(), [](unsigned char c) { return std::isupper(c); }));
     }
-    // every FreeShow format is there, in its section
+    // every native format is there, in its section
     for (const char* id : { "freeshow", "freeshow_project", "freeshow_template", "freeshow_action", "freeshow_stage", "freeshow_theme" })
         CHECK(im::FindImportFormat(id) && im::FindImportFormat(id)->section == "freeshow");
     for (const char* id : { "lessons", "pdf", "powerpoint" }) CHECK(im::FindImportFormat(id) && im::FindImportFormat(id)->section == "media");
@@ -100,7 +100,7 @@ void TestImportFormats() {
 }
 
 void TestSongText() {
-    // ---- group headers, in every way FreeShow accepts ----
+    // ---- group headers, in every way that is accepted ----
     const std::string song =
         "Title=Amazing Grace\nAuthor=John Newton\n\n"
         "[Verse 1]\nAmazing grace how sweet the sound\nThat saved a wretch like me\n\n"
@@ -169,7 +169,7 @@ void TestImportFiles() {
         CHECK(s.sections[0].slides[0].text == "One\nTwo" && s.sections[1].slides[0].text == "Three, four\nFive" && s.sections[2].slides[0].text == "\"Quoted\"");
     }
 
-    // ---- FreeShow's own show file (as the show, and as [id, show]) ----
+    // ---- The native show file (as the show, and as [id, show]) ----
     const std::string fs =
         R"({"name":"Great Is Thy Faithfulness","category":null,"meta":{"title":"Great Is Thy Faithfulness","author":"Chisholm"},)"
         R"("settings":{"activeLayout":"L1"},)"
@@ -187,7 +187,7 @@ void TestImportFiles() {
         CHECK(s.sections[0].slides[1].text == "There is no shadow");
     }
 
-    // ---- FreeShow's pictures: a slide's media item keeps its file ----
+    // ---- Pictures: a slide's media item keeps its file ----
     {
         namespace fs = std::filesystem;
         const fs::path root = fs::temp_directory_path() / "vgr-freeshow-media";
@@ -209,7 +209,7 @@ void TestImportFiles() {
         showFile.path = (root / "With Pictures.show").string();
 
         // A slide's VIDEO item stored as the media id the app itself gave it
-        // (what a native FreeShow export carries) resolves against media/.
+        // (what a native export carries) resolves against media/.
         const std::string idJson =
             "{\"name\":\"By Id\",\"slides\":{\"b\":{\"group\":\"verse\",\"items\":["
             "{\"lines\":[{\"text\":[{\"value\":\"words\"}]}]},"
@@ -251,7 +251,7 @@ void TestImportFiles() {
     auto sqlite = im::ImportFiles("openlp", { File("db", "sqlite", "x") });
     CHECK(sqlite.ok() && sqlite.value().shows.empty() && sqlite.value().warnings.size() == 1);
 
-    // ---- FreeShow PROJECT: a zip of show files (built with the engine's own
+    // ---- A PROJECT: a zip of show files (built with the engine's own
     {
         const std::string showA =
             R"({"name":"Project Song A","slides":{"a":{"group":"verse","items":[{"lines":[{"text":[{"value":"Alpha"}]}]}]}}})";

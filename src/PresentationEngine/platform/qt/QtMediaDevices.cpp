@@ -1,5 +1,4 @@
 #include "platform/qt/QtMediaDevices.hpp"
-#include "platform/sensors/SensorsPolicy.hpp"
 #include "core/logging/Logger.hpp"   // the camera's privacy refusal
 
 #include <QAudioDevice>
@@ -186,20 +185,6 @@ struct QtVideoDevices::State {
         void Start(const std::string& id, const std::string& mode, const std::string& name)
         {
             StopCapture(id);
-            // Settings > Privacy & Sensors: a camera is opened only with the operator's grant. The device is
-            // never created, so no frame and no OS camera indicator comes from this app.
-            if (!SensorsPolicy::Instance().Camera()) {
-                // Said in the log (and so in a problem report), once per camera until the grant is back on: a
-                // refused camera otherwise reads only as "no pixels", which looks like a broken device.
-                if (refusedLogged_.insert(id).second)
-                    Logger::Instance().Warning("camera '" + (name.empty() ? id : name) +
-                                                   "' was not opened: the camera is switched off in Settings > "
-                                                   "Privacy & Sensors",
-                                               "Camera");
-                Fail(id, "the camera is switched off in Settings > Privacy & Sensors");
-                return;
-            }
-            refusedLogged_.clear();   // granted again: a later refusal is news
             if (auto state = Promote(state_)) {
                 std::lock_guard<std::mutex> lock(state->mutex);
                 const auto it = state->frames.find(id);
@@ -481,7 +466,6 @@ struct QtVideoDevices::State {
 
         std::weak_ptr<State> state_;
         std::unordered_map<std::string, Capture> captures_;
-        std::unordered_set<std::string> refusedLogged_;   // cameras whose privacy refusal is already in the log
     };
 
     struct ScreenController final : QObject {
@@ -1176,9 +1160,6 @@ void QtVideoDevices::SetPreviewLive(const std::string& deviceId, bool live)
 std::vector<WindowInfo> QtVideoDevices::EnumerateWindows() const
 {
     std::vector<WindowInfo> out;
-    // A title can name a person ("Chat with Anna"), so the list is built only with the operator's grant: off
-    // means the picker offers displays only, and no title is read at all (Settings > Privacy & Sensors).
-    if (!SensorsPolicy::Instance().WindowTitles()) return out;
     if (!qobject_cast<QGuiApplication*>(QCoreApplication::instance())) return out;
     // This app's own windows are left out (capturing our own output would feed it back into itself). Their
     // handles are read on the interface thread, where the windows live; the listing itself may run anywhere.

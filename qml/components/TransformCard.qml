@@ -21,7 +21,7 @@ Column {
     // drawing surface applies directly — no second unit conversion anywhere).
     readonly property real opacityPercent: primary ? Math.round(primary.opacity * 100) : 100
 
-    // FreeShow's sectionColors entry for transform (#f079b2).
+    // The section colour for transform (#f079b2).
     readonly property color transformHue: "#f079b2"
 
     spacing: 8

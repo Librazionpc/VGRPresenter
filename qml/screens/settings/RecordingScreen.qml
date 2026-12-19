@@ -135,6 +135,7 @@ Item {
     // on Save (every dialog's Cancel/Save contract). `dlgRow` < 0 = adding.
     property bool dlgShown: false
     property int dlgRow: -1
+    readonly property string dlgPresetId: root.dlgRow < 0 ? "" : String(PresetListModel.getPreset(root.dlgRow).id ?? "")
     readonly property bool dlgIsAdd: root.dlgRow < 0
     property string dlgKind: "recording"
     property string dlgName: ""
@@ -167,11 +168,18 @@ Item {
         else
             SettingsService.setValue("session.recordingLastVideoFolder", folder)
     }
+    // YouTube: the account (recommended) or a pasted stream key. The engine says which a preset is.
+    readonly property bool dlgUsesAccount: PresetListModel.usesAccount(root.dlgCfg)
+    function withConnect(kind, cfg) {
+        if (kind === "streaming" && !cfg.connect)
+            cfg.connect = String(cfg.streamKey ?? "").trim() !== "" ? "key" : "account"
+        return cfg
+    }
     function newPresetConfig(kind) {
         const cfg = PresetListModel.defaultConfig(kind)
         if (kind !== "streaming")
             cfg.outputFolder = root.lastFolder(kind)
-        return cfg
+        return root.withConnect(kind, cfg)
     }
 
     // Adding starts on Recording; the type chips can switch it before Add.
@@ -192,7 +200,7 @@ Item {
         root.dlgRow = row
         root.dlgKind = p.kind
         root.dlgName = p.name
-        root.dlgCfg = Object.assign({}, p.config)
+        root.dlgCfg = root.withConnect(p.kind, Object.assign({}, p.config))
         root.dlgFolderAtOpen = root.cfgText("outputFolder")
         root.dlgShown = true
     }
@@ -753,7 +761,7 @@ Item {
         spacing: 6
         Text {
             width: parent.width
-            text: qsTr("Recording, Streaming & Audio")
+            text: qsTr("Recording & Streaming")
             elide: Text.ElideRight
             color: Theme.textPrimary
             font.family: Theme.fontFamily
@@ -800,6 +808,7 @@ Item {
         saveText: root.dlgIsAdd ? qsTr("Add preset") : qsTr("Save Changes")
         onCancelled: root.dlgShown = false
         onAccepted: root.saveDialog()
+        enterHandler: function () { return youtubeLoader.item !== null && youtubeLoader.item.takeEnter() }
 
         // WHAT IT DOES, as three cards. Fixed once the preset exists (the others dim).
         Row {
@@ -1086,8 +1095,34 @@ Item {
                     }
                 }
 
+                Row {
+                    id: connectRow
+                    width: parent.width
+                    spacing: 10
+                    visible: root.cfgText("platform") === "youtube"
+                    Repeater {
+                        model: [
+                            { key: "account", glyph: "play", title: qsTr("Use my account"), note: qsTr("Recommended") },
+                            { key: "key", glyph: "link", title: qsTr("Use a stream key"), note: qsTr("Paste it yourself") }
+                        ]
+                        delegate: ChoiceCard {
+                            id: connectCard
+                            required property var modelData
+                            objectName: "selfTestYouTubeConnect_" + connectCard.modelData.key
+                            width: (connectRow.width - connectRow.spacing) / 2
+                            glyph: connectCard.modelData.glyph
+                            tint: Theme.accentLight
+                            title: connectCard.modelData.title
+                            note: connectCard.modelData.note
+                            selected: (root.dlgUsesAccount ? "account" : "key") === connectCard.modelData.key
+                            onPicked: root.setCfg("connect", connectCard.modelData.key)
+                        }
+                    }
+                }
+
                 SettingsField {
                     width: parent.width
+                    visible: !root.dlgUsesAccount
                     label: qsTr("Server URL")
                     error: root.errorOf("serverUrl")
                     placeholder: "rtmp://"
@@ -1101,12 +1136,27 @@ Item {
                 }
                 SettingsField {
                     width: parent.width
+                    visible: !root.dlgUsesAccount
                     label: qsTr("Stream key")
                     error: root.errorOf("streamKey")
                     echoMode: TextInput.Password
                     placeholder: "•••• •••• ••••"
                     text: root.cfgText("streamKey")
                     onTextEdited: (t) => root.setCfg("streamKey", t)
+                }
+            }
+
+            // ---- YOUTUBE: the channel, its broadcasts and the chat (made only when this kind is open) ----
+            Loader {
+                id: youtubeLoader
+                width: parent.width
+                // (kept while the popup fades out, so it does not fold up on the way)
+                active: (root.dlgShown || presetDialog.visible) && root.dlgKind === "streaming" && root.dlgUsesAccount
+                visible: active
+                sourceComponent: YouTubePanel {
+                    width: youtubeLoader.width
+                    presetId: root.dlgPresetId
+                    isNew: root.dlgIsAdd
                 }
             }
 

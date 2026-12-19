@@ -6,12 +6,12 @@ namespace bps::library {
 namespace {
 namespace pres = presentation;
 
-// FreeShow lays its overlays out on a 1920 x 1080 screen; every number below is written the way FreeShow has it and
-// scaled onto the Edit screen's stage here, so the shipped overlays can be checked against the original.
+// The overlays are laid out on a 1920 x 1080 screen; every number below is written in those units and
+// scaled onto the Edit screen's stage here.
 constexpr double kSx = kStageWidth / 1920.0;
 constexpr double kSy = kStageHeight / 1080.0;
 
-// A block at FreeShow's screen position. `id` is set by Numbered() once the list is complete.
+// A block at a 1920 x 1080 screen position. `id` is set by Numbered() once the list is complete.
 pres::ContentBlock At(std::string kind, double x, double y, double w, double h) {
     pres::ContentBlock b;
     b.kind = std::move(kind);
@@ -54,7 +54,7 @@ pres::ContentBlock Text(double x, double y, double w, double h, std::string text
     return b;
 }
 
-// A filled, rounded, optionally bordered box (FreeShow's decorative background items).
+// A filled, rounded, optionally bordered box (the decorative background items).
 pres::ContentBlock Box(double x, double y, double w, double h, std::string fill, double radius = 0,
                        double borderWidth = 0, const char* borderColor = "#ffffff") {
     pres::ContentBlock b = Shape("rectangle", x, y, w, h, std::move(fill));
@@ -63,7 +63,7 @@ pres::ContentBlock Box(double x, double y, double w, double h, std::string fill,
     return b;
 }
 
-// A whole-screen treatment (vignette / corners): `inset` is FreeShow's pixel value.
+// A whole-screen treatment (vignette / corners): `inset` is in 1920 x 1080 pixels.
 pres::ContentBlock Screen(const char* kind, std::string color, double inset) {
     pres::ContentBlock b = At(kind, 0, 0, 1920, 1080);
     b.style.backgroundColor = std::move(color);
@@ -167,7 +167,7 @@ Design Template(std::string id, std::string name, std::string category, std::str
     d.isDefault = true;
     d.contentType = d.category == "presentation" ? "notes" : d.category;   // the show category kind it fits
     // A template only shows a slide's content through `bind`. A layout with exactly one free-standing text (the
-    // usual FreeShow template) shows the slide's text there; layouts with several texts bind them explicitly.
+    // usual template) shows the slide's text there; layouts with several texts bind them explicitly.
     pres::ContentBlock* free = nullptr;
     int freeCount = 0;
     for (pres::ContentBlock& b : blocks)
@@ -177,7 +177,7 @@ Design Template(std::string id, std::string name, std::string category, std::str
     return d;
 }
 
-// The grey of a text-only template (FreeShow gives text templates color null and lets the text carry it;
+// The grey of a text-only template (a text template has no colour of its own — the text carries it;
 // the card accent uses this so the chip still reads).
 constexpr const char* kTextAccent = "#747680";
 constexpr const char* kScriptureAccent = "#876543";
@@ -198,7 +198,7 @@ std::vector<Design> ShippedTemplates() {
                            { Text(30, 550, 1860, 500, "2", 80, "transparent", false, "center", nullptr, "line2", "#dddddd"),
                              Text(30, 30, 1860, 500, "1", 80, "transparent", false, "left", nullptr, "line1") }));
 
-    // A dark translucent band with numbered lines (FreeShow's "Blur box" without the backdrop blur).
+    // A dark translucent band with numbered lines (a "Blur box" without the backdrop blur).
     {
         std::vector<pres::ContentBlock> blur = { Box(0, 310, 1920, 460, "#80000000", 0),
                                                  Text(80, 330, 1760, 420, "1\n2\n3\n4", 90) };
@@ -220,7 +220,7 @@ std::vector<Design> ShippedTemplates() {
         out.push_back(Template("box", "Box", "song", kTextAccent, std::move(box)));
     }
 
-    // Lines on dark bars, one bar per line (FreeShow's "Trendy curved", simplified to rectangles).
+    // Lines on dark bars, one bar per line ("Trendy curved", simplified to rectangles).
     {
         std::vector<pres::ContentBlock> trendy;
         for (int i = 0; i < 2; ++i)
@@ -236,7 +236,7 @@ std::vector<Design> ShippedTemplates() {
         out.push_back(Template("fade", "Fade", "song", kTextAccent, std::move(fade)));
     }
 
-    // ---- song: lower thirds (purple accent in FreeShow) ----
+    // ---- song: lower thirds (purple accent) ----
     out.push_back(Template("lower_third", "Lower Third", "song", "#800080",
                            { Text(50, 820, 1820, 220, "1", 70, "transparent", true, "left") }));
     out.push_back(Template("lower_third_white", "Lower Third White", "song", "#800080",
@@ -329,7 +329,7 @@ std::vector<Design> ShippedTemplates() {
         out.push_back(Template("scripture_lt_2", "Scripture Lower Third 2", "scripture", kScriptureAccent, std::move(s)));
     }
 
-    // FreeShow's scripture formatting helpers: a bracketed or parenthesised aside in a dim italic.
+    // Scripture formatting helpers: a bracketed or parenthesised aside in a dim italic.
     out.push_back(Template("brackets", "Brackets", "scripture", "#515151",
                            { Text(50, 88, 1820, 904, "[Brackets]", 60, "transparent", false, "center", nullptr, "", "#999999", true) }));
     out.push_back(Template("parentheses", "Parentheses", "scripture", "#515151",
@@ -384,7 +384,7 @@ DesignLibraryConfig TemplateLibraryConfig() {
     c.noun = "template";
     c.defaultName = "Template";
     c.idPrefix = "tpl";
-    // FreeShow's starter set: the song / presentation / scripture templates with their categories, and The Table's own sermon layouts.
+    // The starter set: the song / presentation / scripture templates with their categories, and The Table's own sermon layouts.
     c.defaultCategories = { DesignCategory{ "song", "Song", "music", true },
                             DesignCategory{ "presentation", "Presentation", "presentation", true },
                             DesignCategory{ "scripture", "Scripture", "bookOpen", true },

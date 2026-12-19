@@ -328,7 +328,7 @@ void TestSceneBuilderStyles() {
     }
 
     // 3. clearBackgroundOnText + a slide with its own background: the slide
-    //    wins (FreeShow's clearStyleBackgroundOnText). (Distinct slide id —
+    //    wins (clear the style background on text). (Distinct slide id —
     //    see test 4.)
     p::Slide owned = slide;
     owned.id = "slide-owned";

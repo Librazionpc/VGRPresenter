@@ -125,18 +125,30 @@ StreamingService::~StreamingService()
     shutdown();
 }
 
-void StreamingService::start(const QString &nodeId)
+void StreamingService::start(const QString &nodeId) { startWith(nodeId, {}, {}); }
+
+bool StreamingService::startTo(const QString &nodeId, const std::string &serverUrl, const std::string &streamKey)
+{
+    const auto it = entries_.find(nodeId.trimmed());
+    if (it != entries_.end() && it->second.state != QLatin1String("failed")) {
+        notice(tr("“%1” is already streaming. Stop it first.").arg(it->second.name), QStringLiteral("warning"));
+        return false;
+    }
+    return !serverUrl.empty() && !streamKey.empty() && startWith(nodeId, serverUrl, streamKey);
+}
+
+bool StreamingService::startWith(const QString &nodeId, const std::string &serverUrl, const std::string &streamKey)
 {
     const QString node = nodeId.trimmed();
     if (const auto it = entries_.find(node); it != entries_.end() && it->second.state != QLatin1String("failed"))
-        return;   // already on its way
+        return false;   // already on its way
     auto *outputs = OutputListModel::instance();
     int row = -1;
     for (int r = 0; outputs && r < outputs->rowCount(); ++r)
         if (node == QStringLiteral("out:%1").arg(outputs->data(outputs->index(r), OutputListModel::IdRole).toString()))
             row = r;
     if (row < 0)
-        return;
+        return false;
     const QModelIndex index = outputs->index(row);
     const QString name = outputs->data(index, OutputListModel::NameRole).toString();
     if (!outputs->data(index, OutputListModel::EnabledRole).toBool()) {
@@ -144,25 +156,34 @@ void StreamingService::start(const QString &nodeId)
                    ? tr("“%1” is paused. Press play on its tile, then start streaming.").arg(name)
                    : tr("“%1” is switched off. Switch it on in Routing, then start streaming.").arg(name),
                QStringLiteral("warning"));
-        return;
+        return false;
     }
     const QVariantMap preset = PresetListModel::lookup(outputs->data(index, OutputListModel::PresetIdRole).toString());
     if (preset.value(QStringLiteral("kind")).toString() != QLatin1String("streaming")) {
         notice(tr("“%1” has no streaming preset — pick one in Settings · Routing (Configure output).").arg(name),
                QStringLiteral("warning"));
-        return;
+        return false;
     }
-    const bst::StreamConfig config = configFrom(preset.value(QStringLiteral("config")).toMap());
+    bst::StreamConfig config = configFrom(preset.value(QStringLiteral("config")).toMap());
+    if (!serverUrl.empty()) {   // the app was told where (YouTube): the preset gives only the picture and sound
+        config.serverUrl = serverUrl;
+        config.streamKey = streamKey;
+    }
+    if (serverUrl.empty() && PresetListModel::usesAccount(preset.value(QStringLiteral("config")).toMap())) {
+        notice(tr("“%1” streams through your YouTube account. Go live from its preset (Settings · Recording & Streaming).").arg(name),
+               QStringLiteral("warning"));
+        return false;
+    }
     if (config.serverUrl.empty() || config.streamKey.empty()) {
         notice(tr("The streaming preset of “%1” needs a server address and a stream key — fill them in at "
-                  "Settings · Recording.").arg(name),
+                  "Settings · Recording & Streaming.").arg(name),
                QStringLiteral("warning"));
-        return;
+        return false;
     }
     bst::RtmpAddress address;
     if (!bst::ParseRtmpUrl(config.serverUrl, address)) {
         notice(plainly(bst::StreamFailure::BadAddress, name), QStringLiteral("error"));
-        return;
+        return false;
     }
     // ONE SENDER PER CHANNEL: a second connection with the same stream key gets the first one dropped (or itself
     // refused) by the service. Compared by host, path and key, so the plain and secure addresses count as one.
@@ -175,7 +196,7 @@ void StreamingService::start(const QString &nodeId)
             notice(tr("“%1” is already streaming to that channel (same server and stream key). Stop it first, or "
                       "give “%2” its own streaming preset.").arg(other.name, name),
                    QStringLiteral("warning"));
-            return;
+            return false;
         }
     }
     // The host only: the path can carry a token, and the key is a secret.
@@ -238,6 +259,7 @@ void StreamingService::start(const QString &nodeId)
             it->second.session = session;
         });
     });
+    return true;
 }
 
 void StreamingService::stop(const QString &nodeId)

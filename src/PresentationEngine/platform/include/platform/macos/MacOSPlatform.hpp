@@ -4,6 +4,8 @@
 #include "platform/PlatformServices.hpp"
 #include "platform/qt/QtProcess.hpp"
 #include "platform/common/Socket.hpp"
+#include "platform/qt/QtWebClient.hpp"
+#include "platform/macos/MacOSSecretStore.hpp"
 #include "platform/common/Timer.hpp"
 #include "platform/qt/QtClipboard.hpp"
 #include "platform/qt/QtComposed.hpp"
@@ -68,6 +70,8 @@ private:
     MacOSEnvironment nativeEnvironment_;
     QtEnvironment environment_{nativeEnvironment_};
     SocketFactory sockets_;   // the same BSD-socket class on every OS (common/Socket.hpp)
+    QtWebClient web_;
+    MacOSSecretStore secrets_;
     QtInput input_;           // keyboards, mice, touch and pens from QInputDevice
     // File pickers and alerts are Qt's platform theme (NSOpenPanel / NSAlert), as on Windows and Linux.
     QtDialogs dialogs_;

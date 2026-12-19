@@ -17,6 +17,7 @@
 #include <QVariantMap>
 #include "services/ReaderRecord.h"
 #include "services/ReadLog.h"
+#include "services/SearchLog.h"
 #include "services/SlideBuilder.h"
 
 #include <QtQml/qqmlregistration.h>
@@ -82,6 +83,12 @@ public:
     Q_INVOKABLE QVariantList favouriteSermons() const;
     Q_INVOKABLE QVariantList frequentSermons() const;
     Q_INVOKABLE int recentSermonCount() const;
+    // SEARCH HISTORY: what was searched for in this tab, newest first (SearchLog.h), [{ search, key, words,
+    // citation, usedAt }]. Kept in the tab's own record file.
+    Q_INVOKABLE QVariantList searchHistory() const;
+    Q_INVOKABLE int searchHistoryCount() const;
+    Q_INVOKABLE void noteSearch(const QString &words, bool paused = false);
+    Q_INVOKABLE void removeSearch(const QString &key);
     Q_INVOKABLE int favouriteSermonCount() const;
     Q_INVOKABLE int frequentSermonCount() const;
     // PUSHING HISTORY into a list variable (Functions · Variables): the sermons used in [fromMs, toMs)
@@ -236,6 +243,7 @@ private:
     // ...and what went ON AIR, per sermon: the shared ReadLog (ReadLog.h) keeps the runs under "read"
     // and the ones switched off again under "readOff", in this same file.
     mutable ReadLog reads_{record_};
+    mutable SearchLog searches_{record_};   // what was searched for (SearchLog.h)
 
     void *library_ = nullptr;   // bps::library::TheTableLibrary* (void* keeps the engine header out of QML builds)
     std::shared_ptr<void> libraryOwner_;

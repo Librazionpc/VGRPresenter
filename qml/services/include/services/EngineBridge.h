@@ -212,6 +212,8 @@ public:
     Q_PROPERTY(bool perfProbe READ perfProbe CONSTANT)
     bool perfProbe() const { return perfProbe_; }
     Q_INVOKABLE void perfNote(const QString &name, double ms);
+    // "camera" or "microphone": Windows' privacy settings refuse it to this app (see IPlatform::IsCaptureBlocked).
+    Q_INVOKABLE bool captureBlocked(const QString &kind) const;   // gui-ok: a handful of local registry reads, on a device pick only
     Q_INVOKABLE double perfNow() const;   // a monotonic clock in milliseconds, microsecond resolution
     static void write(const QString &level, const QString &source, const QString &message);
     Q_INVOKABLE QString bootError() const;
@@ -451,6 +453,13 @@ public:
     // start on this, so a CLOSED WINDOW shows the card's slashed "No signal"
     // state instead of toasting. GUI-thread only (like enumerateDevices).
     Q_INVOKABLE bool inputSourceReachable(const QString &label, const QString &kind);   // gui-ok: published state only — a media path is probed on the engine worker (mediaPathReachable), the rest is cached-roster scans, and the only PAL touch left is PlatformAccessor::Installed(), a static flag read
+    // A LINK SOURCE (a video or sound at a web address): is this one, what it is called, and what it holds. The check
+    // runs off the interface thread and answers linkChecked(token, "video" | "audio" | "unreadable" | "invalid",
+    // url, title); the engine decides (modules/media/LinkSource), the screen only says it.
+    Q_INVOKABLE bool isLink(const QString &source) const;
+    Q_INVOKABLE QString linkTitle(const QString &url) const;
+    Q_INVOKABLE void checkLink(const QString &typed, int token);
+
     // The current meter snapshots (label → { peaks[], rms[], channelCount,
     // layout, ... }) — the Media pane's audio cards read their device's
     // peaks for the live level state window (same list the AV dialogs use).
@@ -669,6 +678,7 @@ public:
     Q_INVOKABLE void clearHistory();
 
 signals:
+    void linkChecked(int token, const QString &type, const QString &url, const QString &title);
     void stackChanged();
     void bootedChanged();
     void bootErrorChanged();

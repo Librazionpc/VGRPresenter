@@ -22,11 +22,10 @@ Item {
     property var collapsed: ({})     // folder id -> true while it is folded away
     property bool showArchived: false
     property bool addMenuOpen: false
-    property string dropdown: ""     // the header's dots menu: "" (shut) | "view" (the tree's) | "project" (an open project's)
     property int dropIndex: -1       // where the drag over the list would land (an insertion line is drawn there)
     property string dropFolder: ""   // the tree row a project / folder drag is over
 
-    onInProjectChanged: { root.addMenuOpen = false; root.dropdown = "" }
+    onInProjectChanged: { root.addMenuOpen = false; menu.visible = false }
 
     // ---- what the tree shows: rows whose folders are all open ----
     readonly property var visibleTree: {
@@ -42,7 +41,7 @@ Item {
         })
         return out
     }
-    // FreeShow's cards: every root folder with what is inside it, then one card for the projects that are in no folder.
+    // The cards: every root folder with what is inside it, then one card for the projects that are in no folder.
     readonly property var treeCards: {
         const cards = []
         const loose = []
@@ -142,7 +141,6 @@ Item {
     }
     function menuChosen(label) {
         menu.visible = false
-        root.dropdown = ""
         const t = root.menuTarget
         if (root.menuKind === "view") {
             if (label === qsTr("Collapse all folders")) {
@@ -523,7 +521,7 @@ Item {
         }
     }
 
-    // ---- the header (FreeShow's .tabs .header): 30px, over the list, the title centred, back on the left and the dots on the right ----
+    // ---- the header: 30px, over the list, the title centred, back on the left and the dots on the right ----
     Item {
         id: header
         z: 10
@@ -543,7 +541,7 @@ Item {
         Text {
             anchors.verticalCenter: parent.verticalCenter
             x: root.inProject ? 46 : 0
-            width: root.inProject ? parent.width - 46 - 36 : parent.width - 20   // (FreeShow: the tree's title is 20px off centre)
+            width: root.inProject ? parent.width - 46 - 36 : parent.width - 20   // (the tree's title is 20px off centre)
             horizontalAlignment: Text.AlignHCenter
             text: root.inProject ? (ProjectService.activeProject.name ?? "") : qsTr("Projects")
             color: root.cText; elide: Text.ElideRight
@@ -555,60 +553,21 @@ Item {
             id: moreBtn
             x: parent.width - width; width: 32; height: parent.height
             Rectangle { anchors.fill: parent; color: moreHover.hovered ? Theme.hoverBg : "transparent" }
-            IconGlyph { anchors.centerIn: parent; name: "moreVertical"; color: root.cText; opacity: root.dropdown !== "" ? 1 : 0.8; width: 4; height: 14 }
+            IconGlyph { anchors.centerIn: parent; name: "moreVertical"; color: root.cText; opacity: menu.visible && (root.menuKind === "view" || root.menuKind === "project") ? 1 : 0.8; width: 4; height: 14 }
             HoverHandler { id: moreHover; cursorShape: Qt.PointingHandCursor }
-            TapHandler { onTapped: { root.addMenuOpen = false; root.dropdown = root.dropdown === "" ? (root.inProject ? "project" : "view") : "" } }
+            TapHandler { onTapped: { root.addMenuOpen = false; root.openMenu(root.inProject ? "project" : "view", null, moreBtn, moreBtn.width - menu.width, moreBtn.height + 1) } }
         }
     }
 
-    // the dots' menu (FreeShow's .projectDropdown)
-    Rectangle {
-        id: dropdownCard
-        visible: root.dropdown !== ""
-        z: 30
-        x: root.width - width - 5; y: 31
-        width: 214; height: dropdownColumn.height + 2
-        radius: 6; color: root.cDarkest; border.color: root.cLighter
-        Column {
-            id: dropdownColumn
-            x: 1; y: 1; width: parent.width - 2
-            Repeater {
-                model: root.dropdown !== "" ? root.entriesFor(root.dropdown, null) : []
-                delegate: Item {
-                    id: entry
-                    required property var modelData
-                    width: dropdownColumn.width
-                    height: modelData.divider === true ? 1 : 34
-                    Rectangle { visible: entry.modelData.divider === true; width: parent.width; height: 1; color: root.cLighter }
-                    Rectangle { visible: entry.modelData.divider !== true; anchors.fill: parent; color: entryHover.hovered ? Theme.hoverBg : "transparent" }
-                    Text {
-                        visible: entry.modelData.divider !== true
-                        x: 12; anchors.verticalCenter: parent.verticalCenter
-                        text: entry.modelData.label ?? ""
-                        color: entry.modelData.danger === true ? Theme.dangerLight : root.cText
-                        // Medium for the same reason as the names behind it: a
-                        // Normal mono stroke at 15 px reads grey, not white.
-                        font.family: Theme.fontFamily; font.pixelSize: 15; font.weight: Font.Medium
-                    }
-                    HoverHandler { id: entryHover; cursorShape: Qt.PointingHandCursor }
-                    TapHandler {
-                        enabled: entry.modelData.divider !== true
-                        onTapped: { root.menuKind = root.dropdown; root.menuTarget = null; root.menuChosen(entry.modelData.label) }
-                    }
-                }
-            }
-        }
-    }
-
-    // a press anywhere else in the panel shuts the dots menu and the + menu
+    // a press anywhere else in the panel shuts the + menu
     MouseArea {
         anchors.fill: parent
         z: 9
-        enabled: root.dropdown !== "" || root.addMenuOpen
-        onPressed: (mouse) => { root.dropdown = ""; root.addMenuOpen = false; mouse.accepted = true }
+        enabled: root.addMenuOpen
+        onPressed: (mouse) => { root.addMenuOpen = false; mouse.accepted = true }
     }
 
-    // ---- the + menu: pill buttons in a rounded tray above the + button (FreeShow's .addMenu) ------------------------------------------
+    // ---- the + menu: pill buttons in a rounded tray above the + button (the add menu) ------------------------------------------
     // one pill: a leading icon, the label, and an optional faint icon at the right
     component AddPill: Rectangle {
         id: pill
@@ -662,7 +621,7 @@ Item {
         }
     }
 
-    // ---- the + button (FreeShow's FloatingInputs gradient): a 50px ring; the plus turns 135 degrees into an x while the menu is open -------
+    // ---- the + button (a gradient ring): 50px; the plus turns 135 degrees into an x while the menu is open -------
     Item {
         id: addButton
         z: 21
@@ -694,7 +653,7 @@ Item {
         }
         HoverHandler { id: addHover; cursorShape: Qt.PointingHandCursor }
         TapHandler {
-            onTapped: { root.dropdown = ""; root.addMenuOpen = !root.addMenuOpen }
+            onTapped: { menu.visible = false; root.addMenuOpen = !root.addMenuOpen }
             onDoubleTapped: { if (!root.addMenuOpen) return; root.addMenuOpen = false; root.addChosen(root.inProject ? "section" : "project") }
         }
     }

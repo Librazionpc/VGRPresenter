@@ -831,7 +831,7 @@ void OutputListModel::setStyle(int index, const QString &styleId)
     saveRoster();
 
     // Restyling the output that is on air takes effect immediately —
-    // FreeShow's output.style swap (the new style lands on the next frame).
+    // swapping the output's style (the new style lands on the next frame).
     if (m_outputs[index].active) {
         pushEngineStyle(normalized);
         emit activeStyleChanged();

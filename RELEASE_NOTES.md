@@ -8,6 +8,13 @@ in the middle of a service.
 
 ## What's New
 
+- **YouTube, from inside the app.** A YouTube streaming preset (Settings · Recording & Streaming) signs you in to your channel, makes and schedules broadcasts,
+  goes live from a Stream output without copying a stream key, shows the viewer count and live chat, and lets you give each
+  broadcast its own thumbnail (YouTube asks for a verified channel for that). Your
+  YouTube channel needs live streaming turned on once, in YouTube Studio.
+- **Add a video or sound from a link.** In Settings · A&V, a new **Link** choice takes a direct web address: a video or
+  sound file, a live stream, internet radio or a network camera. The app checks whether it is video or sound only and
+  puts it in the right place. A web page, such as a video site's watch page, is not a link to the video itself.
 - **Point the reader to their place.** With a Bible passage or a sermon from The Table in the centre preview,
   double-click a word to highlight it. That switches **Pointer** on, and pressing and dragging then highlights a whole
   stretch, in both Slide and Scroll mode. Just moving the mouse marks nothing. A highlight is kept: it shows on the
@@ -15,9 +22,15 @@ in the middle of a service.
   highlight hugs the letters, and you can choose its colour beside the button while Pointer is on, or under
   Settings · General → Pointer color.
 
-- **Highlights.** In Scripture and The Table, pick one or more verses or paragraphs and press **Highlight** above them.
-  They are kept under **Highlights** in the list on the left; click one to open it again, or press ✕ to remove it. The
-  list on the left is also cleaner.
+- **Highlights.** In Scripture and The Table, drag across some words on the centre preview (with **Pointer** on) and a
+  **Highlight** button appears beside it. Press it to keep that verse or paragraph under **Highlights** in the list on
+  the left; click it there to open it again, or press ✕ to remove it. The list on the left is also cleaner.
+
+- **Speaker Ref and Search History.** The list called History is now **Speaker Ref**. Under it, **Search History** keeps
+  what you searched for in that tab: pick a day and a time, click a search to run it again, or press ✕ to remove it.
+
+- **Fewer buttons under the monitors.** Just **Clear all** and the **Scroll mode / Slide mode** switch; the arrow,
+  play, lock and Show all buttons are gone. The Edit screen is unchanged.
 
 - **Auto scroll.** In Scroll mode, press **Auto scroll** at the top of the centre preview and the passage moves on by
   itself, on the screens when it is on air and on the preview only before that. Set the speed with **Auto scroll every
@@ -34,9 +47,8 @@ in the middle of a service.
   right side or both. These apply only there. The card also shows the source's own channels; a change to those changes
   the source everywhere.
 - **Sound over HDMI.** If a screen or projector can play sound, route a source to that output and it is heard there.
-- **See what the app reads.** The new **Privacy & Sensors** page in Settings lists what the app reads from your computer,
-  with a switch for what you can turn off. Vendor graphics-card data, pasting pictures and shortcuts used while another
-  program is in front are off until you allow them. The microphone and camera are too, unless you already had one set up.
+- **Camera or microphone blocked by Windows?** If you pick one that Windows has switched off, the app says so and
+  opens the right Windows setting.
 
 - **The speakers have their own settings.** Choose where the sound comes out, and set its volume, delay, channels and
   effects.
@@ -94,10 +106,10 @@ in the middle of a service.
 - **A recording tile's light blinks while it records.** It blinks red for as long as the recording runs and turns amber
   while the recording is paused. Recording and streaming tiles no longer pulse just because the app is live.
 - **Recordings live in the app's own folder, and you can move them.** Video goes into `recordings\video` and sound into
-  `recordings\audio`. Settings · Recording shows both and lets you choose a different folder for each. A preset can still
+  `recordings\audio`. Settings · Recording & Streaming shows both and lets you choose a different folder for each. A preset can still
   name its own folder, and a new preset starts with the folder you last used. Updating the app leaves your recordings
   where they are.
-- **A tidier Recording, Streaming & Audio page.** The two save folders sit side by side, and each preset is a card that
+- **A tidier Recording & Streaming page.** The two save folders sit side by side, and each preset is a card that
   shows its format at a glance and whether Routing uses it. A **⋮** button on each card offers Edit, Duplicate and Delete.
   The **Add preset** window matches: pick Recording, Audio or Streaming from three cards, then fill in the grouped fields.
 - **Tidier pop-up windows throughout.** Adding and editing outputs, sources, buses and styles, choosing templates and
@@ -151,6 +163,8 @@ in the middle of a service.
   everywhere.
 - **Fast scrolling gets to the end.** In Scroll mode, holding an arrow key or spinning the wheel could stop a few lines
   short of the last verse or paragraph, or leave its label behind.
+- **The two search boxes in Scripture and The Table.** The words search now remembers what you typed, even after closing the app, and typing in the
+  search at the top shows that box's results straight away.
 - **What you are showing stays when you change tabs.** Opening The Table or Scripture could wipe a dynamic show off the
   outputs and take it out of the centre preview. It now stays in both until you click something in another tab.
 - **A dynamic show is still there when you come back.** After switching tabs while one was on air, the centre preview

@@ -48,6 +48,10 @@ static const Suite kSuites[] = {
     {"platform", "frame-source-stills", TestQtFrameSourceStills},
 #endif
     {"platform", "qt-recording", TestQtRecordingContainer},
+    {"core", "link-source", TestLinkSource},
+    {"core", "youtube", TestYouTube},
+    {"core", "secret-store", TestSecretStore},
+    {"core", "web-client", TestWebClient},
     {"core", "assets", TestAssets},
     {"core", "drivers", TestDrivers},
     {"core", "database", TestDatabase},
@@ -228,7 +232,6 @@ static const Suite kSuites[] = {
     {"library", "project-library", TestProjectLibrary},
     {"settings", "app-settings", TestAppSettings},
     {"settings", "app-settings-shipped", TestAppSettingsShippedBaseline},
-    {"settings", "sensor-grant-seeding", TestSensorGrantSeeding},
     {"settings", "reference-pane-per-tab", TestReferencePaneSettingsArePerTab},
     {"settings", "smart-config", TestSmartConfig},
     {"settings", "data-protection", TestDataProtection},

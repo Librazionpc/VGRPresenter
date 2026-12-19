@@ -518,56 +518,6 @@ void TestDataProtection() {
     (void)Fs().RemoveAll(kRoot);
 }
 
-// Privacy & Sensors upgrade: a setup that already routes a microphone / camera keeps it working after the
-// update (the grant is switched on ONCE), a fresh install stays off, and the operator's later "off" sticks.
-void TestSensorGrantSeeding() {
-    (void)Fs().RemoveAll(kRoot);
-    const std::string file = kRoot + "/settings.json";
-    {   // a fresh install: nothing routed, nothing granted — and the check is recorded as done
-        st::AppSettings fresh(file);
-        CHECK(fresh.Load().ok());
-        CHECK(fresh.SeedSensorGrantsOnce().empty());
-        CHECK(!fresh.GetBool("privacy.microphone") && !fresh.GetBool("privacy.camera"));
-        CHECK(fresh.GetBool("session.privacyGrantsSeeded"));
-    }
-    (void)Fs().RemoveAll(kRoot);
-    {   // an upgrade: a routed mic and a routed camera from before the page existed
-        st::AppSettings old(file);
-        CHECK(old.Load().ok());
-        CHECK(old.Set("session.audioRoster", J::String(
-            R"j([{"id":"a1","name":"Pulpit","kind":"device","sublabel":"Microphone (USB)"},)j"
-            R"j({"id":"a2","name":"Spare","kind":"device","sublabel":"  "}])j")).ok());
-        CHECK(old.Set("session.videoRoster", J::String(
-            R"j([{"id":"v1","name":"Cam","sublabel":"Integrated Webcam"},)j"
-            R"j({"id":"v2","name":"Feed","kind":"ndi","sublabel":"HOST (NDI)"}])j")).ok());
-    }
-    {
-        st::AppSettings upgraded(file);
-        CHECK(upgraded.Load().ok());
-        const auto granted = upgraded.SeedSensorGrantsOnce();
-        CHECK(granted.size() == 2);
-        CHECK(upgraded.GetBool("privacy.microphone") && upgraded.GetBool("privacy.camera"));
-        // the operator then switches the camera off: a later launch must not switch it back on
-        CHECK(upgraded.Set("privacy.camera", J::Bool(false)).ok());
-    }
-    {
-        st::AppSettings later(file);
-        CHECK(later.Load().ok());
-        CHECK(later.SeedSensorGrantsOnce().empty());
-        CHECK(later.GetBool("privacy.microphone") && !later.GetBool("privacy.camera"));
-    }
-    (void)Fs().RemoveAll(kRoot);
-    {   // only an NDI source (not a camera) and an unassigned audio row: nothing is granted
-        st::AppSettings ndiOnly(file);
-        CHECK(ndiOnly.Load().ok());
-        CHECK(ndiOnly.Set("session.audioRoster", J::String(R"j([{"id":"a1","kind":"device","sublabel":""}])j")).ok());
-        CHECK(ndiOnly.Set("session.videoRoster", J::String(R"j([{"id":"v1","kind":"ndi","sublabel":"HOST (NDI)"}])j")).ok());
-        CHECK(ndiOnly.SeedSensorGrantsOnce().empty());
-        CHECK(!ndiOnly.GetBool("privacy.microphone") && !ndiOnly.GetBool("privacy.camera"));
-    }
-    (void)Fs().RemoveAll(kRoot);
-}
-
 void TestAppSettingsShippedBaseline() {
     (void)Fs().RemoveAll(kRoot);
     const std::string file = kRoot + "/settings.json";

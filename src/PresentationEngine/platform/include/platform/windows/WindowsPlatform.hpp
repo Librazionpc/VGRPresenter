@@ -13,6 +13,8 @@
 #include "platform/qt/QtComposed.hpp"
 #include "platform/windows/WindowsEnvironment.hpp"
 #include "platform/common/Socket.hpp"
+#include "platform/qt/QtWebClient.hpp"
+#include "platform/windows/WindowsSecretStore.hpp"
 #include "platform/qt/QtDialogs.hpp"
 
 #include <chrono>
@@ -30,6 +32,7 @@ public:
 
     SystemInfo Info() override;
     std::string OsName() const override { return "Windows"; }
+    bool IsCaptureBlocked(CaptureKind kind) override;
     std::string OsVersion() const override;
     std::string Arch() const override;
     PlatformCapabilities Capabilities() const override;
@@ -80,6 +83,8 @@ private:
     // Desktop notifications are Qt's alone (the tray icon's message, the same class on every OS).
     QtNotifications notifications_;
     SocketFactory sockets_;   // the same BSD-socket class on every OS (common/Socket.hpp)
+    QtWebClient web_;
+    WindowsSecretStore secrets_;
 
     std::string lastMonitorIds_;
     std::optional<PowerInfo> lastPower_;

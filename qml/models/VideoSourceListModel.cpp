@@ -10,6 +10,8 @@
 #include "platform/qt/QtScreens.hpp"
 
 #include <QFileInfo>
+#include "core/common/WebAddress.hpp"
+#include "modules/media/LinkSource.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -308,9 +310,11 @@ QHash<int, QByteArray> VideoSourceListModel::roleNames() const
 }
 
 namespace {
-// A media source IS its file: until somebody renames it, its name is the file's name (no extension).
+// A media source IS its file (or link): until somebody renames it, its name is the file's name (no extension).
 QString fileTitleOf(const QString &path)
 {
+    if (bps::IsWebAddress(path.toStdString()))
+        return QString::fromStdString(bps::media::LinkTitle(path.toStdString()));
     return QFileInfo(path).completeBaseName();
 }
 // "Not renamed": empty, the generated "New Source N", or still the previous file's own name.

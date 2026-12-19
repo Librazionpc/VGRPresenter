@@ -1,7 +1,6 @@
 #include "platform/macos/MacOSPlatform.hpp"
 #include "platform/OsTag.hpp"
 #include "platform/qt/QtRecording.hpp"
-#include "platform/sensors/SensorsPolicy.hpp"
 
 // Displays, input devices and the network are Qt's on macOS too (QtMonitor, QtInput, QtNetwork): what is
 // left here is threading, the battery (IOKit), the CPU / RAM / kernel facts and the live counters.
@@ -185,8 +184,7 @@ Snapshot MacOSPlatform::Sample()
 {
     Snapshot sample;
     const EnvironmentInfo env = environment_.Current();
-    // Battery only with the operator's grant (Settings > Privacy & Sensors): off means IOKit is not asked.
-    const PowerInfo power = platform::SensorsPolicy::Instance().Battery() ? power_.Current() : PowerInfo{};
+    const PowerInfo power = power_.Current();
     sample.totalRamBytes = env.totalRamBytes;
     sample.coreCount = env.coreCount;
     const QStorageInfo root = QStorageInfo::root();

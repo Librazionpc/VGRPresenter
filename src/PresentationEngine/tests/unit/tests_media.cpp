@@ -2,9 +2,61 @@
 
 #include "core/config/Json.hpp"
 #include "core/threading/QtThread.hpp"
+#include "modules/media/LinkSource.hpp"
 #include "modules/media/MediaLibrary.hpp"
 #include "modules/media/ThumbnailCache.hpp"
 #include "modules/rendering/PngCodec.hpp"
+
+namespace {
+// Stands in for the platform player: says whatever the test set, or that it cannot open the address.
+struct FakeLinkPlayer final : bps::media::IFrameSource {
+    bool opens = true;
+    bps::media::StreamProbe answer;
+    std::string asked;
+    bps::Result<bps::media::Picture> Grab(const std::string&, bps::media::MediaKind, double, int) override {
+        return bps::Error::Make(bps::Err::Unsupported, "test", "not used");
+    }
+    bps::Result<bps::media::StreamProbe> Probe(const std::string& url, int) override {
+        asked = url;
+        if (!opens) return bps::Error::Make(bps::Err::Unsupported, "test", "cannot open");
+        return answer;
+    }
+};
+} // namespace
+
+void TestLinkSource() {
+    namespace md = bps::media;
+    // What counts as a link, and what is a file.
+    CHECK(md::NormalizeLink("  https://example.org/a.mp4 ") == "https://example.org/a.mp4");
+    CHECK(md::NormalizeLink("RTSP://cam.local:554/h264") == "RTSP://cam.local:554/h264");
+    CHECK(md::NormalizeLink("radio.example.org/live.mp3") == "https://radio.example.org/live.mp3");
+    CHECK(md::NormalizeLink("C:\\Videos\\a.mp4").empty());
+    CHECK(md::NormalizeLink("C:/Videos/a.mp4").empty());
+    CHECK(md::NormalizeLink("song.mp3").empty());
+    CHECK(md::NormalizeLink("file:///C:/a.mp4").empty());
+    CHECK(md::NormalizeLink("https://").empty());
+    CHECK(md::NormalizeLink("https:///nohost").empty());
+    CHECK(md::NormalizeLink("not a link").empty());
+    CHECK(md::NormalizeLink("").empty());
+    // Names.
+    CHECK(md::LinkTitle("https://example.org/talks/Sunday%20Morning.mp4?key=1") == "Sunday Morning");
+    CHECK(md::LinkTitle("https://user:secret@www.example.org:8080/live/index.m3u8") == "example.org");
+    CHECK(md::LinkTitle("http://radio.example.org/") == "radio.example.org");
+    // What it holds.
+    FakeLinkPlayer player;
+    player.answer = {true, true};
+    CHECK(md::CheckLink("example.org/a.mp4", player).type == md::LinkType::Video);
+    CHECK(player.asked == "https://example.org/a.mp4");
+    player.answer = {false, true};
+    CHECK(md::CheckLink("https://example.org/a.mp3", player).type == md::LinkType::Audio);
+    player.answer = {false, false};
+    CHECK(md::CheckLink("https://example.org/a", player).type == md::LinkType::Unreadable);
+    player.opens = false;
+    CHECK(md::CheckLink("https://example.org/page", player).type == md::LinkType::Unreadable);
+    player.asked.clear();
+    CHECK(md::CheckLink("C:/a.mp4", player).type == md::LinkType::Invalid);
+    CHECK(player.asked.empty());   // nothing is opened for what is not a link
+}
 
 void TestMediaEngine() {
     auto& eng = m::MediaEngine::Instance();
@@ -523,7 +575,7 @@ void TestThumbnailCache() {
     CHECK(cache.Still(photo, mm::MediaKind::Image, 100).ok());
     CHECK(source->grabs == 2);
 
-    // A video's still is its MIDDLE (FreeShow's seek 0.5); its moving frames step through it.
+    // A video's still is its MIDDLE (seek 0.5); its moving frames step through it.
     CHECK(cache.Still(video, mm::MediaKind::Video, 250).ok());
     CHECK(!source->fractions.empty() && source->fractions.back() == 0.5);
     CHECK(cache.Frame(video, 0, 250).ok());
@@ -559,7 +611,7 @@ void TestThumbnailCache() {
         auto meta = fs.Metadata(photo);
         CHECK(meta.ok() && meta.value().modifiedEpochNs > 1'500'000'000'000'000'000LL);
     }
-    // A source newer than its thumbnail regenerates it (FreeShow: source mtime > thumbnail mtime).
+    // A source newer than its thumbnail regenerates it (source mtime > thumbnail mtime).
     const int beforeEdit = source->grabs;
     std::this_thread::sleep_for(std::chrono::milliseconds(300));   // above the file system's timestamp granularity
     MakeFile(photo, "edited");

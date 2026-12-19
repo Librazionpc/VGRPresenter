@@ -49,7 +49,8 @@ Item {
     // A dialog's channel rows: the source's own channels as sent (the form applies its fader and knobs).
     // Camera / screen feeds carry no sound; a muted source meters nothing.
     function videoLiveLevels(sublabel, kind, muted, level) {
-        if ((kind !== "media" && kind !== "ndi") || muted)
+        const held = root.meterKind(kind, sublabel)
+        if ((held !== "media" && held !== "ndi") || muted)
             return []
         return SoundLevels.rawChannels(root.audioMeterList, sublabel)
     }
@@ -297,9 +298,9 @@ Item {
         for (const data of root.busSources("video"))
             add(data.sublabel, data.kind)
         if (root.editVideoIndex >= 0)
-            add(root.editVideoSublabel, root.editVideoKind)
+            add(root.editVideoSublabel, root.meterKind(root.editVideoKind, root.editVideoSublabel))
         if (root.addSourceShown && root.addSourceType === "video")
-            add(root.addSourceSublabel, root.addSourceKind)
+            add(root.addSourceSublabel, root.meterKind(root.addSourceKind, root.addSourceSublabel))
         return out
     }
     function cleanupAudioVideoPreviews() {
@@ -336,11 +337,123 @@ Item {
 
     // A media source IS its file: its name is the file's name until somebody renames it.
     function fileTitleOf(path) {
+        if (EngineBridge.isLink(String(path)))
+            return EngineBridge.linkTitle(String(path))
         const s = String(path).replace(/\\/g, "/")
         const f = s.substring(s.lastIndexOf("/") + 1)
         const d = f.lastIndexOf(".")
         return d > 0 ? f.substring(0, d) : f
     }
+    // ---- LINK sources -----------------------------------------------------------------------------------------------
+    // "Link" is a choice in the dialogs; the source itself is a media source whose file is a web address. The ENGINE
+    // says what a link holds (EngineBridge.checkLink); this only asks, and takes the operator to the right place.
+    function storedKind(kind) { return kind === "link" ? "media" : kind }
+    function shownKind(kind, sublabel) {
+        return kind === "media" && EngineBridge.isLink(String(sublabel || "")) ? "link" : kind
+    }
+    // (nothing opens a half-typed address: only a link that has been checked is metered or previewed)
+    function meterKind(kind, sublabel) {
+        return kind === "link" ? (sublabel === root.linkGood ? "media" : "") : kind
+    }
+    property string linkGood: ""          // the address the last check could play
+    property string linkNote: ""
+    property bool linkNoteIsProblem: false
+    property int linkToken: 0
+    property string linkTarget: ""        // "addAudio" | "addVideo" | "editAudio" | "editVideo"
+    function resetLink(known) {
+        linkDebounce.stop()
+        root.linkToken++
+        root.linkGood = known || ""
+        root.linkNote = ""
+        root.linkNoteIsProblem = false
+    }
+    function linkSublabel(target) {
+        return target === "editAudio" ? root.editAudioSublabel : target === "editVideo" ? root.editVideoSublabel
+             : root.addSourceSublabel
+    }
+    function typeLink(target, text) {
+        root.resetLink("")
+        root.linkTarget = target
+        if (target === "editAudio") root.editAudioSublabel = text
+        else if (target === "editVideo") root.editVideoSublabel = text
+        else root.addSourceSublabel = text
+        if (text.trim() !== "")
+            linkDebounce.restart()
+    }
+    function runLinkCheck() {
+        linkDebounce.stop()
+        const typed = root.linkSublabel(root.linkTarget).trim()
+        if (typed === "")
+            return
+        root.linkNote = qsTr("Checking the link…")
+        root.linkNoteIsProblem = false
+        EngineBridge.checkLink(typed, ++root.linkToken)
+    }
+    // May this dialog be saved with what is in its link box? If not, say why and check.
+    function linkReady(target) {
+        const value = root.linkSublabel(target)
+        if (value !== "" && value === root.linkGood)
+            return true
+        root.linkTarget = target
+        if (value.trim() === "") {
+            root.linkNote = qsTr("Paste a link first.")
+            root.linkNoteIsProblem = true
+        } else if (!linkDebounce.running && root.linkNoteIsProblem) {
+            return false    // already said why
+        } else {
+            root.runLinkCheck()
+        }
+        return false
+    }
+    function takeLinkAnswer(type, url, title) {
+        const target = root.linkTarget
+        if (type === "invalid" || type === "unreadable") {
+            root.linkNoteIsProblem = true
+            root.linkNote = type === "invalid"
+                ? qsTr("That is not a web address. Paste a direct link to a video or sound.")
+                : qsTr("The app could not play that address. It needs a direct link to a video or sound file or stream, not a web page.")
+            return
+        }
+        const sound = type === "audio"
+        root.linkGood = url
+        root.linkNoteIsProblem = false
+        root.linkNote = sound ? qsTr("Sound only.") : qsTr("Video.")
+        if (target === "editAudio") {
+            root.editAudioSublabel = url
+        } else if (target === "editVideo") {
+            root.editVideoSublabel = url
+            if (sound) root.linkNote = qsTr("This link is sound only, so there will be no picture.")
+        } else if (target === "addAudio" && sound || target === "addVideo" && !sound) {
+            root.addSourceSublabel = url
+            if (root.addSourceName === "" || /^New Source \d+$/.test(root.addSourceName))
+                root.addSourceName = title
+        } else {
+            // THE RIGHT PLACE FOR WHAT IT IS: a sound link moves to Add audio source, a video link to Add video source.
+            const name = root.addSourceName !== "" ? root.addSourceName : title
+            root.openAddSource(sound ? "audio" : "video")
+            root.addSourceKind = "link"
+            root.addSourceSublabel = url
+            root.addSourceName = name
+            root.linkGood = url
+            root.linkTarget = sound ? "addAudio" : "addVideo"
+            root.linkNote = sound ? qsTr("This link is sound only, so it is being added as an audio source.")
+                                  : qsTr("This link is a video, so it is being added as a video source.")
+        }
+        root.syncAudioMeters()
+    }
+    Timer {
+        id: linkDebounce
+        interval: 900
+        onTriggered: root.runLinkCheck()
+    }
+    Connections {
+        target: EngineBridge
+        function onLinkChecked(token, type, url, title) {
+            if (token === root.linkToken)
+                root.takeLinkAnswer(type, url, title)
+        }
+    }
+
     // "Not renamed": empty, the generated "New Source N", or still the previous file's own name.
     function nameIsAutomatic(name, previousPath) {
         const n = String(name || "")
@@ -431,8 +544,9 @@ Item {
         const data = AudioInputListModel.getInput(index)
         root.editAudioIndex = index
         root.editAudioName = data.name
-        root.editAudioKind = data.kind
+        root.editAudioKind = root.shownKind(data.kind, data.sublabel)
         root.editAudioSublabel = data.sublabel
+        root.resetLink(root.editAudioKind === "link" ? data.sublabel : "")
         // Fresh buffer per row — a previous row's remembered picks must
         // never leak into this one.
         root.editAudioSublabelByKind = ({})
@@ -447,8 +561,10 @@ Item {
     function saveEditAudio() {
         if (root.editAudioIndex < 0)
             return
+        if (root.editAudioKind === "link" && !root.linkReady("editAudio"))
+            return
         AudioInputListModel.renameInput(root.editAudioIndex, root.editAudioName)
-        AudioInputListModel.setKind(root.editAudioIndex, root.editAudioKind)
+        AudioInputListModel.setKind(root.editAudioIndex, root.storedKind(root.editAudioKind))
         AudioInputListModel.setSublabel(root.editAudioIndex, root.editAudioSublabel)
         AudioInputListModel.setLevel(root.editAudioIndex, root.editAudioLevel)
         AudioInputListModel.setMuted(root.editAudioIndex, root.editAudioMuted)
@@ -505,6 +621,7 @@ Item {
     readonly property var audioKinds: [
         { key: "device", label: qsTr("Device") },
         { key: "media", label: qsTr("Media") },
+        { key: "link", label: qsTr("Link") },
         { key: "ndi", label: qsTr("NDI") }
     ]
 
@@ -534,6 +651,7 @@ Item {
         { key: "camera", label: qsTr("Camera") },
         { key: "screen", label: qsTr("Screen") },
         { key: "media", label: qsTr("Media") },
+        { key: "link", label: qsTr("Link") },
         { key: "ndi", label: qsTr("NDI") }
     ]    // Capture modes for the video dialogs' Resolution picker. The ENGINE
     readonly property var videoModes: [
@@ -615,7 +733,7 @@ Item {
         return previous
     }
     function videoKindHasAudio(kind) {
-        return kind === "media" || kind === "ndi"
+        return kind === "media" || kind === "link" || kind === "ndi"
     }
     // Modes + fps ceiling for the picked device (camera rows only — screen
     // and media have no per-device capability list yet).
@@ -649,17 +767,21 @@ Item {
         root.addSourceEffects = AudioInputListModel.defaultEffectsTemplate()
         root.addSourceSelectedEffect = ""
         root.addSourceShown = true
+        root.resetLink("")
         if (type === "audio") EngineBridge.refreshAudioDevices()
         else EngineBridge.refreshDevices()
         root.syncAudioMeters()
     }
 
     function submitAddSource() {
+        if (root.addSourceKind === "link"
+                && !root.linkReady(root.addSourceType === "audio" ? "addAudio" : "addVideo"))
+            return
         if (root.addSourceType === "audio") {
             AudioInputListModel.addInput()
             const idx = AudioInputListModel.rowCount() - 1
             AudioInputListModel.renameInput(idx, root.addSourceName)
-            AudioInputListModel.setKind(idx, root.addSourceKind)
+            AudioInputListModel.setKind(idx, root.storedKind(root.addSourceKind))
             AudioInputListModel.setSublabel(idx, root.addSourceSublabel)
             AudioInputListModel.setLevel(idx, root.addSourceLevel)
             AudioInputListModel.setMuted(idx, root.addSourceMuted)
@@ -684,7 +806,7 @@ Item {
                     AudioInputListModel.setEqBand(idx, slot, e.gains[slot])
             }
         } else {
-            VideoSourceListModel.addSourceWith(root.addSourceName, root.addSourceKind,
+            VideoSourceListModel.addSourceWith(root.addSourceName, root.storedKind(root.addSourceKind),
                                                root.addSourceSublabel,
                                                root.addSourceLevel,
                                                root.addSourceMuted)
@@ -715,8 +837,9 @@ Item {
                               && root.nameIsAutomatic(data.name, ""))
             ? root.fileTitleOf(data.sublabel) : data.name   // an un-renamed media source shows its file's name
         root.editVideoSublabelByKind = ({})   // fresh buffer per row
-        root.editVideoKind = data.kind
+        root.editVideoKind = root.shownKind(data.kind, data.sublabel)
         root.editVideoSublabel = data.sublabel
+        root.resetLink(root.editVideoKind === "link" ? data.sublabel : "")
         root.editVideoMode = data.mode !== undefined ? data.mode : ""
         root.editVideoMuted = data.muted
         root.editVideoLevel = data.level
@@ -726,14 +849,16 @@ Item {
     function saveEditVideo() {
         if (root.editVideoIndex < 0)
             return
+        if (root.editVideoKind === "link" && !root.linkReady("editVideo"))
+            return
         VideoSourceListModel.renameSource(root.editVideoIndex, root.editVideoName)
-        VideoSourceListModel.setKind(root.editVideoIndex, root.editVideoKind)
+        VideoSourceListModel.setKind(root.editVideoIndex, root.storedKind(root.editVideoKind))
         VideoSourceListModel.setSublabel(root.editVideoIndex, root.editVideoSublabel)
         VideoSourceListModel.setMode(root.editVideoIndex, root.editVideoMode)
         VideoSourceListModel.setMuted(root.editVideoIndex, root.editVideoMuted)
         VideoSourceListModel.setLevel(root.editVideoIndex, root.editVideoLevel)
         // This source's file is playing right now: the new level/mute applies to what is heard.
-        if (root.editVideoKind === "media" && LiveOutputService.mediaOnAir
+        if (root.storedKind(root.editVideoKind) === "media" && LiveOutputService.mediaOnAir
                 && String(LiveOutputService.mediaPath).replace(/\\/g, "/").toLowerCase()
                    === String(root.editVideoSublabel).replace(/\\/g, "/").toLowerCase())
             LiveOutputService.setMediaLevel(root.editVideoLevel, root.editVideoMuted)
@@ -2285,6 +2410,7 @@ Text {
                                     cache: true
                                     fillMode: Image.PreserveAspectCrop
                                     source: vidRow.kind === "media" && vidRow.sublabel !== "" && vidProbe.inView
+                                            && !EngineBridge.isLink(vidRow.sublabel)
                                             ? "image://mediathumb/250/-1/" + encodeURIComponent(vidRow.sublabel) : ""
                                     // The provider answers "no picture" with a 1x1 transparent image.
                                     visible: vidRow.kind === "media" && status === Image.Ready && sourceSize.width > 1
@@ -2508,6 +2634,47 @@ Text {
         }
     }
 
+    // ---- Windows has the camera or microphone switched off ----------------
+    // The only permission is the operating system's: opening a device is what makes Windows ask, where it can. This
+    // is for a pick it has already refused, which would otherwise just look like a dead camera or microphone.
+    readonly property string pickedCapture: {
+        if (root.addSourceShown && root.addSourceSublabel !== "") {
+            if (root.addSourceType === "video" && root.addSourceKind === "camera")
+                return "camera:" + root.addSourceSublabel
+            if (root.addSourceType === "audio" && root.addSourceKind === "device")
+                return "microphone:" + root.addSourceSublabel
+        }
+        if (root.editVideoIndex >= 0 && root.editVideoKind === "camera" && root.editVideoSublabel !== "")
+            return "camera:" + root.editVideoSublabel
+        if (root.editAudioIndex >= 0 && root.editAudioKind === "device" && root.editAudioSublabel !== "")
+            return "microphone:" + root.editAudioSublabel
+        return ""
+    }
+    property string blockedCapture: ""    // "" | "camera" | "microphone": the popup is up
+    onPickedCaptureChanged: {
+        const kind = root.pickedCapture.split(":")[0]
+        root.blockedCapture = kind !== "" && EngineBridge.captureBlocked(kind) ? kind : ""
+    }
+    ConfirmDialog {
+        id: captureBlockedDialog
+        objectName: "captureBlockedDialog"
+        shown: root.blockedCapture !== ""
+        title: root.blockedCapture === "camera" ? qsTr("Windows is blocking the camera")
+                                                : qsTr("Windows is blocking the microphone")
+        message: root.blockedCapture === "camera"
+            ? qsTr("VGR Presenter cannot use a camera until Windows allows it. In the page that opens, turn on Camera access and \u201CLet desktop apps access your camera\u201D, then pick the camera again.")
+            : qsTr("VGR Presenter cannot use a microphone until Windows allows it. In the page that opens, turn on Microphone access and \u201CLet desktop apps access your microphone\u201D, then pick the microphone again.")
+        confirmLabel: qsTr("Open Windows settings")
+        cancelLabel: qsTr("Not now")
+        confirmVariant: "primary"
+        onConfirmed: {
+            Qt.openUrlExternally(root.blockedCapture === "camera" ? "ms-settings:privacy-webcam"
+                                                                  : "ms-settings:privacy-microphone")
+            root.blockedCapture = ""
+        }
+        onDismissed: root.blockedCapture = ""
+    }
+
     // ---- Delete confirm — one dialog serves all three columns.
     ConfirmDialog {
         id: rowDeleteDialog
@@ -2617,6 +2784,10 @@ Text {
                     sourceLabel: qsTr("Source")
                     sourceValue: root.editAudioSublabel
                     sourceOptions: root.audioSourceOptions(root.editAudioKind)
+                    sourceIsLink: root.editAudioKind === "link"
+                    linkNote: root.linkNote
+                    linkNoteIsProblem: root.linkNoteIsProblem
+                    onLinkTyped: (t) => root.typeLink("editAudio", t)
                     onSourcePicked: (v) => {
                         root.editAudioSublabel = root.resolveAudioSourcePick(v, root.editAudioSublabel, "editAudio")
                     }
@@ -2767,6 +2938,10 @@ Text {
                 sourceLabel: qsTr("Source")
                 sourceValue: root.editVideoSublabel
                 sourceOptions: root.videoSourceOptions(root.editVideoKind)
+                sourceIsLink: root.editVideoKind === "link"
+                linkNote: root.linkNote
+                linkNoteIsProblem: root.linkNoteIsProblem
+                onLinkTyped: (t) => root.typeLink("editVideo", t)
                 onSourcePicked: (v) => {
                     root.editVideoSublabel = root.resolveVideoSourcePick(v, root.editVideoSublabel, "editVideo")
                     root.editVideoMode = ""
@@ -2776,7 +2951,7 @@ Text {
                 showDelay: false
                 showVolume: root.videoKindHasAudio(root.editVideoKind)
                 showChannels: root.videoKindHasAudio(root.editVideoKind)
-                percentVolume: root.editVideoKind === "media"
+                percentVolume: root.storedKind(root.editVideoKind) === "media"
                 volume: root.editVideoLevel
                 muted: root.editVideoMuted
                 channels: 2
@@ -2837,13 +3012,14 @@ Text {
             // ---- Preview (the one section audio has no counterpart for)
             VideoPreviewPane {
                 width: parent.width
-                kind: root.editVideoKind
+                kind: root.storedKind(root.editVideoKind)
                 // Camera/screen/NDI go live (a real tap); media stays decorative.
                 previewLabel: root.editVideoKind === "camera" || root.editVideoKind === "screen"
                               || root.editVideoKind === "ndi"
                               ? root.editVideoSublabel : ""
                 // A media source plays its file here, at the dialog's volume (see VideoPreviewPane).
-                mediaSource: root.editVideoKind === "media" ? root.editVideoSublabel : ""
+                mediaSource: root.meterKind(root.editVideoKind, root.editVideoSublabel) === "media"
+                             ? root.editVideoSublabel : ""
                 mediaVolume: root.editVideoLevel
                 active: editVideoDialog.shown
                 muted: root.editVideoMuted
@@ -3207,6 +3383,10 @@ Text {
                     sourceLabel: qsTr("Source")
                     sourceValue: root.addSourceSublabel
                     sourceOptions: root.audioSourceOptions(root.addSourceKind)
+                    sourceIsLink: root.addSourceKind === "link"
+                    linkNote: root.linkNote
+                    linkNoteIsProblem: root.linkNoteIsProblem
+                    onLinkTyped: (t) => root.typeLink("addAudio", t)
                     onSourcePicked: (v) => {
                         root.addSourceSublabel = root.resolveAudioSourcePick(v, root.addSourceSublabel, "addSourceAudio")
                     }
@@ -3306,6 +3486,10 @@ Text {
                                    : qsTr("Pick a source")
                 sourceValue: root.addSourceSublabel
                 sourceOptions: root.videoSourceOptions(root.addSourceKind)
+                sourceIsLink: root.addSourceKind === "link"
+                linkNote: root.linkNote
+                linkNoteIsProblem: root.linkNoteIsProblem
+                onLinkTyped: (t) => root.typeLink("addVideo", t)
                 onSourcePicked: (v) => {
                     root.addSourceSublabel = root.resolveVideoSourcePick(v, root.addSourceSublabel, "addSourceVideo")
                     // A new device is a new capability set — the old mode
@@ -3315,7 +3499,7 @@ Text {
                 showDelay: false
                 showVolume: root.videoKindHasAudio(root.addSourceKind)
                 showChannels: root.videoKindHasAudio(root.addSourceKind)
-                percentVolume: root.addSourceKind === "media"
+                percentVolume: root.storedKind(root.addSourceKind) === "media"
                 volume: root.addSourceLevel
                 muted: root.addSourceMuted
                 channels: 2
@@ -3335,7 +3519,9 @@ Text {
                 showHint: false
                 paneObjectName: "selfTestPreviewPane"   // the ADD dialog's pane — the grab target
                 active: addSourceDialog.shown           // closed dialog = camera released
-                kind: root.addSourceKind
+                kind: root.storedKind(root.addSourceKind)
+                mediaSource: root.addSourceKind === "link" && root.addSourceSublabel === root.linkGood
+                             ? root.addSourceSublabel : ""
                 // Camera/screen/NDI go live (a real tap); media stays
                 // decorative (no live tap exists for a file pick).
                 previewLabel: root.addSourceKind === "camera" || root.addSourceKind === "screen"

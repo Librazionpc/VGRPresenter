@@ -12,7 +12,7 @@ namespace bps::import {
 enum class ImportKind : int {
     Show = 0,       // songs / presentations -> shows
     Bible,          // scripture -> installed Bibles
-    Project,        // a FreeShow project: a list of shows
+    Project,        // a project file: a list of shows
     Template,       // slide templates
     Calendar,       // calendar events
     Other,          // actions, stage layouts, themes: things this app has no counterpart for (yet)
@@ -27,7 +27,7 @@ struct ImportFormat {
     std::vector<std::string> extensions;  // lower case, without the dot: { "txt" }
     ImportKind kind = ImportKind::Show;
     bool available = true;                // false: known, but its converter is not written yet (the dialog says so)
-    // Where the Import dialog puts it (FreeShow's Import popup): "freeshow" (its own files), "media" (Lessons.church, PDF,
+    // Where the Import dialog puts it: the native files' section, "media" (Lessons.church, PDF,
     // PowerPoint), "text" (song and lyric formats), "bible" (scripture), "calendar".
     std::string section = "text";
     bool primary = false;                 // shown up front in its section; the rest are behind "More options"
@@ -49,7 +49,7 @@ struct ImportedSlide {
     std::string text;         // lines separated by "\n"
     std::string notes;
     std::string chordsJson;   // "[[{\"pos\":0,\"key\":\"C\"}], ...]" one entry per line, or "" (no chords)
-    // FreeShow slides may contain several independently positioned text items.
+    // A native show's slide may contain several independently positioned text items.
     // Other import formats leave this empty and use the ordinary single text box.
     std::vector<presentation::ContentBlock> blocks;
 };

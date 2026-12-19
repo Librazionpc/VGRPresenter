@@ -101,7 +101,7 @@ std::vector<std::string> Components(const std::string& path) {
 } // namespace
 
 std::string MediaPathHash(std::string_view path) {
-    // FreeShow's filePathHashCode: hash = hash * 31 + char, wrapped to 32 bits.
+    // The file-path hash: hash = hash * 31 + char, wrapped to 32 bits.
     uint32_t hash = 0;
     for (char raw : path) {
         const unsigned char c = static_cast<unsigned char>(raw == '\\' ? '/' : raw);

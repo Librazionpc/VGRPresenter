@@ -394,7 +394,7 @@ Rectangle {
         HoverDetail {
             anchors.fill: parent
             title: qsTr("Service Start Now")
-            detail: qsTr("History counts from this minute on (now %1). Scripture follows it unless its tab has its own time.")
+            detail: qsTr("Speaker Ref counts from this minute on (now %1). Scripture follows it unless its tab has its own time.")
                     .arg(HistoryWindow.windowText(root.historyRaw))
         }
     }

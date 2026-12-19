@@ -38,7 +38,7 @@ struct LibrarySubfolder {
     size_t count = 0;       // files in it AND everything below it
 };
 
-// FreeShow's file-path hash: a 32-bit rolling hash rendered as "a<n>" (or "i<n>" for a
+// The file-path hash: a 32-bit rolling hash rendered as "a<n>" (or "i<n>" for a
 // negative value). Short, stable, and safe to use in a file name.
 std::string MediaPathHash(std::string_view path);
 

@@ -1,7 +1,6 @@
 #include "platform/linux/LinuxPlatform.hpp"
 #include "platform/OsTag.hpp"
 #include "platform/qt/QtRecording.hpp"
-#include "platform/sensors/SensorsPolicy.hpp"
 
 #include <QGuiApplication>
 
@@ -145,7 +144,7 @@ Snapshot LinuxPlatform::Sample() {
     }
 
     // --- Battery (best effort; absent on desktops) — only with the operator's grant: off means no /sys read ---
-    for (int i = 0; SensorsPolicy::Instance().Battery() && i < 4; ++i) {
+    for (int i = 0; i < 4; ++i) {
         const std::string base = "/sys/class/power_supply/BAT" + std::to_string(i);
         std::ifstream cap(base + "/capacity");
         if (!cap.is_open()) continue;

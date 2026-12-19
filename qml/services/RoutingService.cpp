@@ -249,7 +249,7 @@ QVector<RoutingService::RowSpec> RoutingService::rowSpecs() const
                 const QVariantMap cfg = preset.value(QStringLiteral("config")).toMap();
                 const QString url = cfg.value(QStringLiteral("serverUrl")).toString().trimmed();
                 const QString key = cfg.value(QStringLiteral("streamKey")).toString().trimmed();
-                if (!url.isEmpty() && !key.isEmpty())
+                if (!url.isEmpty() && (!key.isEmpty() || PresetListModel::usesAccount(cfg)))
                     spec.networkTarget = url;
                 spec.hardwareEncoder = cfg.value(QStringLiteral("encoder")).toString()
                                        != QLatin1String("Software");

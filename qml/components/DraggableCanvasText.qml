@@ -271,7 +271,7 @@ Item {
         width: root.roomRight; height: root.height + root.roomTop + root.roomBottom
     }
 
-    // Dots straddle the true corner (FreeShow convention); ResizeHandle hit
+    // Dots straddle the true corner; ResizeHandle hit
     // area is enlarged past the dot for an easier grab.
     Repeater {
         model: 4

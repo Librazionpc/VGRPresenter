@@ -9,6 +9,9 @@ Item {
     // appears (or at once when the page is already up), then the host is told it was taken.
     property string openStyleId: ""
     signal openStyleHandled()
+    // Edit style was closed, however it was closed.
+    signal styleEditorClosed()
+    onEditStyleIndexChanged: if (root.editStyleIndex < 0) root.styleEditorClosed()
     // A template's pencil in the template picker: the host closes Settings and opens it on the Edit screen.
     signal templateEditRequested(string id)
     function openRequestedStyle() {
@@ -1056,6 +1059,7 @@ Item {
         onEditRequested: (key) => {
             templatePicker.open = false
             root.editCategoryTemplateTarget = ""
+            root.editStyleIndex = -1     // Edit style gives way too: it stayed over the template editor
             root.templateEditRequested(key)
         }
         onApplied: (tpl) => {

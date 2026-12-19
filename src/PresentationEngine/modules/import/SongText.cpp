@@ -80,7 +80,7 @@ constexpr StandardGroup kGroups[] = {
     { "break", "Break" }, { "tag", "Tag" }, { "bridge", "Bridge" }, { "outro", "Outro" },
 };
 
-// FreeShow's getLabelId: a label as an id ("Pre-Chorus 2" -> "pre_chorus").
+// A label as an id ("Pre-Chorus 2" -> "pre_chorus").
 std::string LabelId(const std::string& label) {
     if (label.empty()) return "";
     std::string s = RemoveXDigit(Lower(label));
@@ -476,7 +476,7 @@ struct ParsedLine { std::string text; std::string chords; /* JSON array of {pos,
 
 ParsedLine ParseChordedLine(const std::string& line) {
     ParsedLine out;
-    // FreeShow leaves a line alone when it holds a colon before its last two characters (a "Note: [x]" line, not chords).
+    // A line is left alone when it holds a colon before its last two characters (a "Note: [x]" line, not chords).
     const bool literal = line.size() > 2 && Contains(line.substr(0, line.size() - 2), ":");
     if (literal) { out.text = line; return out; }
     std::string chords;

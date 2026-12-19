@@ -1,0 +1,5 @@
+#pragma once
+
+// Generated. The app's Google "Desktop app" client, from secrets/ (git-ignored); empty when there is none.
+// Google does not treat an installed app's client secret as confidential, but it stays out of the repository.
+inline constexpr char kGoogleClientFile[] = R"VGR(@VGR_GOOGLE_CLIENT_JSON@)VGR";

@@ -18,7 +18,8 @@ ReferencePane {
         // always was; the other three read the reader's own record in the service.
         readonly property var sidebarRows: () => [
             { key: "sermons",   label: qsTr("Sermons"),         icon: "book",  count: TheTableService.sermonCount() },
-            { key: "history",   label: qsTr("History"),         icon: "clock", count: TheTableService.recentSermonCount() },
+            { key: "history",   label: qsTr("Speaker Ref"),         icon: "clock", count: TheTableService.recentSermonCount() },
+            { key: "searches",  label: qsTr("Search History"), icon: "search", count: TheTableService.searchHistoryCount() },
             { key: "favourite", label: qsTr("Favourite"),       icon: "star",  count: TheTableService.favouriteSermonCount() + TheTableService.favouritePartCount() },
             { key: "highlights", label: qsTr("Highlights"),     icon: "highlighter", count: TheTableService.highlightRows().length },
             { key: "frequent",  label: qsTr("Frequently used"), icon: "zap",   count: TheTableService.frequentSermonCount() }
@@ -49,6 +50,8 @@ ReferencePane {
         readonly property var sectionRows: (key) => {
             if (key === "history")
                 return TheTableService.recentSermons()
+            if (key === "searches")
+                return TheTableService.searchHistory()
             if (key === "favourite")
                 // Starred paragraphs first (each opens its exact piece), then starred sermons.
                 return TheTableService.favouriteParts().concat(TheTableService.favouriteSermons())
@@ -113,7 +116,9 @@ ReferencePane {
             chapterUserData: ad.chapterUserData,
             setNote: ad.setNote,
             setHighlighted: ad.setHighlighted,
-            notes: ad.notes
+            notes: ad.notes,
+            noteSearch: (words, paused) => TheTableService.noteSearch(words, paused === true),
+            removeSearch: (key) => TheTableService.removeSearch(key)
         })
         signal changed()
         signal searchCached(string text)

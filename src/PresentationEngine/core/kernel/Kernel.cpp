@@ -313,7 +313,7 @@ Result<void> Kernel::Boot(const BootOptions& options) {
     // THERE IS NO DEFAULT ROOT, ON PURPOSE (docs/specs/13-cams.md). The root feeds CAMS's own asset registry,
     // and no screen reads that registry: the media pane is MediaLibrary, with its own folder list. A default
     // would scan a folder at boot and stat it every 250 ms into a list nobody sees, and it would read a folder
-    // the operator never pointed the app at — the opposite of Settings > Privacy & Sensors. The watch is
+    // the operator never pointed the app at. The watch is
     // opt-in: a machine that wants CAMS to see a shared asset folder sets cams.roots, and TestCamsContentManager
     // covers the watch itself.
     {

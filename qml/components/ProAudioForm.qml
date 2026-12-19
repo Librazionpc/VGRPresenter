@@ -123,6 +123,11 @@ Column {
     property string sourcePlaceholder
     property string sourceFieldObjectName: ""
     signal sourcePicked(string value)
+    // A LINK source is typed or pasted instead of picked; linkNote is what the app made of it.
+    property bool sourceIsLink: false
+    property string linkNote: ""
+    property bool linkNoteIsProblem: false
+    signal linkTyped(string text)
 
     property bool showNameSource: true
     // The Source row without the Name row: for something that cannot be renamed (the Speakers).
@@ -174,8 +179,30 @@ Column {
             text: root.sourceLabel
         }
 
+        SettingsField {
+            id: linkField
+            objectName: "selfTestLinkField"
+            visible: root.sourceIsLink
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - 76
+            label: ""
+            showLabel: false
+            placeholder: qsTr("Paste a link to a video or sound")
+            onTextEdited: (t) => root.linkTyped(t)
+            // (loaded, not bound: typing into the field would break a binding)
+            function load() { if (text !== root.sourceValue) text = root.sourceValue }
+            Component.onCompleted: load()
+            Connections {
+                target: root
+                function onSourceValueChanged() { linkField.load() }
+                function onSourceIsLinkChanged() { linkField.load() }
+            }
+        }
+
         SelectField {
             id: sourceField
+            visible: !root.sourceIsLink
             objectName: root.sourceFieldObjectName
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
@@ -186,6 +213,14 @@ Column {
             options: root.sourceOptions
             onValuePicked: (v) => root.sourcePicked(v)
         }
+    }
+
+    FieldNote {
+        x: 76
+        width: parent.width - 76
+        visible: root.showNameSource && root.sourceIsLink && root.linkNote !== ""
+        text: root.linkNote
+        color: root.linkNoteIsProblem ? Theme.danger : Theme.textMuted
     }
 
     // ---- DELAY row ------------------------------------------------------
@@ -594,7 +629,7 @@ Column {
                     font.pixelSize: Theme.textSm
                 }
 
-                // Signal dot — on/off, not level-proportional (FreeShow's own convention).
+                // Signal dot — on/off, not level-proportional.
                 Rectangle {
                     id: signalDot
                     anchors.left: parent.left

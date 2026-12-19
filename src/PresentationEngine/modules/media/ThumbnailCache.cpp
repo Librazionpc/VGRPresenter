@@ -11,11 +11,11 @@ namespace bps::media {
 namespace {
 constexpr const char* kModule = "ThumbnailCache";
 
-// A file that failed is not tried again for this long (FreeShow lets a failure be retried on
-// the next request; a short pause stops a scrolling grid re-asking for the same bad file).
+// A file that failed is not tried again for this long (rather than on
+// the next request: a short pause stops a scrolling grid re-asking for the same bad file).
 constexpr auto kRetryAfterFailure = std::chrono::seconds(3);
 
-// The video frame a still is taken from: the middle (FreeShow's seek 0.5).
+// The video frame a still is taken from: the middle (seek 0.5).
 constexpr double kStillFraction = 0.5;
 
 // The video position of moving-frame `step`: (step + 1) / kFrameSteps of the way through,
@@ -52,7 +52,7 @@ bool ThumbnailCache::Fresh(const std::string& outPath, const std::string& mediaP
     if (!cached.ok() || !cached.value().isRegularFile || cached.value().sizeBytes == 0) return false;
     auto source = fs.Metadata(mediaPath);
     if (!source.ok()) return false;
-    // FreeShow: a source newer than its thumbnail means the thumbnail is stale.
+    // A source newer than its thumbnail means the thumbnail is stale.
     return cached.value().modifiedEpochNs >= source.value().modifiedEpochNs;
 }
 
@@ -80,7 +80,7 @@ Result<std::string> ThumbnailCache::Ensure(std::string_view mediaPathView, Media
     auto& fs = platform::PlatformAccessor::Get().Filesystem();
     const std::string mediaPath(mediaPathView);
     if (!fs.Exists(mediaPath)) {
-        Invalidate(mediaPath);   // FreeShow's doesMediaExist: a missing file loses its cache
+        Invalidate(mediaPath);   // a missing file loses its cache
         return Error::Make(Err::NotFound, kModule, std::format("'{}' does not exist", mediaPath));
     }
 

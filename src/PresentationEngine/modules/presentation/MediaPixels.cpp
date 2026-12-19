@@ -379,8 +379,8 @@ rendering::Rect ContainRect(int imgW, int imgH, const rendering::Size& stage) {
     return rendering::Rect((stage.width - w) / 2.0f, (stage.height - h) / 2.0f, w, h);
 }
 
-// Cover-fit math: the image fills `stage` entirely, cropped centered (FreeShow
-// draws style backgrounds cover by default).
+// Cover-fit math: the image fills `stage` entirely, cropped centered (style
+// backgrounds are drawn cover by default).
 rendering::Rect CoverRect(int imgW, int imgH, const rendering::Size& stage) {
     if (imgW <= 0 || imgH <= 0)
         return rendering::Rect(0, 0, static_cast<float>(stage.width), static_cast<float>(stage.height));

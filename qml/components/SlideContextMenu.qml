@@ -41,11 +41,12 @@ Item {
     visible: false
     z: 20000
 
-    // a press anywhere else shuts the menu
-    MouseArea {
-        anchors.fill: parent
-        acceptedButtons: Qt.AllButtons
-        onPressed: (mouse) => { root.close(); mouse.accepted = true }
+    // a press anywhere else shuts the menu (the shared shade)
+    ModalScrim {
+        color: "#80000000"
+        clickToDismiss: true
+        onDismissed: root.close()
+        onWheeled: root.close()
     }
 
     Rectangle {

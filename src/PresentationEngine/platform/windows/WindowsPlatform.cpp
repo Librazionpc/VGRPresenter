@@ -1,6 +1,5 @@
 #include "platform/windows/WindowsPlatform.hpp"
 #include "platform/windows/WinUtil.hpp"
-#include "platform/sensors/SensorsPolicy.hpp"
 
 #include <windows.h>
 #include <iphlpapi.h>
@@ -33,10 +32,7 @@ public:
         double cpuTempC = -1.0;
     };
 
-    // gpu: the operator's GPU grant (Settings > Privacy & Sensors). Off: no GPU value is produced here — the
-    // engine's own performance and thermal counters are still read, because they are machine load, not a GPU
-    // reading, and the same PDH query carries them.
-    Values Read(bool gpu)
+    Values Read()
     {
         Values v;
         std::lock_guard<std::mutex> lock(mutex_);
@@ -44,7 +40,7 @@ public:
             return v;
         if (PdhCollectQueryData(query_) != ERROR_SUCCESS)
             return v;
-        if (gpu && gpu_) {
+        if (gpu_) {
             const double gpuValue = OwnGpu(gpu_);
             if (gpuValue >= 0.0)
                 v.gpuPct = Clamp(gpuValue, 0.0, 100.0);
@@ -354,6 +350,32 @@ bool WindowsPlatform::IsWindowCovered(std::uintptr_t handle) {
     return count >= 3;
 }
 
+// Settings > Privacy & security > Camera / Microphone, as Windows stores it: one switch for the PC, one for this
+// account, one for desktop apps, and on newer builds one for this program. Any of them saying "Deny" is a refusal.
+bool WindowsPlatform::IsCaptureBlocked(CaptureKind kind)
+{
+    const std::wstring base = std::wstring(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager"
+                                           L"\\ConsentStore\\")
+                              + (kind == CaptureKind::Camera ? L"webcam" : L"microphone");
+    const auto denied = [](HKEY root, const std::wstring& key) {
+        wchar_t value[16] = {};
+        DWORD size = sizeof(value);
+        return RegGetValueW(root, key.c_str(), L"Value", RRF_RT_REG_SZ, nullptr, value, &size) == ERROR_SUCCESS
+               && std::wcscmp(value, L"Deny") == 0;
+    };
+    if (denied(HKEY_LOCAL_MACHINE, base) || denied(HKEY_CURRENT_USER, base)
+        || denied(HKEY_CURRENT_USER, base + L"\\NonPackaged"))
+        return true;
+    wchar_t exe[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH)
+        return false;
+    std::wstring name(exe, length);   // Windows names a desktop app's own key by its path, '#' for '\'
+    for (wchar_t& c : name)
+        if (c == L'\\') c = L'#';
+    return denied(HKEY_CURRENT_USER, base + L"\\NonPackaged\\" + name);
+}
+
 Snapshot WindowsPlatform::Sample() {
     Snapshot s;
 
@@ -396,7 +418,7 @@ Snapshot WindowsPlatform::Sample() {
 
     // Battery — only with the operator's grant: off means the call is not made, so the fields stay -1/false.
     SYSTEM_POWER_STATUS sp{};
-    if (SensorsPolicy::Instance().Battery() && GetSystemPowerStatus(&sp)) {
+    if (GetSystemPowerStatus(&sp)) {
         if (sp.BatteryFlag != 128 && sp.BatteryFlag != 255) {
             s.batteryPercent = sp.BatteryLifePercent <= 100 ? sp.BatteryLifePercent : -1;
             s.onBattery = (sp.ACLineStatus == 0);
@@ -415,7 +437,7 @@ Snapshot WindowsPlatform::Sample() {
 
     // Live health (GPU %, CPU speed vs nominal, package temperature) from PDH. The GPU % is asked for only
     // with its grant; without it HealthCounters produces no GPU value at all.
-    const HealthCounters::Values health = Health().Read(SensorsPolicy::Instance().GpuSensors());
+    const HealthCounters::Values health = Health().Read();
     s.gpuPct = health.gpuPct;
     s.cpuPerfPct = health.cpuPerfPct;
     s.cpuTempC = health.cpuTempC;

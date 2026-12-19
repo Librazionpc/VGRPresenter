@@ -176,7 +176,8 @@ ScriptureService::ScriptureService(QObject *parent) : QObject(parent)
     // the other. The rows it cites are the open Bible's chapters (see buildChapterRows).
     record_.attach(this, QStringLiteral("scripture_reader.json"),
                    [this]() { emit readerChanged(); },
-                   [this]() { reads_.adopt(); });
+                   [this]() { reads_.adopt();
+                              searches_.adopt(); });
     record_.onUsed([this](bool newEntry) { emit usesChanged(newEntry); });
     // THE WORDS OR THE BLOCKS MOVED: the cut was made from something that is no longer
     // there, and its KEY cannot see that — a Bible is reinstalled under the same id, a
@@ -1583,6 +1584,28 @@ QVariantList ScriptureService::frequentChapters(const QString &bibleId) const
 }
 
 // The counts are the lists' own lengths, never a count of the record's keys.
+QVariantList ScriptureService::searchHistory() const
+{
+    return searches_.rows();
+}
+
+int ScriptureService::searchHistoryCount() const
+{
+    return searches_.count();
+}
+
+void ScriptureService::noteSearch(const QString &words, bool paused)
+{
+    if (searches_.note(words, QDateTime::currentMSecsSinceEpoch(), paused))
+        emit readerChanged();
+}
+
+void ScriptureService::removeSearch(const QString &key)
+{
+    if (searches_.remove(key))
+        emit readerChanged();
+}
+
 int ScriptureService::recentChapterCount(const QString &bibleId) const
 {
     return recentChapters(bibleId).size();

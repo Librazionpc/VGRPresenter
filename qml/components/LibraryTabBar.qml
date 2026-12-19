@@ -386,6 +386,12 @@ Rectangle {
         // At rest it keeps to the room the tabs leave; focused it opens up (see
         // TabSearchBox.editing) to its full line, over the tabs if it has to.
         z: searchBox.editing ? 10 : 0
+        // (coming back to this box with something already in it shows its results again, before another key is pressed)
+        onEditingChanged: {
+            const s = root.suggesters[root.currentPane]
+            if (searchBox.editing && s && s.searching && String(root.searches[root.currentPane] ?? "").trim() !== "")
+                s.cancelSearch()
+        }
         width: {
             const idle = Math.max(100, Math.min(searchBox.implicitWidth, root.width - tabsRow.childrenRect.width - 16))
             if (!searchBox.editing)
@@ -430,6 +436,9 @@ Rectangle {
         }
         onEdited: (value) => {
             const s = root.suggesters[root.currentPane]
+            // THE LIST FOLLOWS THE BOX BEING TYPED IN: the pane's own word search steps aside (it keeps its words).
+            if (s && s.searching)
+                s.cancelSearch()
             // The place to come back to on Esc is taken BEFORE the typing jumps the
             // pane (see ReferencePane::beginSearch).
             if (s && s.beginSearch)

@@ -644,6 +644,8 @@ struct ForwardingPlatform : bps::platform::IPlatform {
     bps::platform::IInput& Input() override { return real_->Input(); }
     bps::platform::IDialogs& Dialogs() override { return real_->Dialogs(); }
     bps::platform::INotifications& Notifications() override { return real_->Notifications(); }
+    bps::platform::IWebClient& Web() override { return real_->Web(); }
+    bps::platform::ISecretStore& Secrets() override { return real_->Secrets(); }
     bps::platform::Snapshot Sample() override { return real_->Sample(); }
 
 protected:

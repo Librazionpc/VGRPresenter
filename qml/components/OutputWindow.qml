@@ -595,7 +595,7 @@ Window {
     }
 
     // Overlays, OVER-SLIDE group — above everything, including the slide's
-    // own text (FreeShow's own overlays-above-text order).
+    // own text (overlays sit above text).
     OverlayLayer {
         blacked: root.blacked
         visible: !root.engineComposed && root.overlaysOn

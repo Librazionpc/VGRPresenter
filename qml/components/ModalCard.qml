@@ -84,6 +84,8 @@ Item {
     signal cancelled()
     // Fired by the footer's Save button.
     signal accepted()
+    // Optional: given Enter first. True = it was meant for something inside the card (a chat box), so no Save.
+    property var enterHandler: null
 
     // The dialog belongs to the WINDOW, not to the pane that declares it. A modal
     // declared inside a settings page (every Add / Edit dialog in Settings) must dim
@@ -133,7 +135,7 @@ Item {
                 // its Enter opens the selected result, so claiming the key for
                 // an `accepted()` nobody listens to would break it).
                 accept: (root.showSave && root.showFooter)
-                        ? function () { root.accepted() } : null
+                        ? function () { if (!(root.enterHandler && root.enterHandler())) root.accepted() } : null
             })
         } else if (!root.shown && root.hotkeyScope !== 0) {
             Hotkeys.close(root.hotkeyScope)

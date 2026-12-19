@@ -218,7 +218,7 @@ std::vector<SettingDef> BuildDefinitions() {
     d.push_back(IntRange("smart.cpuBudgetPct", "smart", "CPU budget", 60, 10, 100,
                          "The most of the CPU the engine may use (used in Manual mode)."));
 
-    // ---- Scripture and The Table: the slide builder's options (FreeShow's scripture settings), each tab with its own keys and its own template ----
+    // ---- Scripture and The Table: the slide builder's options (the scripture settings), each tab with its own keys and its own template ----
     struct FillTab {
         const char *key;        // the settings prefix (also the template type)
         const char *one;        // "Verse"
@@ -282,6 +282,8 @@ std::vector<SettingDef> BuildDefinitions() {
     d.push_back(Text("session.recordingLastVideoFolder", "session", "Last video preset folder"));
     d.push_back(Text("session.recordingLastAudioFolder", "session", "Last audio preset folder"));
     d.push_back(Text("session.scriptureReading", "session", "Scripture position"));
+    d.push_back(Text("session.scriptureWordSearch", "session", "Scripture: words last searched"));
+    d.push_back(Text("session.tableWordSearch", "session", "The Table: words last searched"));
     d.push_back(Text("session.tableReading", "session", "The Table position"));
     d.push_back(Text("session.showsReading", "session", "Shows position"));
     d.push_back(Text("session.overlaysReading", "session", "Overlays position"));
@@ -307,9 +309,6 @@ std::vector<SettingDef> BuildDefinitions() {
     // the pane rebuilds it from what is open, exactly as its own preview does.
     d.push_back(Bool("session.scriptureCenterPreview", "session", "Scripture centre preview", false));
     d.push_back(Bool("session.tableCenterPreview", "session", "The Table centre preview", false));
-    // Set once the upgrade check below (SeedSensorGrantsOnce) has run, so an operator who later switches the
-    // microphone or camera off is never switched back on.
-    d.push_back(Bool("session.privacyGrantsSeeded", "session", "Sensor grants seeded", false));
     d.push_back(IntRange("session.projectsColumnWidth", "session", "Projects column width", -1, -1, 560));
     d.push_back(IntRange("session.outputsColumnWidth", "session", "Output monitors column width", -1, -1, 560));
     d.push_back(IntRange("session.templateColumnWidth", "session", "Template column width", -1, -1, 560));
@@ -318,33 +317,6 @@ std::vector<SettingDef> BuildDefinitions() {
     d.push_back(Text("session.showsCategoryTemplates", "session", "Shows category templates"));
     d.push_back(Text("song.template", "song", "Song template"));
 
-    // ---- Privacy & Sensors (docs/privacy_and_sensors.md) ----
-    // What the app may read, one switch per row of that page. Machine counters are on (a show needs them);
-    // anything about a person is off until the operator allows it. SensorsPolicy carries the values to the
-    // reads, and "off" means the read does not happen — not that its result is hidden.
-    d.push_back(Bool("privacy.gpuSensors", "privacy", "GPU load and temperature", true,
-                     "GPU busy %, VRAM use and die temperature, from the operating system. Off: the gauges show "
-                     "Not shared and adaptive quality uses the GPU's memory size only."));
-    d.push_back(Bool("privacy.gpuVendorData", "privacy", "Vendor GPU driver data", false,
-                     "The same readings from NVML, Level Zero or ADLX when that driver is installed. It can wake a "
-                     "sleeping GPU and takes ~100 ms the first time."));
-    d.push_back(Bool("privacy.battery", "privacy", "Battery and power source", true,
-                     "Charge %, charging and on battery. Off: no battery gauge and no low-battery notice."));
-    d.push_back(Bool("privacy.windowTitles", "privacy", "Window titles in pickers", true,
-                     "Titles of the open windows, read only while the capture picker is open. They are not stored "
-                     "or logged. Off: only displays can be captured."));
-    d.push_back(Bool("privacy.clipboardImages", "privacy", "Clipboard images", false,
-                     "Images on the clipboard when you paste. Off: paste takes text only."));
-    d.push_back(Bool("privacy.globalInput", "privacy", "Global keys and mouse", false,
-                     "Key presses and pointer moves that trigger shortcuts, while another app is in front. No text "
-                     "is stored. Off: shortcuts work only when this window has focus."));
-    d.push_back(Bool("privacy.microphone", "privacy", "Microphone", false,
-                     "Audio from a microphone, only while a microphone is routed to an output."));
-    d.push_back(Bool("privacy.camera", "privacy", "Camera", false,
-                     "Frames from a camera, only while a camera is routed to an output."));
-    d.push_back(Bool("privacy.problemReports", "privacy", "Problem report data", true,
-                     "health.csv, problems.log and crash dumps, kept as local files. Export is always a manual "
-                     "button. Off: the health counter stops; nothing is uploaded either way."));
     return d;
 }
 } // namespace
@@ -480,38 +452,6 @@ Result<void> AppSettings::Load() {
         values_.erase(shared);
     }
     return {};
-}
-
-std::vector<std::string> AppSettings::SeedSensorGrantsOnce() {
-    std::vector<std::string> granted;
-    if (GetBool("session.privacyGrantsSeeded")) return granted;
-
-    // A roster row names a device when its kind is the device kind and it carries the device's label (the
-    // sublabel); a row the operator added and never pointed at anything is not a routed device.
-    auto rosterHas = [this](std::string_view key, std::string_view deviceKind, std::string_view missingKind) {
-        const std::string blob = GetString(key);
-        if (blob.empty()) return false;
-        auto parsed = json::Parse(blob);
-        if (!parsed.ok() || !parsed.value().asArray()) return false;
-        for (const J& row : *parsed.value().asArray()) {
-            const J* kind = row.Find("kind");
-            const std::string_view k = kind ? kind->asString(missingKind) : missingKind;
-            const J* label = row.Find("sublabel");
-            std::string_view l = label ? label->asString() : std::string_view{};
-            while (!l.empty() && std::isspace(static_cast<unsigned char>(l.front()))) l.remove_prefix(1);
-            if (k == deviceKind && !l.empty()) return true;
-        }
-        return false;
-    };
-    // The models' own defaults for a row with no kind: an audio row is a "device", a video row a "camera".
-    if (!GetBool("privacy.microphone") && rosterHas("session.audioRoster", "device", "device")
-        && Set("privacy.microphone", J::Bool(true)).ok())
-        granted.emplace_back("microphone");
-    if (!GetBool("privacy.camera") && rosterHas("session.videoRoster", "camera", "camera")
-        && Set("privacy.camera", J::Bool(true)).ok())
-        granted.emplace_back("camera");
-    (void)Set("session.privacyGrantsSeeded", J::Bool(true));
-    return granted;
 }
 
 std::string AppSettings::BuildJsonLocked() const {

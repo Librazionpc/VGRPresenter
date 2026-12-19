@@ -42,7 +42,7 @@ Column {
     // What the Media row names: the bus a window shows, the file otherwise.
     readonly property string displayName: root.isWindow
         ? (root.busName !== "" ? root.busName : root.fileName) : root.fileName
-    // FreeShow's section colour for its media-adjacent sections (#97c7ff).
+    // The section colour for media-adjacent sections (#97c7ff).
     readonly property color mediaHue: "#97c7ff"
 
     // ---- the values themselves -------------------------------------------
@@ -99,7 +99,7 @@ Column {
     }
     readonly property alias blendFieldItem: blendField
 
-    // The four cropping sides, in FreeShow's order (top, right, bottom, left).
+    // The four cropping sides, in CSS order (top, right, bottom, left).
     readonly property var cropRows: [
         { key: "top", label: qsTr("Top") },
         { key: "right", label: qsTr("Right") },

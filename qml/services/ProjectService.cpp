@@ -203,7 +203,7 @@ bool ProjectService::openProject(const QString &id)
     auto opened = library_->Open(id.toStdString());
     if (!opened.ok()) { report(qstr(opened.error().message)); return false; }
     activeId_ = id;
-    activeIndex_ = opened.value().items.empty() ? -1 : 0;   // the first item is on the centre page, like FreeShow
+    activeIndex_ = opened.value().items.empty() ? -1 : 0;   // the first item is on the centre page
     if (SettingsService::instance().value(QStringLiteral("session.lastProject")).toString() != id)
         SettingsService::instance().setValue(QStringLiteral("session.lastProject"), id);
     EngineBridge::write(QStringLiteral("info"), QStringLiteral("Projects"), QStringLiteral("Opened project '%1' with %2 item(s)").arg(qstr(opened.value().name)).arg(opened.value().items.size()));

@@ -74,7 +74,7 @@ Item {
 
     // Every mark on this block, one per line: the kept stretches (each in its own colour), then the moving mark on top.
     readonly property var marks: {
-        Deps.on(map.contentHeight, map.contentWidth, map.text, root.layout ? root.layout.width : 0)
+        Deps.on(map.contentHeight, map.contentWidth, map.text, map.length, root.layout ? root.layout.width : 0)
         let out = []
         const kept = LiveOutputService.keptMarks
         for (let k = 0; k < kept.length; ++k) {
@@ -87,7 +87,9 @@ Item {
     // One mark per line the characters [from, to) are on: { line, x, width, color }.
     function lineMarks(from, to, color) {
         const out = []
-        if (to <= from)
+        // (the map takes its text in only once it is complete, and a mark can still carry a longer text's positions for a
+        // moment: asking about a character it does not have yet made Qt log "setPosition: out of range" by the thousand)
+        if (to <= from || to > map.length)
             return out
         const text = map.text
         const last = root.mapLineOf(to - 1)

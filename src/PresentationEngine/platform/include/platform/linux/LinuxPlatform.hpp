@@ -15,6 +15,8 @@
 #include "platform/qt/QtDialogs.hpp"
 #include "platform/sensors/HwinfoProbe.hpp"
 #include "platform/common/Socket.hpp"
+#include "platform/qt/QtWebClient.hpp"
+#include "platform/linux/LinuxSecretStore.hpp"
 
 #include <optional>
 #include <string>
@@ -64,6 +66,8 @@ private:
     QtDialogs dialogs_;       // the desktop's own pickers through Qt's platform theme (portal / GTK / KDE)
     QtNotifications notifications_;   // the tray icon's message (freedesktop notifications)
     SocketFactory sockets_;   // the same BSD-socket class on every OS (common/Socket.hpp)
+    QtWebClient web_;
+    LinuxSecretStore secrets_;
 
     std::string lastMonitorIds_;              // for hot-plug change detection
     std::optional<PowerInfo> lastPower_;      // for power-change events

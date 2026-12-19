@@ -52,6 +52,8 @@
 #include <mutex>
 
 #include "services/EngineWorker.h"
+#include "core/common/WebAddress.hpp"
+#include "modules/media/LinkSource.hpp"
 #include "services/QmlStrings.h"
 
 #include <atomic>
@@ -424,6 +426,13 @@ void EngineBridge::write(const QString &level, const QString &source, const QStr
 void EngineBridge::log(const QString &level, const QString &source, const QString &message)
 {
     write(level, source, message);
+}
+
+bool EngineBridge::captureBlocked(const QString &kind) const
+{
+    using Kind = bps::platform::IPlatform::CaptureKind;
+    return bps::platform::PlatformAccessor::Get().IsCaptureBlocked(
+        kind == QLatin1String("camera") ? Kind::Camera : Kind::Microphone);
 }
 
 double EngineBridge::perfNow() const
@@ -2777,8 +2786,38 @@ void EngineBridge::stopVideoPreview(const QString &deviceLabel, const QString &o
 // header). One worker hop per path, at most one in flight, and the reader only
 // ever reads this map: a path with no answer yet reads as not reachable for the
 // millisecond the probe takes, and the devicesChanged below corrects the card.
+bool EngineBridge::isLink(const QString &source) const
+{
+    return bps::IsWebAddress(source.toStdString());
+}
+
+QString EngineBridge::linkTitle(const QString &url) const
+{
+    return QString::fromStdString(bps::media::LinkTitle(url.toStdString()));
+}
+
+void EngineBridge::checkLink(const QString &typed, int token)
+{
+    const std::string text = typed.toStdString();
+    vgr::EngineWorker::instance().runPooledOffThread([this, text, token] {
+        const auto player = bps::media::MakePlatformFrameSource();
+        const bps::media::LinkCheck check = bps::media::CheckLink(text, *player);
+        const QString type = check.type == bps::media::LinkType::Video ? QStringLiteral("video")
+                           : check.type == bps::media::LinkType::Audio ? QStringLiteral("audio")
+                           : check.type == bps::media::LinkType::Unreadable ? QStringLiteral("unreadable")
+                                                                           : QStringLiteral("invalid");
+        const QString url = QString::fromStdString(check.url);
+        const QString title = QString::fromStdString(check.title);
+        vgr::EngineWorker::onInterfaceThread(this, [this, token, type, url, title] {
+            emit linkChecked(token, type, url, title);
+        });
+    });
+}
+
 bool EngineBridge::mediaPathReachable(const QString &path)
 {
+    if (bps::IsWebAddress(path.toStdString()))
+        return true;   // a link has no file to miss; the player finds out when it opens it
     // Re-asked this often, so a file deleted while the app is up still flips (the
     // synchronous QFileInfo::exists this replaces re-statted on every evaluation).
     constexpr qint64 kMediaProbeTtlMs = 5000;

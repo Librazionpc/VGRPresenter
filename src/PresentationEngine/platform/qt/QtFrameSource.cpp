@@ -207,8 +207,69 @@ Result<Picture> GrabViaPlayer(const QString& path, MediaKind kind, double fracti
     return pic;
 }
 
+// ---------------------------------------------------------------------------------------------
+// What a web address holds — the same player that will play it says whether it can.
+// ---------------------------------------------------------------------------------------------
+struct ProbeState {            // shared with the probe thread (it may outlive a caller that gave up)
+    QString url;
+    bool loaded = false;
+    bool hasVideo = false;
+    bool hasAudio = false;
+    int timeoutMs = 0;
+};
+
+class ProbeThread final : public QThread {
+public:
+    explicit ProbeThread(std::shared_ptr<ProbeState> state) : state_(std::move(state)) {}
+
+protected:
+    void run() override {
+        ProbeState& s = *state_;
+        QMediaPlayer player;
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        QObject::connect(&player, &QMediaPlayer::errorOccurred, &loop,
+                         [&](QMediaPlayer::Error, const QString&) { loop.quit(); });
+        QObject::connect(&player, &QMediaPlayer::mediaStatusChanged, &loop, [&](QMediaPlayer::MediaStatus st) {
+            if (st == QMediaPlayer::InvalidMedia) { loop.quit(); return; }
+            if (st != QMediaPlayer::LoadedMedia && st != QMediaPlayer::BufferedMedia) return;
+            s.loaded = true;
+            s.hasVideo = player.hasVideo();
+            s.hasAudio = player.hasAudio();
+            loop.quit();
+        });
+        player.setSource(QUrl(s.url));
+        timeout.start(s.timeoutMs);
+        loop.exec();
+        player.setSource(QUrl());
+    }
+
+private:
+    std::shared_ptr<ProbeState> state_;
+};
+
 class QtFrameSource final : public IFrameSource {
 public:
+    Result<StreamProbe> Probe(const std::string& url, int timeoutMs) override {
+        if (!QCoreApplication::instance())
+            return Error::Make(Err::Unsupported, kModule, "no Qt application is running to host the media decoder");
+        auto state = std::make_shared<ProbeState>();
+        state->url = QString::fromStdString(url);
+        state->timeoutMs = timeoutMs;
+        auto* worker = new ProbeThread(state);
+        worker->start();
+        if (!worker->wait(timeoutMs + 3000)) {
+            QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+            return Error::Make(Err::Timeout, kModule, "the address did not answer in time");
+        }
+        delete worker;
+        if (!state->loaded)
+            return Error::Make(Err::Unsupported, kModule, "the address is not something the player can play");
+        return StreamProbe{state->hasVideo, state->hasAudio};
+    }
+
     Result<Picture> Grab(const std::string& path, MediaKind kind, double fraction, int targetWidth) override {
         const QString p = QString::fromStdString(path);
         switch (kind) {

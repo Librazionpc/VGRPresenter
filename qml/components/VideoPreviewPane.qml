@@ -31,8 +31,9 @@ Column {
     onMediaPlayableChanged: userPaused = false
     MediaPlayer {
         id: mediaPlayer
-        source: root.mediaPlayable
-                ? "file:///" + root.mediaSource.replace(/\\/g, "/") : ""
+        source: !root.mediaPlayable ? ""
+              : EngineBridge.isLink(root.mediaSource) ? root.mediaSource
+              : "file:///" + root.mediaSource.replace(/\\/g, "/")
         loops: MediaPlayer.Infinite
         audioOutput: AudioOutput {
             volume: Math.max(0, Math.min(1, root.mediaVolume / 100))

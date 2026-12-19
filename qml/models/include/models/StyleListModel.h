@@ -14,17 +14,17 @@ struct StyleItem
     QString name;
     QString res;
     // "shows" | "media" | "scripture" | "table" — VGRPresenter's own reduced
-    // set, not FreeShow's full Shows/Songs/Scripture/PPT/Video.
+    // set, not the fuller Shows/Songs/Scripture/PPT/Video.
     QString contentType = QStringLiteral("shows");
     QString templateKey;
     // Same "transparent" convention as BackgroundColorModal's
     // transparentValue / CanvasItemStyle.backgroundColor.
     QString backgroundColor = QStringLiteral("transparent");
     // The style's background IMAGE (absolute file path, "" = none) — painted
-    // cover-fit on air behind all content, FreeShow's backgroundImage.
+    // cover-fit on air behind all content.
     QString backgroundImage;
     bool backgroundImageExists = false;
-    // FreeShow's clearStyleBackgroundOnText: when the slide itself carries a
+    // Clear the style background on text: when the slide itself carries a
     // background colour, the style's background steps aside for it.
     bool clearBackgroundOnText = false;
     bool showShows = true;

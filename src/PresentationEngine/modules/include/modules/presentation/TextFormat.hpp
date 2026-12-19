@@ -12,7 +12,7 @@ struct ListStyle {
     std::string sample;    // its first marker ("•", "1."), for a picker's chip
 };
 
-// Every list style, "none" first, in the order a picker shows them (FreeShow's list styles plus a dash).
+// Every list style, "none" first, in the order a picker shows them (the usual list styles plus a dash).
 const std::vector<ListStyle>& ListStyles();
 
 // The marker of the `n`th item (1-based) in `style` ("" for "none" or an unknown style): "•", "1.", "01.", "b.", "iv."...

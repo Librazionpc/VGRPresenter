@@ -15,7 +15,7 @@ Item {
     // Physical display the output sits on (QScreen::name, "" = windowed —
     // NDI/REC/STREAM outputs don't live on a display).
     property string placement: ""
-    // FreeShow's boundsLocked: a locked output keeps its display; the map
+    // Bounds locked: a locked output keeps its display; the map
     // refuses reassignment while on.
     property bool locked: false
     // "smpte" | "gradient" | "checker" | "solidred"
@@ -451,7 +451,7 @@ Item {
                     }
                 }
 
-                // ---- Identify + Lock (FreeShow's Screens controls) ----
+                // ---- Identify + Lock (the screen controls) ----
                 Column {
                     id: placeControls
                     anchors.right: parent.right

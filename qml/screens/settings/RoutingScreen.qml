@@ -21,6 +21,9 @@ Item {
         root.openOutputHandled()
     }
     onOpenOutputRowChanged: Qt.callLater(root.openRequestedOutput)
+    // Configure output was closed, however it was closed.
+    signal outputEditorClosed()
+    onOutputDialogShownChanged: if (!root.outputDialogShown) root.outputEditorClosed()
 
     // ---- Rosters, with the revision bridge every settings screen uses: the
     // models' Q_INVOKABLE reads are not tracked by QML's binding system, so this
@@ -29,7 +32,7 @@ Item {
     ModelWatch { model: BusListModel; onTouched: root.rostersChanged() }
     ModelWatch { model: OutputListModel; onTouched: root.rostersChanged() }
     ModelWatch { model: StyleListModel; onTouched: root.rostersChanged() }
-    // The recording / streaming presets (Settings · Recording): a card's subtitle
+    // The recording / streaming presets (Settings · Recording & Streaming): a card's subtitle
     // and the picker's list both read them.
     ModelWatch { model: PresetListModel; onTouched: root.rostersChanged() }
     // (the two rosters' own "whole roster changed" signals, beside their rows)
@@ -560,7 +563,7 @@ Item {
             const free = all.filter((p) => root.presetHolder(p.presetId, -1) === "")
             out.push({ group: "capture", icon: entry.icon, kind: free.length === 0 ? "PRESETS" : entry.kind,
                        label: entry.label,
-                       note: all.length === 0 ? qsTr("No presets yet — make one in Settings · Recording")
+                       note: all.length === 0 ? qsTr("No presets yet — make one in Settings · Recording & Streaming")
                              : free.length === 0 ? qsTr("Every preset is in use — make another one")
                                                  : entry.note })
         }
@@ -609,7 +612,7 @@ Item {
         const k = String(entry.kind || "").toUpperCase()
         if (k.length === 0) return
         // No preset of that kind exists: the picker's own entry says so, and the
-        // place that makes one is Settings · Recording.
+        // place that makes one is Settings · Recording & Streaming.
         if (k === "PRESETS") {
             root.addMenu = ""
             root.sectionRequested("recording")
@@ -648,7 +651,6 @@ Item {
         if (layer === 1) {
             return [
                 { id: "edit", label: qsTr("Edit style") },
-                { id: "duplicate", label: qsTr("Duplicate style") },
                 { divider: true },
                 // Off the board, on it — the card goes, the style does not.
                 { id: "unboard", label: qsTr("Remove from routing") },
@@ -704,7 +706,7 @@ Item {
         }
         const kind = String(o ? o.kind : "").toUpperCase()
         const items = [{ id: "edit", label: qsTr("Configure output") }]
-        // The preset it wears is edited on Settings · Recording.
+        // The preset it wears is edited on Settings · Recording & Streaming.
         if (kind === "REC" || kind === "STREAM")
             items.push({ id: "editRecording", label: qsTr("Edit presets") })
         if (o && Number(o.videoBus) >= 0)
@@ -810,7 +812,6 @@ Item {
         if (layer === 1) {
             const styleRow = root.styleRowOf(key)
             if (id === "edit") root.editNode(key)
-            else if (id === "duplicate") StyleListModel.duplicateStyle(styleRow)
             else if (id === "delete") StyleListModel.removeStyle(styleRow)
             else if (id === "unboard") StyleListModel.setOnBoard(styleRow, false)
             return
@@ -1463,6 +1464,22 @@ Item {
     function setHoveredNode(key, hovered) {
         if (hovered) root.hoveredNode = key
         else if (root.hoveredNode === key) root.hoveredNode = ""
+    }
+    // THE HOVERED CARD AND WHAT IT IS WIRED TO: its wires light up (see the wire delegate) and every other card
+    // steps back. null while nothing is hovered, or while a new wire is being dragged (that shows its own targets).
+    readonly property var linkedKeys: {
+        const at = root.hoveredNode
+        if (root.dragging || at === "")
+            return null
+        const set = {}
+        set[at] = true
+        for (const w of root.wires) {
+            if (w.from === at)
+                set[w.to] = true
+            else if (w.to === at)
+                set[w.from] = true
+        }
+        return set
     }
 
     function rostersChanged() {
@@ -2355,9 +2372,10 @@ Item {
                         anchors.fill: parent
                         preferredRendererType: Shape.CurveRenderer
 
-                        readonly property bool highlighted: root.hoveredWire === index
-                            || (root.activeHoverKey.length > 0
-                                && (modelData.from === root.activeHoverKey || modelData.to === root.activeHoverKey))
+                        // Over a card, only that card's wires (not one that merely passes behind it).
+                        readonly property bool highlighted: root.activeHoverKey.length > 0
+                            ? (modelData.from === root.activeHoverKey || modelData.to === root.activeHoverKey)
+                            : root.hoveredWire === index
                         readonly property bool dimmed: (root.hoveredWire >= 0 || root.activeHoverKey.length > 0) && !highlighted
                         readonly property bool reversed: modelData.x2 < modelData.x1
                         readonly property real fromX: reversed ? modelData.x2 : modelData.x1
@@ -2617,6 +2635,7 @@ Item {
                                    && root.pairOk(root.dragFrom, root.dragKind, key)
                         dropInvalid: root.dragging && root.dragFrom !== key
                                      && !root.pairOk(root.dragFrom, root.dragKind, key)
+                        linkedKeys: root.linkedKeys
                         onHoverChanged: (hoverKey, isHovered) => root.setHoveredNode(hoverKey, isHovered)
                         onContextRequested: (hoverKey, card, x, y) => root.openCardMenu(hoverKey, card, x, y)
                         // Double-click = open this node's editor (see editNode).
@@ -2662,6 +2681,7 @@ Item {
                                    && root.pairOk(root.dragFrom, root.dragKind, key)
                         dropInvalid: root.dragging && root.dragFrom !== key
                                      && !root.pairOk(root.dragFrom, root.dragKind, key)
+                        linkedKeys: root.linkedKeys
                         onHoverChanged: (hoverKey, isHovered) => root.setHoveredNode(hoverKey, isHovered)
                         onContextRequested: (hoverKey, card, x, y) => root.openCardMenu(hoverKey, card, x, y)
                         // Double-click = open this node's editor (see editNode).
@@ -2711,6 +2731,7 @@ Item {
                                    && root.pairOk(root.dragFrom, root.dragKind, key)
                         dropInvalid: root.dragging && root.dragFrom !== key
                                      && !root.pairOk(root.dragFrom, root.dragKind, key)
+                        linkedKeys: root.linkedKeys
                         onHoverChanged: (hoverKey, isHovered) => root.setHoveredNode(hoverKey, isHovered)
                     }
                 }
@@ -2760,6 +2781,7 @@ Item {
                                    && root.pairOk(root.dragFrom, root.dragKind, key)
                         dropInvalid: root.dragging && root.dragFrom !== key
                                      && !root.pairOk(root.dragFrom, root.dragKind, key)
+                        linkedKeys: root.linkedKeys
                         onHoverChanged: (hoverKey, isHovered) => root.setHoveredNode(hoverKey, isHovered)
                         onContextRequested: (hoverKey, card, x, y) => root.openCardMenu(hoverKey, card, x, y)
                         // Double-click = open this node's editor (see editNode).
@@ -2833,6 +2855,7 @@ Item {
                         actionActive: root.takeNode.length > 0
                                       && root.sinkNodeId(modelData) === root.takeNode
                         onActionTriggered: root.transportSink(modelData)
+                        linkedKeys: root.linkedKeys
                         onHoverChanged: (hoverKey, isHovered) => root.setHoveredNode(hoverKey, isHovered)
                         onContextRequested: (hoverKey, card, x, y) => root.openCardMenu(hoverKey, card, x, y)
                         // Double-click = open this node's editor (see editNode).
@@ -3437,8 +3460,8 @@ Item {
             FieldNote {
                 width: parent.width
                 text: outPresetField.presets.length === 0
-                      ? qsTr("There are no presets of this type yet. Make one in Settings · Recording, then pick it here.")
-                      : qsTr("This output uses that preset's settings; edit them in Settings · Recording.")
+                      ? qsTr("There are no presets of this type yet. Make one in Settings · Recording & Streaming, then pick it here.")
+                      : qsTr("This output uses that preset's settings; edit them in Settings · Recording & Streaming.")
             }
         }
 

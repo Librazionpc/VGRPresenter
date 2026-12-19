@@ -71,7 +71,7 @@ const std::string &appRecordingsRoot()
     return root;
 }
 
-// Where a take goes when its preset names no folder: the folder chosen on Settings · Recording, else the app's own
+// Where a take goes when its preset names no folder: the folder chosen on Settings · Recording & Streaming, else the app's own
 // recordings/video (picture) or recordings/audio (sound only). Worker threads only (see above).
 std::string takesFolder(const QString &chosen, bool audioOnly)
 {
@@ -286,7 +286,7 @@ bool RecordingService::startPrimaryRecording()
         return startRecordingOn(pausedNode, pausedSettings);   // which says why it cannot
     toast(unpicked.isEmpty()
               ? QStringLiteral("There is no Recording output yet — add one in Settings · Routing "
-                               "(Outputs +), picking a recording preset made in Settings · Recording.")
+                               "(Outputs +), picking a recording preset made in Settings · Recording & Streaming.")
               : QStringLiteral("The Recording output “%1” has no preset — pick one in "
                                "Settings · Routing (Configure output).").arg(unpicked),
           QStringLiteral("warning"));
@@ -378,7 +378,7 @@ bool RecordingService::beginRecording(const QVariantMap &settings, const QString
         const QString directory = QString::fromStdString(profile.directory);
         // (the capability refresh may be making this very folder on another thread: what counts is that it is there)
         if (!QDir().mkpath(directory) && !QDir(directory).exists()) {
-            refuse(QStringLiteral("the folder %1 cannot be used. Choose another one in Settings · Recording")
+            refuse(QStringLiteral("the folder %1 cannot be used. Choose another one in Settings · Recording & Streaming")
                        .arg(QDir::toNativeSeparators(directory)));
             return;
         }

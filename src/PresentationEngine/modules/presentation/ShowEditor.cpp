@@ -193,7 +193,7 @@ std::string CapitalizeFirst(std::string_view s) {
     return out;
 }
 std::string TrimLine(std::string_view s) {
-    // FreeShow's trim: no spaces at the ends, one space where there were several, no . , ! at the end
+    // Trim: no spaces at the ends, one space where there were several, no . , ! at the end
     std::string out;
     bool pendingSpace = false;
     for (char c : s) {

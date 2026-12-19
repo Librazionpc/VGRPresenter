@@ -45,7 +45,7 @@ struct OutputItem
     // "smpte" | "gradient" | "checker" | "solidred" | "none"
     QString testPattern = QStringLiteral("none");
     QString screenName;
-    // FreeShow's boundsLocked: a locked output keeps its display assignment;
+    // Bounds locked: a locked output keeps its display assignment;
     // the form's map greys out and the picker refuses reassignment.
     bool boundsLocked = false;
     bool stayOnTop = false;
@@ -176,7 +176,7 @@ public:
     // Row of the on-air (active) output; -1 when none is active.
     Q_INVOKABLE int activeIndex() const;
 
-    // ---- Physical displays (FreeShow's Screens.svelte: real displays, not
+    // ---- Physical displays (the screen picker shows real displays, not
     Q_PROPERTY(int screensRevision READ screensRevision NOTIFY screensChanged)
     int screensRevision() const;
 

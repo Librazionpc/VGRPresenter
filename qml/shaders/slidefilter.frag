@@ -36,7 +36,7 @@ layout(std140, binding = 0) uniform buf {
     float blurPx;           // stage pixels, 0–100
     float grayAmount;       // 0–1
     float sepiaAmount;      // 0–1 (0 on the slide pass — sepia is a MEDIA item's
-                            // own filter, same row FreeShow's media filters list)
+                            // own filter, same row in the media filters list)
     float brightnessValue;  // multiplier, 1 = identity
     float contrastValue;    // multiplier, 1 = identity
     float saturationValue;  // multiplier, 1 = identity
@@ -102,7 +102,7 @@ void main() {
     if (grayAmount > 0.0)
         c.rgb = mix(c.rgb, vec3(dot(c.rgb, LUMA)), grayAmount);
 
-    // sepia(amount): the CSS/FreeShow matrix, mixed in — the same op the engine's
+    // sepia(amount): the CSS matrix, mixed in — the same op the engine's
     // ApplyMediaFilters runs on the pixels it sends to the outputs.
     if (sepiaAmount > 0.0) {
         vec3 s = vec3(dot(c.rgb, vec3(0.393, 0.769, 0.189)),

@@ -60,6 +60,20 @@ jobs:
           }
           "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # YouTube sign-in: the app's Google client comes from the repository secret GOOGLE_CLIENT_JSON (the whole
+      # downloaded file). Without it the build still works, and offers a stream key only.
+      - name: Add the Google sign-in file
+        shell: pwsh
+        env:
+          GOOGLE_CLIENT_JSON: ${{ secrets.GOOGLE_CLIENT_JSON }}
+        run: |
+          if ($env:GOOGLE_CLIENT_JSON) {
+            New-Item -ItemType Directory -Force secrets | Out-Null
+            [IO.File]::WriteAllText("$PWD/secrets/client_secret.json", $env:GOOGLE_CLIENT_JSON)
+          } else {
+            Write-Host '::warning::No GOOGLE_CLIENT_JSON secret: this release has no YouTube sign-in.'
+          }
+
       - name: Build installer and portable ZIP
         shell: msys2 {0}
         env:

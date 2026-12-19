@@ -243,21 +243,22 @@ set(BPS_CORE_SOURCES
     ${BPS_ROOT}/modules/search/SearchEngine.cpp
     # Media Engine (Phase 10, docs/specs/21)
     ${BPS_ROOT}/modules/media/MediaEngine.cpp
-    # Media library: folders of images/videos + the on-disk thumbnail cache (FreeShow's rules)
+    # Media library: folders of images/videos + the on-disk thumbnail cache
     ${BPS_ROOT}/modules/media/MediaLibrary.cpp
     ${BPS_ROOT}/modules/media/ThumbnailCache.cpp
     ${BPS_ROOT}/modules/media/FrameSource.cpp
+    ${BPS_ROOT}/modules/media/LinkSource.cpp
     # Design libraries: the user's overlays and templates, filed in categories (the dock's Overlays / Templates tabs)
     ${BPS_ROOT}/modules/library/DesignLibrary.cpp
     ${BPS_ROOT}/modules/library/DesignCatalogs.cpp
     ${BPS_ROOT}/modules/library/TheTableLibrary.cpp
-    # Projects (FreeShow's Projects panel): folders, projects, their items, and what may be dropped where
+    # Projects (the Projects panel): folders, projects, their items, and what may be dropped where
     ${BPS_ROOT}/modules/library/ProjectLibrary.cpp
     # App settings (Settings > General / Smart Config), the hardware report, backups and crash recovery
     ${BPS_ROOT}/modules/settings/AppSettings.cpp
     ${BPS_ROOT}/modules/settings/SmartConfig.cpp
     ${BPS_ROOT}/modules/settings/DataProtection.cpp
-    # Importing (FreeShow's formats): the format list, the plain-text lyric converter, and turning imports into shows
+    # Importing: the format list, the plain-text lyric converter, and turning imports into shows
     ${BPS_ROOT}/modules/import/SongText.cpp
     ${BPS_ROOT}/modules/import/ImportEngine.cpp
     ${BPS_ROOT}/modules/import/Archive.cpp
@@ -297,7 +298,10 @@ set(BPS_CORE_SOURCES
     ${BPS_ROOT}/modules/streaming/StreamPackets.cpp
     ${BPS_ROOT}/modules/streaming/Rtmp.cpp
     ${BPS_ROOT}/modules/streaming/StreamSession.cpp
+    ${BPS_ROOT}/modules/youtube/YouTubeAuth.cpp
+    ${BPS_ROOT}/modules/youtube/YouTubeApi.cpp
     ${BPS_ROOT}/platform/qt/QtStreamSender.cpp
+    ${BPS_ROOT}/platform/qt/QtWebClient.cpp
     # What this install can encode video with (asks the media library Qt uses)
     ${BPS_ROOT}/platform/qt/QtVideoEncoders.cpp
     ${BPS_ROOT}/modules/broadcast/BroadcastEngine.cpp
@@ -358,10 +362,12 @@ if(WIN32)
         ${BPS_ROOT}/platform/windows/WindowsThreading.cpp
         ${BPS_ROOT}/platform/windows/WindowsFirewall.cpp
         ${BPS_ROOT}/platform/windows/WindowsPower.cpp
+        ${BPS_ROOT}/platform/windows/WindowsSecretStore.cpp
         ${BPS_ROOT}/platform/windows/WindowsEnvironment.cpp)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     enable_language(OBJCXX)
     list(APPEND BPS_CORE_SOURCES
+        ${BPS_ROOT}/platform/macos/MacOSSecretStore.cpp
         ${BPS_ROOT}/platform/macos/MacOSPlatform.mm)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND BPS_CORE_SOURCES
@@ -369,6 +375,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         ${BPS_ROOT}/platform/linux/LinuxThreading.cpp
         ${BPS_ROOT}/platform/linux/LinuxFirewall.cpp
         ${BPS_ROOT}/platform/linux/LinuxPower.cpp
+        ${BPS_ROOT}/platform/linux/LinuxSecretStore.cpp
         ${BPS_ROOT}/platform/linux/LinuxEnvironment.cpp)
 else()
     message(FATAL_ERROR
@@ -458,10 +465,6 @@ if(BPS_WITH_HWINFO AND NOT WIN32)
     endif()
 endif()
 
-# The operator's sensor grants (Settings > Privacy & Sensors): no vendor tree, no Qt, always compiled — the
-# Windows and Linux/macOS backends all ask it before a device read.
-list(APPEND BPS_CORE_SOURCES ${BPS_ROOT}/platform/sensors/SensorsPolicy.cpp)
-
 add_library(engine_core STATIC ${BPS_CORE_SOURCES})
 if(BPS_HAVE_HWINFO)
     # Only the two components the probe uses; the rest of hwinfo is not linked.
@@ -521,8 +524,26 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     find_library(BPS_IOKIT_FRAMEWORK IOKit REQUIRED)
     # Metal: the GPU memory budget and what the app has allocated (MacOSPlatform::Sample's VRAM figures).
     find_library(BPS_METAL_FRAMEWORK Metal REQUIRED)
+    # The Keychain (platform/macos/MacOSSecretStore).
+    find_library(BPS_SECURITY_FRAMEWORK Security REQUIRED)
+    find_library(BPS_COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
+    target_link_libraries(engine_core PUBLIC ${BPS_SECURITY_FRAMEWORK} ${BPS_COREFOUNDATION_FRAMEWORK})
     target_link_libraries(engine_core PUBLIC
         ${BPS_APPKIT_FRAMEWORK} ${BPS_COREGRAPHICS_FRAMEWORK} ${BPS_IOKIT_FRAMEWORK} ${BPS_METAL_FRAMEWORK})
+endif()
+
+if(WIN32)
+    target_link_libraries(engine_core PUBLIC advapi32)   # Credential Manager (WindowsSecretStore)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The desktop keyring, when its library is there to build against; without it sign-ins cannot be kept.
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(LIBSECRET IMPORTED_TARGET libsecret-1)
+    endif()
+    if(LIBSECRET_FOUND)
+        target_compile_definitions(engine_core PRIVATE BPS_HAVE_LIBSECRET)
+        target_link_libraries(engine_core PRIVATE PkgConfig::LIBSECRET)
+    endif()
 endif()
 
 # zlib powers the DeflateCompressor (AssetCompressor) when available; the
@@ -632,6 +653,9 @@ set(BPS_UNIT_TEST_SOURCES
     ${BPS_ROOT}/tests/unit/tests_presentation.cpp
     ${BPS_ROOT}/tests/unit/tests_search.cpp
     ${BPS_ROOT}/tests/unit/tests_media.cpp
+    ${BPS_ROOT}/tests/unit/tests_youtube.cpp
+    ${BPS_ROOT}/tests/unit/tests_secrets.cpp
+    ${BPS_ROOT}/tests/unit/tests_webclient.cpp
     ${BPS_ROOT}/tests/unit/tests_library.cpp
     ${BPS_ROOT}/tests/unit/tests_projects.cpp
     ${BPS_ROOT}/tests/unit/tests_settings.cpp
@@ -745,6 +769,8 @@ qt_add_executable(appVGRPresenterUI
     qml/services/RecordingService.cpp
     qml/services/include/services/StreamingService.h
     qml/services/StreamingService.cpp
+    qml/services/include/services/YouTubeService.h
+    qml/services/YouTubeService.cpp
     qml/services/include/services/CapacityService.h
     qml/services/CapacityService.cpp
     qml/services/include/services/FlowService.h
@@ -807,6 +833,8 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/Theme.qml"
 # that cannot host it) — see ListRows.qml.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/ListRows.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/AppCursor.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
+# Highlighted words: the one place that reads and writes them (see KeptMarks.qml).
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/KeptMarks.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/Db.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 # ONE sound rule for every meter (bus cards, output tiles, Audio & Video) — the engine's SumSource arithmetic.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/SoundLevels.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
@@ -836,6 +864,22 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/TipService
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/components/NotificationCenter.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
 # Shared ModalCard stacking-order counter — see ModalStack.qml's own comment.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/qml/settings/ModalStack.qml" PROPERTIES QT_QML_SINGLETON_TYPE true)
+
+# YouTube sign-in: drop the file Google gives for your "Desktop app" client into secrets/ (any of these names).
+# It is built into the app, so users only press Sign in. Without it the app builds and offers a stream key only.
+file(GLOB VGR_GOOGLE_CLIENT_FILES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/secrets/client_secret*.json"
+                                                   "${CMAKE_SOURCE_DIR}/secrets/google_client*.json")
+set(VGR_GOOGLE_CLIENT_JSON "")
+if(VGR_GOOGLE_CLIENT_FILES)
+    list(GET VGR_GOOGLE_CLIENT_FILES 0 VGR_GOOGLE_CLIENT_FILE)
+    file(READ "${VGR_GOOGLE_CLIENT_FILE}" VGR_GOOGLE_CLIENT_JSON)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VGR_GOOGLE_CLIENT_FILE}")
+    message(STATUS "YouTube sign-in: built in")
+else()
+    message(STATUS "YouTube sign-in: no Google file in secrets/ - this build offers a stream key only")
+endif()
+configure_file("${CMAKE_SOURCE_DIR}/cmake/GoogleClient.hpp.in" "${CMAKE_BINARY_DIR}/generated/GoogleClient.hpp" @ONLY)
+target_include_directories(appVGRPresenterUI PRIVATE "${CMAKE_BINARY_DIR}/generated")
 
 qt_add_qml_module(appVGRPresenterUI
     URI VGRPresenterUI

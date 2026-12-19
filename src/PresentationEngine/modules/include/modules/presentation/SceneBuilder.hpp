@@ -15,7 +15,7 @@ public:
     struct Layout {
         LayoutRect title;
         LayoutRect body;
-        // false = only the body block renders (FreeShow's lower-third /
+        // false = only the body block renders (the lower-third /
         // sidebar compositions show just the one region).
         bool showTitle = true;
     };

@@ -5,6 +5,7 @@
 
 #include "services/ReaderRecord.h"
 #include "services/ReadLog.h"
+#include "services/SearchLog.h"
 #include "services/SlideBuilder.h"
 
 #include <QByteArray>
@@ -21,7 +22,7 @@ class QQmlEngine;
 class QJSEngine;
 
 // The UI's window onto the ENGINE's scripture: the installed Bibles (bps::bible::BibleEngine), their books / chapters / verses,
-// reference lookup and search, and - the FreeShow way - the slides a chosen passage becomes when a scripture template is
+// reference lookup and search, and - by the engine's own rules - the slides a chosen passage becomes when a scripture template is
 // filled with it (bps::presentation::FillBookSlides). The rules (how a reference is written, how many verses a slide
 // takes, the placeholders a template may use, what the options do) are the engine's; this hands the results to QML.
 //
@@ -157,6 +158,12 @@ public:
     Q_INVOKABLE QVariantList favouriteChapters(const QString &bibleId) const;
     Q_INVOKABLE QVariantList frequentChapters(const QString &bibleId) const;
     Q_INVOKABLE int recentChapterCount(const QString &bibleId) const;
+    // SEARCH HISTORY: what was searched for in this tab, newest first (SearchLog.h), [{ search, key, words,
+    // citation, usedAt }]. Kept in the tab's own record file.
+    Q_INVOKABLE QVariantList searchHistory() const;
+    Q_INVOKABLE int searchHistoryCount() const;
+    Q_INVOKABLE void noteSearch(const QString &words, bool paused = false);
+    Q_INVOKABLE void removeSearch(const QString &key);
     Q_INVOKABLE int favouriteChapterCount(const QString &bibleId) const;
     Q_INVOKABLE int frequentChapterCount(const QString &bibleId) const;
     Q_INVOKABLE bool isChapterFavourite(const QString &bookId, int chapter) const;
@@ -367,4 +374,5 @@ private:
     QVariantList buildChapterRows(const QString &bibleId) const;
     mutable ReaderRecord record_;
     mutable ReadLog reads_{record_};   // the verses that went on air (ReadLog.h)
+    mutable SearchLog searches_{record_};   // what was searched for (SearchLog.h)
 };

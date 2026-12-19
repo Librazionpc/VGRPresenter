@@ -3,7 +3,6 @@
 #include "models/OutputListModel.h"
 #include "modules/import/Archive.hpp"
 #include "platform/PlatformAccessor.hpp"
-#include "platform/sensors/SensorsPolicy.hpp"
 #include "services/CrashHandler.h"
 #include "services/DataRoot.h"
 #include "services/EngineWorker.h"
@@ -307,10 +306,6 @@ void FieldReportService::onLagTick()
 
 void FieldReportService::onSampleTick()
 {
-    // Settings > Privacy & Sensors: with problem report data off, no row is counted or written — the local
-    // files stop growing. "Export report" still works on what is already there.
-    if (!bps::platform::SensorsPolicy::Instance().ProblemReports())
-        return;
     Row row;
     row.epochMs = QDateTime::currentMSecsSinceEpoch();
     row.uptimeS = uptime_.elapsed() / 1000.0;

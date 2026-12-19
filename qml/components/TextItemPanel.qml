@@ -50,11 +50,11 @@ Column {
     readonly property real fontSize: root.meta.fontSize ?? 16
     readonly property real lineHeight: MetadataFields.lineHeight(root.meta)
     // Blank air BETWEEN line boxes (the Lines card's second field) — additive px,
-    // separate from the line height above, exactly FreeShow's split.
+    // kept separate from the line height above.
     readonly property real lineSpacing: MetadataFields.lineSpacing(root.meta)
     readonly property string lineBg: root.meta.lineBg ?? ""
     readonly property bool hasLineBg: root.lineBg !== "" && root.lineBg !== "transparent"
-    // FreeShow's `lineRadius`: how round each line's band is (0 = square).
+    // The line radius: how round each line's band is (0 = square).
     readonly property real lineRadius: MetadataFields.lineRadius(root.meta)
     readonly property real letterSpacing: MetadataFields.letterSpacing(root.meta)
     readonly property real wordSpacing: MetadataFields.wordSpacing(root.meta)
@@ -63,8 +63,8 @@ Column {
 
     readonly property color sectionHue: "#e490c9"
 
-    // One cell of the B/I/U/S group — FreeShow's four style toggles, which are a
-    // single segmented control there rather than four separate buttons.
+    // One cell of the B/I/U/S group — the four style toggles, drawn as a
+    // single segmented control rather than four separate buttons.
     component StyleToggle: Rectangle {
         id: toggle
         property bool active: false

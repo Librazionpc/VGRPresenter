@@ -6,14 +6,12 @@ Rectangle {
 
     property var sections: [
         { key: "general",   label: "General",        icon: "sliders" },
-        // What the app may read (docs/privacy_and_sensors.md): second, because it is about the app itself.
-        { key: "privacy",   label: "Privacy & Sensors", icon: "lock" },
         { key: "smart",     label: "Smart Config",    icon: "spark" },
         { key: "styles",    label: "Styles",          icon: "layoutTemplate" },
         { key: "lookfeel",  label: "Appearance & Actions", icon: "sliders" },
         { key: "av",        label: "Audio & Video",   icon: "monitor" },
         { key: "routing",   label: "Routing",         icon: "routing" },
-        { key: "recording", label: "Recording",       icon: "recordDot" },
+        { key: "recording", label: "Recording & Streaming", icon: "recordDot" },
         { key: "plugins",   label: "Plugins",         icon: "grid" }
     ]
     property string currentKey: "general"
@@ -21,7 +19,7 @@ Rectangle {
 
     signal sectionSelected(string key)
 
-    implicitWidth: 206
+    implicitWidth: 232
     color: "transparent"
 
     Rectangle {

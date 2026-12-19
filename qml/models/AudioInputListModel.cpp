@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <QFileInfo>
+#include "core/common/WebAddress.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -562,7 +563,8 @@ void AudioInputListModel::pushEffectsOffThread(int index)
                             channelMatrix < 0 ? std::string() : std::to_string(channelMatrix));
         // (a media row whose pick is not a file yet — "Select Playlist…" — names nothing to open)
         const bool named = soundKind == "ndi" ? !soundSourceQ.isEmpty()
-                         : soundKind == "media" && QFileInfo(soundSourceQ).isFile();
+                         : soundKind == "media" && (bps::IsWebAddress(soundSourceQ.toStdString())
+                                                    || QFileInfo(soundSourceQ).isFile());
         (void)graph.SetMeta(nodeStd, "soundKind", named ? soundKind : std::string());
         (void)graph.SetMeta(nodeStd, "soundSource", named ? soundSourceQ.toStdString() : std::string());
 

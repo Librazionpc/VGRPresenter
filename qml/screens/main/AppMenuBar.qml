@@ -201,6 +201,7 @@ Item {
     MouseArea {
         id: outsideCatcher
         anchors.fill: parent
+        anchors.margins: -4000      // the window can be bigger than this canvas
         enabled: root.openMenu !== ""
         hoverEnabled: false
         onClicked: root.closeMenu()
@@ -381,6 +382,7 @@ Item {
         // Self-test handle: the scenario reads this panel's own `visible` as
         // evidence the hover sequence really flew the flyout out.
         objectName: "selfTestSettingsFlyout"
+        overlay: false      // the menu it flies out of has the shade already
         visible: root.settingsFlyoutVisible
         fitContentWidth: true
         model: root.settingsSubmenuItems

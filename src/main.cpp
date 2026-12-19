@@ -57,6 +57,7 @@
 #include "services/TelemetryService.h"
 #include "services/RecordingService.h"
 #include "services/StreamingService.h"
+#include "services/YouTubeService.h"
 #include "services/SettingsService.h"
 #include "services/MediaThumbnailProvider.h"
 #include "services/EventBus.h"
@@ -866,6 +867,7 @@ int main(int argc, char *argv[])
         // A take still running is finished FIRST, while the outputs and the engine it records
         // from are all still there.
         timeExitStep("RecordingService.shutdown", [] { RecordingService::instance().shutdown(); });
+        timeExitStep("YouTubeService.shutdown", [] { YouTubeService::instance().shutdown(); });
         timeExitStep("StreamingService.shutdown", [] { StreamingService::instance().shutdown(); });
         timeExitStep("SearchService.shutdown", [] { SearchService::instance().shutdown(); });
         timeExitStep("MediaLibraryService.shutdown", [] { MediaLibraryService::instance().shutdown(); });   // folder scans in progress

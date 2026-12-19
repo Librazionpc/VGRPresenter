@@ -10,7 +10,7 @@ Rectangle {
     // e.g. the Filters card's own rows).
     property string icon: ""
     property color iconColor: Theme.textMuted
-    // FreeShow's "section.alwaysOpen": no title bar, no chevron, cannot collapse.
+    // An always-open section: no title bar, no chevron, cannot collapse.
     property bool alwaysOpen: false
 
     // ---- Collapse state ----
@@ -27,7 +27,7 @@ Rectangle {
     // `rowSpacing` inside the card's own gutter.
     default property alias content: contentColumn.data
 
-    // FreeShow's `.content section { padding: 10px }`, widened to this app's
+    // A 10px section padding, widened to this app's
     // 14px card gutter so a row's label lines up with a card header's label.
     readonly property int gutter: 14
     readonly property int rowSpacing: 14
@@ -149,7 +149,7 @@ Rectangle {
             IconGlyph {
                 anchors.verticalCenter: parent.verticalCenter
                 // One glyph, rotated — the change of direction is visible while
-                // it turns (FreeShow swaps between two SVGs instead).
+                // it turns (better than swapping between two pictures).
                 name: "chevronRight"      // the menu's own chevron: points right when closed, down when open
                 color: Theme.textPrimary
                 opacity: 0.5

@@ -18,7 +18,7 @@ Item {
     property bool open: false
     signal closed()
 
-    // "" = the main page, "freeshow_more" = the rest of FreeShow's own formats
+    // "" = the main page, otherwise the page with the rest of the native formats
     property string page: ""
     property string pendingFormat: ""
     property string pendingFilter: ""
@@ -271,7 +271,7 @@ Item {
                 width: parent.width - 48
                 spacing: 10
 
-                // ---------- the rest of FreeShow's own formats ----------
+                // ---------- the rest of the native formats ----------
                 Flow {
                     visible: root.page === "freeshow_more"
                     width: parent.width; spacing: 8
@@ -287,7 +287,7 @@ Item {
                     width: parent.width
                     spacing: 10
 
-                    // FreeShow's own files, and "More options"
+                    // The native files, and "More options"
                     Flow {
                         width: parent.width; spacing: 8
                         Repeater {

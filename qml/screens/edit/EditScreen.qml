@@ -346,7 +346,7 @@ Rectangle {
             if (lines.length && /^\s*\[#slide:\d+\]\s*$/.test(lines[0]))
                 lines.shift()
             if (lines.length && /^\s*\[[^#\]]+\]\s*$/.test(lines[0]))
-                lines.shift() // FreeShow group heading; slide order/groups stay intact here.
+                lines.shift() // A group heading; slide order/groups stay intact here.
             const values = ({})
             let currentItem = 0
             let sawMarker = false
@@ -396,7 +396,7 @@ Rectangle {
                     }
                 }
             } else if (textBlocks.length > 0) {
-                // FreeShow's unmarked text maps to its first text item; other
+                // Unmarked text maps to the first text item; other
                 // existing boxes are left untouched unless explicitly marked.
                 const next = String(parsed.values[0] ?? "")
                 if (textBlocks[0].text !== next)
@@ -2068,7 +2068,7 @@ Rectangle {
         Checkerboard {
             id: checkerGrid
             anchors.fill: parent
-            // Cell size is the board's own (13px, FreeShow's) — stated once in
+            // Cell size is the board's own (13px) — stated once in
             // Checkerboard.qml so no surface can drift to its own value.
             hostScale: root.canvasZoom * root.canvasFitScale
         }
@@ -3153,13 +3153,13 @@ Rectangle {
     }
 
     // A press anywhere else puts the + menu away, as it does the right-click menu.
-    MouseArea {
-        anchors.fill: parent
+    ModalScrim {
         z: 400
         visible: root.addMenuOpen
-        acceptedButtons: Qt.AllButtons
-        onPressed: root.addMenuOpen = false
-        onWheel: (wheel) => { wheel.accepted = true; root.addMenuOpen = false }
+        color: "#80000000"
+        clickToDismiss: true
+        onDismissed: root.addMenuOpen = false
+        onWheeled: root.addMenuOpen = false
     }
 
     Rectangle {
@@ -3350,22 +3350,17 @@ Rectangle {
         Hotkeys.close(root.panelHotkeyScope)
     }
 
-    MouseArea {
+    ModalScrim {
         id: metadataCatcher
         objectName: "selfTestMetadataCatcher"
-        anchors.fill: parent
         z: metadataPalette.z - 1
         visible: root.metadataPaletteOpen
-        enabled: visible
-        acceptedButtons: Qt.AllButtons
-        hoverEnabled: false
-        onPressed: root.metadataPaletteOpen = false
+        color: "#80000000"
+        clickToDismiss: true
+        onDismissed: root.metadataPaletteOpen = false
         // A wheel outside the panel dismisses it too, the way the app's menus
         // behave: scrolling the canvas under an open popup is never intended.
-        onWheel: (wheel) => {
-            wheel.accepted = true
-            root.metadataPaletteOpen = false
-        }
+        onWheeled: root.metadataPaletteOpen = false
     }
 
     // ---- The metadata palette (the + menu's Metadata chip) ----------------

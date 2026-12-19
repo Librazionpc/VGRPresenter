@@ -45,6 +45,7 @@ const QStringList kStreamingKeys = {
     QStringLiteral("videoBitrate"), QStringLiteral("audioBitrate"), QStringLiteral("frameRate"),
     QStringLiteral("resolution"), QStringLiteral("encoder"),
     QStringLiteral("feed"),   // "av" = picture and sound, "audio" = sound only
+    QStringLiteral("connect"),   // YouTube only: "account" (signed in) or "key" (a pasted stream key)
 };
 
 bool isKind(const QString &kind)
@@ -206,6 +207,16 @@ QVariantMap PresetListModel::defaults(const QString &kind)
     };
 }
 
+bool PresetListModel::usesAccount(const QVariantMap &config)
+{
+    if (config.value(QStringLiteral("platform")).toString() != QLatin1String("youtube"))
+        return false;
+    const QString connect = config.value(QStringLiteral("connect")).toString();
+    // A preset from before the choice existed keeps working as it did: with a key in it, it is a key preset.
+    return connect.isEmpty() ? config.value(QStringLiteral("streamKey")).toString().trimmed().isEmpty()
+                             : connect == QLatin1String("account");
+}
+
 QVariantMap PresetListModel::normalized(const QString &kind, const QVariantMap &config)
 {
     QVariantMap out = defaults(kind);
@@ -250,7 +261,8 @@ QVariantMap PresetListModel::fieldErrors(const QString &kind, const QVariantMap 
         const QString url = config.value(QStringLiteral("serverUrl")).toString().trimmed();
         if (!url.startsWith(QLatin1String("rtmp://")) && !url.startsWith(QLatin1String("rtmps://")))
             errors.insert(QStringLiteral("serverUrl"), tr("The server URL must start with rtmp:// (or rtmps://)."));
-        if (config.value(QStringLiteral("streamKey")).toString().trimmed().isEmpty())
+        // (not with a YouTube account: signed in, the app gets one for each broadcast)
+        if (config.value(QStringLiteral("streamKey")).toString().trimmed().isEmpty() && !usesAccount(config))
             errors.insert(QStringLiteral("streamKey"), tr("Paste your stream key — the platform needs it to accept the feed."));
     }
     return errors;

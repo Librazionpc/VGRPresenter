@@ -63,7 +63,7 @@ void TestOverlayLibrary() {
         for (const auto& d : all) CHECK(d.isDefault && d.category == "visuals" && !d.blocks.empty());
         const auto counts = library->Counts();
         CHECK(counts.all == 6 && counts.unlabeled == 0 && counts.byCategory.at("visuals") == 6);
-        // Name order, and the shipped overlays carry FreeShow's flags.
+        // Name order, and the shipped overlays carry their flags.
         CHECK(Names(all) == (std::vector<std::string>{ "Clock", "Clock (Analog)", "Name", "Recording", "Rounded", "Vignette" }));
         const auto name = library->Get("name");
         CHECK(name.ok() && name.value().displayDuration == 4 && name.value().blocks.size() == 4);
@@ -360,7 +360,7 @@ void TestTemplateLibrary() {
 
     auto library = lib::MakeTemplateLibrary(file);
     CHECK(library->Load().ok());
-    // What ships: the five default categories (Buses among them) and FreeShow's starter templates in them.
+    // What ships: the five default categories (Buses among them) and the starter templates in them.
     const auto config = lib::TemplateLibraryConfig();
     CHECK(config.defaultCategories.size() == 5 && !config.defaultDesigns.empty());
     CHECK(library->Categories().size() == 5);

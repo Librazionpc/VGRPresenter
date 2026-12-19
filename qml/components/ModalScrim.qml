@@ -12,6 +12,12 @@ Rectangle {
     property Item blurSource: null
 
     signal dismissed()
+    signal wheeled()       // the wheel stops here; a menu closes on it
+
+    // What is drawn under this shade does not react to the pointer (see AppCursor).
+    Component.onCompleted: if (root.visible) AppCursor.pushSheet(root)
+    onVisibleChanged: root.visible ? AppCursor.pushSheet(root) : AppCursor.popSheet(root)
+    Component.onDestruction: AppCursor.popSheet(root)
 
     readonly property bool canBlur: GraphicsInfo.api !== GraphicsInfo.Software
     readonly property bool blurActive: root.blurSource !== null && root.canBlur
@@ -38,8 +44,9 @@ Rectangle {
         anchors.fill: parent
         acceptedButtons: Qt.AllButtons
         hoverEnabled: true
+        cursorShape: Qt.ArrowCursor
         onClicked: if (root.clickToDismiss) root.dismissed()
 
-        onWheel: (wheel) => wheel.accepted = true
+        onWheel: (wheel) => { wheel.accepted = true; root.wheeled() }
     }
 }

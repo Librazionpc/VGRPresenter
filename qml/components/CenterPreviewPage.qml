@@ -73,75 +73,35 @@ Item {
             designPreview.ownPointer = { before: before, words: words, after: after }
     }
     // ---- KEPT MARKS ------------------------------------------------------------------------------------------------
-    // A highlighted word or stretch STAYS: it is saved (reading.keptMarks, Main.qml hands
-    // it to LiveOutputService) and every surface marks it wherever its words show — after another pick, and after the
-    // app is opened again. A double-click on a kept mark takes it off.
+    // A highlighted word or stretch STAYS (qml/settings/KeptMarks.qml). A double-click on a kept mark takes it off.
     property var lastStretch: null    // { start, end, text } of the stretch being dragged
-    function keptList() {
-        let list = []
-        try { list = JSON.parse(String(SettingsService.values["reading.keptMarks"] ?? "[]")) } catch (e) { list = [] }
-        return Array.isArray(list) ? list : []
+    // THE HIGHLIGHT BUTTON: there only once words have been marked here, for the verse or paragraph that holds them.
+    property var marked: null         // { before, words, after, start, end, text } of the stretch last marked here
+    function noteMarked(start, end, text) {
+        root.marked = { before: text.slice(Math.max(0, start - 40), start), words: text.slice(start, end),
+                        after: text.slice(end, end + 24), start: start, end: end, text: text }
     }
-    function saveKept(list) { SettingsService.setValue("reading.keptMarks", JSON.stringify(list)) }
-    // [from, to) of a mark's words in `text` (ReadingPointerLayer.rangeOf finds them the same way).
-    function rangeIn(text, mark) {
-        const hay = String(text).toLowerCase()
-        const words = String(mark.words ?? "").toLowerCase()
-        const before = String(mark.before ?? "").toLowerCase()
-        const after = String(mark.after ?? "").toLowerCase()
-        if (words === "" || hay === "")
-            return [0, 0]
-        let at = hay.indexOf(before + words + after)
-        if (at >= 0)
-            at += before.length
-        else if (words.length + after.length >= 12 && hay.indexOf(words + after) >= 0)
-            at = hay.indexOf(words + after)
-        else if (before.length + words.length >= 12 && hay.indexOf(before + words) >= 0)
-            at = hay.indexOf(before + words) + before.length
-        return at < 0 ? [0, 0] : [at, at + words.length]
+    readonly property var markedVerses: {
+        const m = root.marked
+        // (taken off since, by a double-click: no button for it)
+        if (!m || !root.frame || typeof root.frame.versesWith !== "function"
+                || KeptMarks.keptAt(m.start, m.end, m.text) < 0)
+            return []
+        return root.frame.versesWith(m)
     }
-    // The kept mark over [start, end) of `text`, or -1.
-    function keptAt(start, end, text) {
-        const list = root.keptList()
-        for (let i = list.length - 1; i >= 0; --i) {
-            const r = root.rangeIn(text, list[i])
-            if (r[1] > r[0] && start < r[1] && end > r[0])
-                return i
+    readonly property bool markedKept: root.markedVerses.length > 0 && root.frame.versesHighlighted(root.markedVerses)
+    function toggleMarked() {
+        const numbers = root.markedVerses
+        if (numbers.length === 0)
+            return
+        if (!root.markedKept) {
+            root.frame.setVersesHighlighted(numbers, true)
+            return
         }
-        return -1
+        root.frame.setVersesHighlighted(numbers, false)
+        KeptMarks.removeKeptOver(root.marked.start, root.marked.end, root.marked.text)
+        root.marked = null
     }
-    // ONE HIGHLIGHT, ONE COLOUR: kept marks that overlap the new stretch, or are parted from it by spaces only, become
-    // part of it (two marks over the same words drew as two shades).
-    function keepStretch(start, end, text) {
-        const list = root.keptList()
-        let from = start, to = end
-        for (let grew = true; grew; ) {
-            grew = false
-            for (let i = list.length - 1; i >= 0; --i) {
-                const r = root.rangeIn(text, list[i])
-                if (r[1] <= r[0])
-                    continue
-                const gap = r[0] > to ? text.slice(to, r[0]) : (from > r[1] ? text.slice(r[1], from) : "")
-                if (gap.trim() !== "")
-                    continue
-                from = Math.min(from, r[0])
-                to = Math.max(to, r[1])
-                list.splice(i, 1)
-                grew = true
-            }
-        }
-        list.push({ before: text.slice(Math.max(0, from - 40), from), words: text.slice(from, to),
-                    after: text.slice(to, to + 24), color: String(SettingsService.pointerColor) })
-        root.saveKept(list)
-    }
-    // Every kept mark over [start, end) comes off.
-    function removeKeptOver(start, end, text) {
-        root.saveKept(root.keptList().filter((mark) => {
-            const r = root.rangeIn(text, mark)
-            return !(r[1] > r[0] && start < r[1] && end > r[0])
-        }))
-    }
-
     // A new colour reaches the outputs for a mark that is already up.
     readonly property color markColor: SettingsService.pointerColor
     onMarkColorChanged: if (LiveOutputService.readingPointerWords !== "")
@@ -261,6 +221,7 @@ Item {
         Qt.callLater(root.autoBrowse)
     }
     onFrameChanged: {
+        root.marked = null
         root.pointing = false
         root.autoScrolling = false
         root.restartBrowse("frame")
@@ -441,10 +402,15 @@ Item {
                 root.dragFrom = null
                 if (!word)
                     return
-                if (root.keptAt(word.start, word.end, word.text) >= 0)
-                    root.removeKeptOver(word.start, word.end, word.text)
-                else
-                    root.keepStretch(word.start, word.end, word.text)
+                if (KeptMarks.keptAt(word.start, word.end, word.text) >= 0) {
+                    const off = KeptMarks.removeKeptOver(word.start, word.end, word.text)
+                    root.marked = null
+                    if (root.frame && typeof root.frame.unhighlightUnmarked === "function")
+                        root.frame.unhighlightUnmarked(off.removed, off.remaining)
+                } else {
+                    KeptMarks.keepStretch(word.start, word.end, word.text)
+                    root.noteMarked(word.start, word.end, word.text)
+                }
                 root.clearPointer()
                 root.pointing = true        // the Pointer comes on with it, ready to drag over more words
             }
@@ -464,7 +430,8 @@ Item {
                 root.dragFrom = null
                 // A dragged stretch is kept: it is drawn as a kept mark from now on, so the moving mark goes.
                 if (root.lastStretch) {
-                    root.keepStretch(root.lastStretch.start, root.lastStretch.end, root.lastStretch.text)
+                    KeptMarks.keepStretch(root.lastStretch.start, root.lastStretch.end, root.lastStretch.text)
+                    root.noteMarked(root.lastStretch.start, root.lastStretch.end, root.lastStretch.text)
                     root.lastStretch = null
                     root.clearPointer()
                 }
@@ -850,6 +817,34 @@ Item {
                         }
                     }
                 }
+            }
+        }
+
+        // ---- HIGHLIGHT: keeps the verse / paragraph just marked under the rail's Highlights ----------------------------
+        Rectangle {
+            id: highlightTag
+            objectName: "selfTestCenterPreviewHighlight"
+            visible: root.markedVerses.length > 0
+            anchors.left: pointerSwatches.visible ? pointerSwatches.right : pointerTag.visible ? pointerTag.right : parent.left
+            anchors.top: parent.top
+            anchors.leftMargin: 8; anchors.topMargin: 8
+            width: highlightLabel.implicitWidth + 24; height: 26
+            radius: height / 2
+            color: Qt.alpha(Theme.accent, 0.95)
+            border.width: 1
+            border.color: Theme.accentLight
+            Text {
+                id: highlightLabel
+                objectName: "selfTestCenterPreviewHighlightText"
+                anchors.centerIn: parent
+                text: root.markedKept ? qsTr("Remove highlight") : qsTr("Highlight")
+                color: Theme.controlInk
+                font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.DemiBold
+            }
+            PositionHoverArea {
+                anchors.fill: parent
+                showCursor: true
+                onClicked: root.toggleMarked()
             }
         }
 

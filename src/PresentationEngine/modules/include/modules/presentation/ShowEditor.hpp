@@ -23,12 +23,12 @@ public:
     // A copy placed right after the original; returns its id.
     static Result<std::string> DuplicateSlide(Presentation& show, std::string_view id);
 
-    // ---- Auto-advance (FreeShow's "next timer") ------------------------------
+    // ---- Auto-advance (the "next timer") -------------------------------------
     // How long a slide stays up before the show moves on by itself, in seconds (0 clears it; at most an hour). `ids` names the
     // slides; empty = every slide that is not hidden. An unknown id changes nothing.
     static Result<void> SetNextTimer(Presentation& show, double seconds, const std::vector<std::string>& ids = {});
 
-    // ---- What FreeShow's slide menu does to slides -------------------------------------------------------------------------------
+    // ---- What the slide menu does to slides -------------------------------------------------------------------------------
     // Each takes the ids of the slides it acts on; an empty list, or an id that is not in the show, is refused and nothing changes.
 
     // Disable / enable: a hidden slide stays in the show but is skipped when it is played.

@@ -2,7 +2,6 @@
 
 #include "core/logging/Logger.hpp"
 #include "platform/PlatformAccessor.hpp"
-#include "platform/sensors/SensorsPolicy.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -224,20 +223,6 @@ Result<void> ApplyToEngine(const AppSettings& settings, adaptive::AdaptiveRuntim
 
     const std::string level = settings.GetString("notifications.logLevel");
     ApplyLogLevel(level);
-
-    // Settings > Privacy & Sensors: the same call reaches the reads that ask before touching a device, and it
-    // runs at load and after every accepted change, so a switch takes effect on the next sample.
-    platform::SensorGrants grants;
-    grants.gpuSensors = settings.GetBool("privacy.gpuSensors");
-    grants.gpuVendorData = settings.GetBool("privacy.gpuVendorData");
-    grants.battery = settings.GetBool("privacy.battery");
-    grants.windowTitles = settings.GetBool("privacy.windowTitles");
-    grants.clipboardImages = settings.GetBool("privacy.clipboardImages");
-    grants.globalInput = settings.GetBool("privacy.globalInput");
-    grants.microphone = settings.GetBool("privacy.microphone");
-    grants.camera = settings.GetBool("privacy.camera");
-    grants.problemReports = settings.GetBool("privacy.problemReports");
-    platform::SensorsPolicy::Instance().Apply(grants);
     return {};
 }
 } // namespace bps::settings

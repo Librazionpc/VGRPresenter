@@ -31,8 +31,8 @@ Column {
 
     readonly property string mediaFit: primary ? primary.mediaFit : "contain"
 
-    // FreeShow's sectionColors entry for filters ("ceffbe"), the same green it
-    // gives its own filters/backdrop-filters sections.
+    // The section colour for filters ("ceffbe"), one green shared by the
+    // filters and backdrop-filters sections.
     readonly property color filterHue: "#ceffbe"
 
     spacing: 8

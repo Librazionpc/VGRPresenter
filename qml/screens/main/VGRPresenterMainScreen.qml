@@ -92,7 +92,7 @@ Rectangle {
     // the same editor route used by the Templates library.
     signal showTemplateEditRequested(string id)
     signal actionRunRequested(string actionId)
-    // What the centre page shows (FreeShow's activeShow): a project item, or a show clicked in the Shows table. null = the splash.
+    // What the centre page shows (the active show): a project item, or a show clicked in the Shows table. null = the splash.
     property var centerItem: null
     // The two reference panes load asynchronously (see their Loaders): null until loaded, then the pane itself.
     readonly property var scripturePane: scriptureLoader.item
@@ -169,9 +169,6 @@ Rectangle {
                 vGRPresenter_Main_Screen.centerItem = ProjectService.activeItem
         }
     }
-    // The Scripture tab's "Convert to show": the show's name and its slides ([{ title, background, blocks }]), built by the engine.
-    signal scriptureShowRequested(string name, var slides)
-
     function escapeBack() { return showCenter.escapeBack() }
     // Opens a dock tab with a search already typed in it ("media" + a name = that media file, found).
     // The app-wide search uses this to take you to what it found.
@@ -714,7 +711,7 @@ Rectangle {
                         onCloseRequested: vGRPresenter_Main_Screen.closeCenterPreview()
                     }
                 }
-                // What the clicked show / item looks like (FreeShow's centre page); the splash above stays until something is clicked.
+                // What the clicked show / item looks like (the centre page); the splash above stays until something is clicked.
                 ShowCenter {
                     id: showCenter
                     objectName: "selfTestShowCenter"
@@ -793,7 +790,6 @@ Rectangle {
                         width: parent.width; height: parent.height
                         filter: media_tab_bar.searches.scripture !== undefined ? media_tab_bar.searches.scripture : ""
                         onTemplateEditRequested: (id) => vGRPresenter_Main_Screen.designEditRequested("template", id)
-                        onConvertToShowRequested: (name, slides) => vGRPresenter_Main_Screen.scriptureShowRequested(name, slides)
                         // A show built from History's read paragraphs is already a library file: open it on
                         // the Edit canvas by path (so the unsaved-changes guard still gets its say).
                         onDynamicShowBuilt: (path) => vGRPresenter_Main_Screen.openShowRequested(path)
@@ -850,9 +846,6 @@ Rectangle {
                                     tablePane.stepAndPlay(direction)
                             }
                         }
-                        // The same show-building path Scripture uses (Main.qml's
-                        // handler is generic: name + slides -> a new show).
-                        onConvertToShowRequested: (name, slides) => vGRPresenter_Main_Screen.scriptureShowRequested(name, slides)
                         // A show built from History's read paragraphs is already a library file: open it on the
                         // Edit canvas by path (so the unsaved-changes guard still gets its say).
                         onDynamicShowBuilt: (path) => vGRPresenter_Main_Screen.openShowRequested(path)

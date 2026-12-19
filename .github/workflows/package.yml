@@ -57,6 +57,19 @@ jobs:
           modules: 'qtmultimedia qtshadertools'
           cache: true
 
+      # YouTube sign-in: the app's Google client comes from the repository secret GOOGLE_CLIENT_JSON (the whole
+      # downloaded file). Without it the build still works, and offers a stream key only.
+      - name: Add the Google sign-in file
+        shell: bash
+        env:
+          GOOGLE_CLIENT_JSON: ${{ secrets.GOOGLE_CLIENT_JSON }}
+        run: |
+          if [ -n "$GOOGLE_CLIENT_JSON" ]; then
+            mkdir -p secrets && printf '%s' "$GOOGLE_CLIENT_JSON" > secrets/client_secret.json
+          else
+            echo '::warning::No GOOGLE_CLIENT_JSON secret: this package has no YouTube sign-in.'
+          fi
+
       - name: Build and package (tools/make_installer.sh)
         shell: bash
         run: |

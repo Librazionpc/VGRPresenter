@@ -64,7 +64,7 @@ struct DropPayload {
     std::vector<DropItem> items;
 };
 
-// ---- what may be dropped where (FreeShow's drop.ts) ----
+// ---- what may be dropped where ----
 // `area`: "project" | "projects" | "all_slides" | "slides" | "overlays" | "templates" | "edit" | "navigation" | "audio_playlist".
 // `reorder` true asks about things already inside the area (moving a show within its project).
 bool AcceptsDrop(std::string_view area, std::string_view kind, bool reorder = false);
@@ -99,7 +99,7 @@ public:
 
     // Marks a project opened now (the "last used" list). Returns the project.
     Result<Project> Open(std::string_view projectId);
-    // Projects opened in the last five days, newest first; nothing unless there are at least two (FreeShow's start-up list).
+    // Projects opened in the last five days, newest first; nothing unless there are at least two (the start-up list).
     std::vector<Project> RecentlyUsed() const;
 
     // ---- items ----

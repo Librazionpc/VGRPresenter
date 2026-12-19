@@ -65,6 +65,8 @@
 #include <QVariantAnimation>
 #include <QMediaMetaData>
 #include <QMediaPlayer>
+#include "core/common/WebAddress.hpp"
+#include "modules/media/LinkSource.hpp"
 #include <QUrl>
 #include <QVideoFrame>
 #include <QVideoSink>
@@ -164,7 +166,9 @@ LiveOutputService::MediaPreflight LiveOutputService::preflightMediaTake(const QS
     MediaPreflight pre;
     pre.clean = path.startsWith(QStringLiteral("file:///"))
         ? QUrl(path).toLocalFile() : path;
-    if (pre.clean.isEmpty() || !QFileInfo::exists(pre.clean))
+    // A LINK has no file to find: the player opens the address itself.
+    const bool link = bps::IsWebAddress(pre.clean.toStdString());
+    if (pre.clean.isEmpty() || (!link && !QFileInfo::exists(pre.clean)))
         return pre;   // found = false: the apply half logs the refusal
 
     static const char *videoExts[] = { "mp4", "mov", "mkv", "avi", "webm", "m4v", "wmv" };
@@ -173,19 +177,26 @@ LiveOutputService::MediaPreflight LiveOutputService::preflightMediaTake(const QS
                                        "svg", "svgz", "jp2", "tga" };
     static const char *audioExts[] = { "mp3", "wav", "wave", "flac", "aac", "m4a", "m4b", "ogg", "oga",
                                        "opus", "wma", "aif", "aiff", "aifc", "mka", "amr", "ac3", "weba" };
-    const QString ext = QFileInfo(pre.clean).suffix().toLower();
+    const QString ext = QFileInfo(link ? QUrl(pre.clean).path() : pre.clean).suffix().toLower();
     for (const char *e : videoExts)
         if (ext == QLatin1String(e)) { pre.isVideo = true; break; }
     for (const char *e : imageExts)
         if (ext == QLatin1String(e)) { pre.isImage = true; break; }
     for (const char *e : audioExts)
         if (ext == QLatin1String(e)) { pre.isAudio = true; break; }
+    if (link) {
+        // Sound only when its name says so; anything else plays as pictures (a stream's name often says nothing).
+        pre.isImage = false;
+        pre.isVideo = !pre.isAudio;
+    }
     pre.recognized = pre.isVideo || pre.isImage || pre.isAudio;
     pre.found = true;
     if (!pre.recognized)
         return pre;
 
-    pre.name = name.isEmpty() ? QFileInfo(pre.clean).completeBaseName() : name;
+    pre.name = !name.isEmpty() ? name
+             : link ? QString::fromStdString(bps::media::LinkTitle(pre.clean.toStdString()))
+                    : QFileInfo(pre.clean).completeBaseName();
     if (pre.isImage) {
         QImageReader reader(pre.clean);
         reader.setAutoTransform(true);
@@ -576,7 +587,8 @@ void LiveOutputService::ArmMediaTake(const MediaPreflight &pre)
 void LiveOutputService::StartMediaPlayback(const MediaPreflight &pre)
 {
     if (pre.isVideo || pre.isAudio) {
-        mediaPlayer_->setSource(QUrl::fromLocalFile(pre.clean));
+        mediaPlayer_->setSource(bps::IsWebAddress(pre.clean.toStdString()) ? QUrl(pre.clean)
+                                                                            : QUrl::fromLocalFile(pre.clean));
         refreshSpeakersAudible();
         applyMediaAudio();
         mediaState_ = QStringLiteral("playing");

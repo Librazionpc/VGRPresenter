@@ -444,10 +444,10 @@ Item {
         onActivated: root.stepSlide(1)
     }
 
-    // The view (FreeShow's slidesOptions), kept by the engine's settings: how many slides across, and grid / list / lyrics.
+    // The view (the slide options), kept by the engine's settings: how many slides across, and grid / list / lyrics.
     readonly property int columns: Math.max(2, Math.min(10, Number(SettingsService.values["session.slideColumns"] ?? 4)))
     readonly property string viewMode: String(SettingsService.values["session.slideView"] ?? "grid")
-    readonly property real cellWidth: Math.floor((width - 10) / columns)     // (FreeShow: the grid has 5px padding, a cell is 100 / columns %)
+    readonly property real cellWidth: Math.floor((width - 10) / columns)     // (the grid has 5px padding, a cell is 100 / columns %)
     readonly property bool hasRichContent: root.slides.some((slide) => {
         const blocks = slide.blocks ?? []
         const background = String(slide.background ?? "").toLowerCase()
@@ -458,7 +458,7 @@ Item {
                 || String(block.style?.backgroundColor ?? "transparent").toLowerCase() !== "transparent")
             || (background !== "" && background !== "transparent" && background !== "#00000000")
     })
-    // FreeShow's "dark" theme
+    // The "dark" theme
     readonly property color cLighter: Theme.border
     readonly property color cDarker: Theme.rowBg
     readonly property color cDarkest: Theme.panelBg
@@ -466,7 +466,6 @@ Item {
     // Selection and focus accents follow the user's Appearance setting.
     readonly property color cSecondary: Theme.accent
     readonly property string mono: FontService.monoFamily
-    property bool headerMenuOpen: false
     // the colour of a slide's group (verse, chorus...): the bar under its picture
     function groupColor(slide) {
         const map = { break: "#f5255e", bridge: "#f52598", chorus: "#f525d2", intro: "#d525f5", outro: "#a525f5", pre_chorus: "#8825f5", tag: "#7525f5", verse: "#5825f5" }
@@ -479,8 +478,8 @@ Item {
     property bool zoomOpen: false     // the zoom's + / - popup
 
     function escapeBack() {
-        if (root.headerMenuOpen) {
-            root.headerMenuOpen = false
+        if (headerMenu.visible) {
+            headerMenu.visible = false
             return true
         }
         if (root.item !== null) {
@@ -499,7 +498,7 @@ Item {
         if (next !== root.columns)
             SettingsService.setValue("session.slideColumns", next)
     }
-    // grid -> list -> lyrics -> grid, like FreeShow's view button
+    // grid -> list -> lyrics -> grid, one view button
     function nextView() {
         if (root.hasRichContent) {
             SettingsService.setValue("session.slideView", root.viewMode === "grid" ? "list" : "grid")
@@ -508,7 +507,7 @@ Item {
         const order = { grid: "list", list: "lyrics", lyrics: "grid" }
         SettingsService.setValue("session.slideView", order[root.viewMode] ?? "grid")
     }
-    // ---- the next timer (FreeShow's clock): every slide moves on by itself after so many seconds ----
+    // ---- the next timer (the clock button): every slide moves on by itself after so many seconds ----
     property bool timerOpen: false
     property int timerSeconds: 10
     readonly property real timerTotal: root.slides.reduce((t, s) => t + (s.nextTimer ?? 0), 0)
@@ -682,7 +681,7 @@ Item {
 
     Rectangle { anchors.fill: parent; color: root.cDarkest }
 
-    // ---- the header (FreeShow's ShowHeader): 30px over the slides, the name on the left, the dots on the right --------------------
+    // ---- the header: 30px over the slides, the name on the left, the dots on the right --------------------
     Item {
         id: bar
         visible: root.item !== null && !root.isMediaItem   // media is shown on its own, to the edges
@@ -698,47 +697,29 @@ Item {
             font.family: root.mono; font.pixelSize: 15; font.weight: Font.DemiBold
         }
         Item {
+            id: headerDots
+            objectName: "selfTestShowCenterDots"
             x: parent.width - width; width: 32; height: parent.height
             Rectangle { anchors.fill: parent; color: headerMoreHover.hovered ? Theme.hoverBg : "transparent" }
-            IconGlyph { anchors.centerIn: parent; name: "moreVertical"; color: root.cText; opacity: root.headerMenuOpen ? 1 : 0.8; width: 4; height: 14 }
+            IconGlyph { anchors.centerIn: parent; name: "moreVertical"; color: root.cText; opacity: headerMenu.visible ? 1 : 0.8; width: 4; height: 14 }
             HoverHandler { id: headerMoreHover; cursorShape: Qt.PointingHandCursor }
-            TapHandler { onTapped: root.headerMenuOpen = !root.headerMenuOpen }
+            TapHandler { onTapped: headerMenu.openAt(headerDots, headerDots.width - headerMenu.width, headerDots.height + 1, root.Window.contentItem) }
         }
     }
-    // the dots' menu (FreeShow's .showDropdown)
-    MouseArea { anchors.fill: parent; z: 19; enabled: root.headerMenuOpen; onPressed: (mouse) => { root.headerMenuOpen = false; mouse.accepted = true } }
-    Rectangle {
-        visible: root.headerMenuOpen
-        z: 20
-        x: root.width - width - 5; y: 31
-        width: 200; height: headerMenuColumn.height + 2
-        radius: 6; color: root.cDarkest; border.color: root.cLighter
-        Column {
-            id: headerMenuColumn
-            x: 1; y: 1; width: parent.width - 2
-            Repeater {
-                model: root.type === "show" ? [qsTr("Edit show"), "-", qsTr("Close")] : [qsTr("Close")]
-                delegate: Item {
-                    id: menuEntry
-                    required property var modelData
-                    width: headerMenuColumn.width
-                    height: modelData === "-" ? 1 : 34
-                    Rectangle { visible: menuEntry.modelData === "-"; width: parent.width; height: 1; color: root.cLighter }
-                    Rectangle { visible: menuEntry.modelData !== "-"; anchors.fill: parent; color: menuEntryHover.hovered ? Theme.hoverBg : "transparent" }
-                    Text { visible: menuEntry.modelData !== "-"; x: 12; anchors.verticalCenter: parent.verticalCenter; text: menuEntry.modelData; color: Theme.controlInk; font.family: root.mono; font.pixelSize: 15; font.weight: Font.Medium }
-                    HoverHandler { id: menuEntryHover; cursorShape: Qt.PointingHandCursor }
-                    TapHandler {
-                        enabled: menuEntry.modelData !== "-"
-                        onTapped: {
-                            root.headerMenuOpen = false
-                            if (menuEntry.modelData === qsTr("Edit show")) root.editRequested(root.item.ref)
-                            else root.closeRequested()
-                        }
-                    }
-                }
-            }
+    // the dots' menu (the show's drop-down)
+    DropdownPanel {
+        id: headerMenu
+        visible: false
+        width: 200
+        model: root.type === "show" ? [{ label: qsTr("Edit show") }, { divider: true }, { label: qsTr("Close") }]
+                                    : [{ label: qsTr("Close") }]
+        onItemActivated: (label) => {
+            headerMenu.visible = false
+            if (label === qsTr("Edit show")) root.editRequested(root.item.ref)
+            else root.closeRequested()
         }
     }
+    MenuCatcher { menu: headerMenu }
 
     // ---- A CELL'S PICTURE IS BUILT WHEN IT IS NEAR THE VIEW ------------------------------------
     // Each cell used to instantiate a whole DesignPreview (every block's items) for all 38 slides at
@@ -791,7 +772,7 @@ Item {
             anchors.right: parent.right; anchors.rightMargin: 4
         }
 
-        // Ctrl + wheel zooms, like FreeShow.
+        // Ctrl + wheel zooms.
         WheelHandler {
             acceptedModifiers: Qt.ControlModifier
             onWheel: (event) => root.setColumns(root.columns + (event.angleDelta.y < 0 ? 1 : -1))
@@ -823,7 +804,7 @@ Item {
                         return LiveOutputService.previewWithActiveStyle(root.renderSlide(cell.modelData))
                     }
                     width: root.cellWidth
-                    height: body.height + 4              // (FreeShow: a cell has 2px of padding)
+                    height: body.height + 4              // (a cell has 2px of padding)
 
                     Rectangle {
                         id: body
@@ -866,7 +847,7 @@ Item {
                                 font.family: root.mono; font.pixelSize: 13; font.weight: Font.Bold
                             }
                         }
-                        // the chosen slide: FreeShow's 2px outline in the accent, inside the cell
+                        // the chosen slide: a 2px outline in the accent, inside the cell
                         Rectangle { anchors.fill: parent; color: "transparent"; border.width: cell.selected ? 2 : 0; border.color: root.cSecondary }
                     }
                     HoverHandler { id: cellHover; cursorShape: Qt.PointingHandCursor }
@@ -1085,7 +1066,7 @@ Item {
         }
     }
 
-    // ---- the floating bar (FreeShow's FloatingInputs on the slide area): a chevron that shows the zoom, and the view button ----
+    // ---- the floating bar (on the slide area): a chevron that shows the zoom, and the view button ----
     Rectangle {
         id: floatingBar
         visible: root.type === "show" && root.show !== null && root.slides.length > 0
@@ -1127,7 +1108,7 @@ Item {
                 TapHandler { enabled: root.selectedSlide >= 0 && root.selectedSlide < root.playSlides.length - 1; onTapped: root.stepSlide(1) }
             }
 
-            // chevron: opens the bar (the zoom hides behind it, like FreeShow's)
+            // chevron: opens the bar (the zoom hides behind it)
             Item {
                 objectName: "selfTestBarChevron"
                 width: 40; height: parent.height

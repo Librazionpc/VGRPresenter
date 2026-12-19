@@ -285,14 +285,13 @@ Item {
 
     // The "file it in..." menu: opened by a card's folder button, positioned under it.
     property string menuDesign: ""
-    property string menuCurrent: ""
     function openCategoryMenu(design, anchorItem) {
-        const p = anchorItem.mapToItem(root, 0, anchorItem.height + 4)
         cardMenu.visible = false
         menuDesign = design.id
-        menuCurrent = design.category
-        categoryMenu.x = Math.max(4, Math.min(root.width - categoryMenu.width - 4, p.x + anchorItem.width - categoryMenu.width))
-        categoryMenu.y = Math.max(4, Math.min(root.height - categoryMenu.height - 4, p.y))
+        // "" is "Unlabeled".
+        categoryMenu.model = [{ id: "", name: qsTr("Unlabeled") }].concat(service.categories)
+            .map((c) => ({ label: c.name, payload: c.id, trailing: design.category === c.id ? "\u2713" : "" }))
+        categoryMenu.openAt(anchorItem, anchorItem.width - categoryMenu.width, anchorItem.height + 4, root.Window.contentItem)
     }
 
     // What opening a design in the Edit screen means here (the host - the main screen - overrides it).
@@ -573,59 +572,19 @@ Item {
     }
 
     // ---- "File it in..." menu ---------------------------------------------------------
-    MouseArea {
-        // Click anywhere else to close it.
-        anchors.fill: parent
-        visible: root.menuDesign !== ""
-        z: 20
-        onClicked: root.menuDesign = ""
-    }
-    Rectangle {
+    DropdownPanel {
         id: categoryMenu
         objectName: "selfTestDesignCategoryMenu"
-        visible: root.menuDesign !== ""
-        z: 21
+        visible: false
         width: 200
-        height: menuColumn.height + 12
-        radius: 8
-        color: Theme.surface
-        border.width: 1
-        border.color: Theme.border
-
-        Column {
-            id: menuColumn
-            x: 6; y: 6
-            width: parent.width - 12
-            spacing: 2
-
-            Text {
-                width: parent.width
-                leftPadding: 8; topPadding: 4; bottomPadding: 4
-                text: qsTr("FILE IN")
-                color: Theme.textMuted
-                font.family: Theme.fontFamily; font.pixelSize: 12; font.bold: true
-            }
-            Repeater {
-                // "" is "Unlabeled".
-                model: [{ id: "", name: qsTr("Unlabeled"), icon: "layers" }].concat(service.categories)
-                delegate: SidebarRow {
-                    required property var modelData
-                    objectName: "selfTestDesignMenu_" + modelData.name
-                    width: menuColumn.width
-                    icon: modelData.icon
-                    label: modelData.name
-                    selected: root.menuCurrent === modelData.id
-                    onClicked: {
-                        // Close first: the change rebuilds this menu's rows (this one included), and nothing
-                        // after the call may reach into a row that is gone.
-                        const designId = root.menuDesign
-                        root.menuDesign = ""
-                        service.setDesignCategory(designId, modelData.id)
-                    }
-                }
-            }
+        maxHeight: 320
+        headerTitle: qsTr("File in")
+        onItemPicked: (index, categoryId) => {
+            categoryMenu.visible = false
+            service.setDesignCategory(root.menuDesign, categoryId)
         }
     }
+    MenuCatcher { menu: categoryMenu }
 
     // ---- Right-click menu on a card: every action of the hover buttons ----------------------------------
     // Edit / Rename / Duplicate, ONE "Move to" row (its category list lives in the flyout beside it —
@@ -633,7 +592,7 @@ Item {
     property var cardMenuDesign: null
     property var cardMenuActions: ({})     // menu label -> "edit" | "rename" | "duplicate" | "delete" | "move"
     function openCardMenu(design, source, mx, my) {
-        root.menuDesign = ""                 // the "file in" popup, if it is open, gives way
+        categoryMenu.visible = false         // the "file in" menu, if it is open, gives way
         moveMenu.closeFlyout()               // ...and so does a flyout from a previous menu
         categoryCtxMenu.visible = false
         const items = []

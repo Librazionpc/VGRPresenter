@@ -82,7 +82,7 @@ public:
     Q_INVOKABLE QVariantMap peekShow(const QString &path) const;
     Q_PROPERTY(int peekRevision READ peekRevision NOTIFY peekRevisionChanged)
     int peekRevision() const { return peekRevision_; }
-    // The next timer (FreeShow's): every slide of the show at `path` moves on by itself after `seconds` (0 clears it). A show that is
+    // The next timer: every slide of the show at `path` moves on by itself after `seconds` (0 clears it). A show that is
     // open in the editor takes it as an unsaved edit; any other is changed in its file.
     Q_INVOKABLE int setNextTimer(const QString &path, double seconds);
 

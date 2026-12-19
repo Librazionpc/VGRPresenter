@@ -767,7 +767,7 @@ Item {
         }
     }
 
-    // ---- Preview chrome (FreeShow's ShowActions + ClearButtons, rebuilt) ----
+    // ---- Preview chrome (the show actions and clear buttons) ----
     Rectangle {
         id: toolbar
         visible: root.anythingOnAir
@@ -785,6 +785,29 @@ Item {
         readonly property bool onAir: LiveOutputService.onAirTotal > 0
         readonly property bool multiSlide: LiveOutputService.onAirTotal > 1
         readonly property bool canStep: toolbar.multiSlide || LiveOutputService.wallSteppable
+        // The ‹ › never move The Table's or Scripture's list on air, in Slide or in Scroll: a pick in the list (or the
+        // arrow keys) does that. They step shows and other slide sets.
+        readonly property bool readingOnTile: LiveOutputService.wallStepperId === "table" || LiveOutputService.wallStepperId === "scripture"
+        readonly property bool canArrow: toolbar.canStep && !toolbar.readingOnTile
+
+        // The Scroll / Slide switch, one action for both places it is drawn.
+        readonly property string scrollTitle: root.scrollMode ? qsTr("Scroll mode") : qsTr("Slide mode")
+        readonly property string scrollDetail: !root.scrollAllowed
+            ? qsTr("Shows always play as slides — Scroll is for Scripture and The Table.")
+            : root.scrollMode ? qsTr("The arrow keys scroll the passage. Click to switch to slides.")
+                              : qsTr("The arrow keys change slides. Click to switch to scrolling.")
+        function toggleScroll() {
+            if (!root.scrollAllowed)
+                return
+            const enabled = !root.scrollMode
+            root.operatorToggling = true
+            LiveOutputService.scrollMode = enabled
+            root.operatorToggling = false
+            EventBus.notify(enabled
+                ? qsTr("Scroll mode on — the arrows move through the reading text.")
+                : qsTr("Slide mode on — the arrows change slides."),
+                "info", qsTr("Monitor"), "ui.monitor.mode")
+        }
 
         component ToolButton: Item {
             id: toolBtn
@@ -795,6 +818,7 @@ Item {
             property bool danger: false
             property bool lit: false
             property bool active: enabled2
+            property color plainColor: Theme.textPrimary   // the glyph while it can be pressed and is not lit
             signal picked()
             width: 36; height: root.actionButtonHeight
             Rectangle {
@@ -828,7 +852,7 @@ Item {
                 name: toolBtn.icon
                 color: !toolBtn.enabled2 ? Theme.textMuted
                      : (toolBtn.danger ? (toolBtn.active ? Theme.dangerLight : Theme.textMuted)
-                                       : (toolBtn.lit ? Theme.accent : Theme.textPrimary))
+                                       : (toolBtn.lit ? Theme.accent : toolBtn.plainColor))
                 width: root.toolIconSize; height: root.toolIconSize; fit: true
                 strokeWidth: root.toolIconStroke
                 Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
@@ -850,12 +874,13 @@ Item {
             property string tipDetail: ""
             property color tint: Theme.dangerLight
             property bool enabled2: true
+            property bool lit: false      // (a switch that is on)
             signal picked()
             height: root.actionButtonHeight
             Rectangle {
                 anchors.fill: parent; radius: 8
-                color: !rowBtn.enabled2 ? Theme.inset : Qt.alpha(Theme.accent, 0.11)
-                border.color: !rowBtn.enabled2 ? Theme.chip : Qt.alpha(Theme.accent, 0.20)
+                color: !rowBtn.enabled2 ? Theme.inset : Qt.alpha(Theme.accent, rowBtn.lit ? 0.24 : 0.11)
+                border.color: !rowBtn.enabled2 ? Theme.chip : Qt.alpha(Theme.accent, rowBtn.lit ? 0.55 : 0.20)
                 border.width: 1
 
                 // The pointer's light is the app's shared hover layer (the
@@ -903,15 +928,18 @@ Item {
             width: parent.width - 16
             spacing: 4
 
+            // The full transport: only where there are no clear controls (the Edit screen). In a service the
+            // volunteers used none of it but Scroll, which now sits beside Clear all.
             Row {
-                width: parent.width
+                width: parent.width; height: visible ? root.actionButtonHeight : 0
+                visible: !root.showClearControls
                 spacing: 4
                 readonly property real btnW: (width - spacing * 4) / 5
 
                 ToolButton {
                     width: parent.btnW; height: root.actionButtonHeight
                     icon: "previous"
-                    enabled2: toolbar.canStep && (root.scrollMode || !(toolbar.multiSlide && toolbar.atStart))
+                    enabled2: toolbar.canArrow && (root.scrollMode || !(toolbar.multiSlide && toolbar.atStart))
                     onPicked: {
                         if (root.scrollMode) {
                             LiveOutputService.lineStep(-1)
@@ -921,14 +949,16 @@ Item {
                     }
                     objectName: "selfTestWallPrev"
                     tipTitle: qsTr("Previous")
-                    tipDetail: root.scrollMode
-                               ? qsTr("Scroll back one line (at the passage's start: the previous passage)")
-                               : qsTr("Step back to the previous slide or passage")
+                    tipDetail: toolbar.readingOnTile
+                               ? qsTr("Not used for The Table or Scripture: pick in the list, or use the arrow keys")
+                               : root.scrollMode
+                               ? qsTr("Scroll back one line")
+                               : qsTr("Step back to the previous slide")
                 }
                 ToolButton {
                     width: parent.btnW; height: root.actionButtonHeight
                     icon: "next"
-                    enabled2: toolbar.canStep && (root.scrollMode || !(toolbar.multiSlide && toolbar.atEnd))
+                    enabled2: toolbar.canArrow && (root.scrollMode || !(toolbar.multiSlide && toolbar.atEnd))
                     onPicked: {
                         if (root.scrollMode) {
                             LiveOutputService.lineStep(1)
@@ -938,9 +968,11 @@ Item {
                     }
                     objectName: "selfTestWallNext"
                     tipTitle: qsTr("Next")
-                    tipDetail: root.scrollMode
-                               ? qsTr("Scroll forward one line (at the passage's end: the next passage)")
-                               : qsTr("Step forward to the next slide or passage")
+                    tipDetail: toolbar.readingOnTile
+                               ? qsTr("Not used for The Table or Scripture: pick in the list, or use the arrow keys")
+                               : root.scrollMode
+                               ? qsTr("Scroll forward one line")
+                               : qsTr("Step forward to the next slide")
                 }
                 ToolButton {
                     width: parent.btnW; height: root.actionButtonHeight
@@ -986,28 +1018,13 @@ Item {
                 }
                 ToolButton {
                     width: parent.btnW; height: root.actionButtonHeight
-                    icon: "textLines"
+                    icon: "scrollText"
                     enabled2: toolbar.canStep && root.scrollAllowed
                     lit: root.scrollMode
-                    objectName: "selfTestWallScrollMode"
-                    onPicked: {
-                        if (!root.scrollAllowed)
-                            return
-                        const enabled = !root.scrollMode
-                        root.operatorToggling = true
-                        LiveOutputService.scrollMode = enabled
-                        root.operatorToggling = false
-                        EventBus.notify(enabled
-                            ? qsTr("Scroll mode on — the arrows move through the reading text.")
-                            : qsTr("Slide mode on — the arrows change slides."),
-                            "info", qsTr("Monitor"), "ui.monitor.mode")
-                    }
-                    tipTitle: root.scrollMode ? qsTr("Scroll mode") : qsTr("Slide mode")
-                    tipDetail: !root.scrollAllowed
-                               ? qsTr("Shows always play as slides — Scroll is for Scripture and The Table.")
-                               : root.scrollMode
-                               ? qsTr("The arrows scroll the passage. Click to switch to slides.")
-                               : qsTr("The arrows change slides. Click to switch to scrolling.")
+                    objectName: root.showClearControls ? "" : "selfTestWallScrollMode"
+                    onPicked: toolbar.toggleScroll()
+                    tipTitle: toolbar.scrollTitle
+                    tipDetail: toolbar.scrollDetail
                 }
             }
 
@@ -1025,14 +1042,14 @@ Item {
                 }
                 RowButton {
                     width: (parent.width - parent.spacing) / 2
-                    icon: "layers"
-                    caption: qsTr("Show all")
-                    // Lit only while a Clear all is undoable; consumed by the
-                    // press, so the pair can't be pressed twice for one clear.
-                    enabled2: LiveOutputService.canRestoreCleared
+                    icon: "scrollText"
+                    caption: toolbar.scrollTitle
+                    enabled2: toolbar.canStep && root.scrollAllowed
+                    lit: root.scrollMode && enabled2
                     tint: Theme.textPrimary
-                    onPicked: LiveOutputService.restoreCleared()
-                    tipDetail: qsTr("Bring back what the last Clear all took off air")
+                    objectName: root.showClearControls ? "selfTestWallScrollMode" : ""
+                    onPicked: toolbar.toggleScroll()
+                    tipDetail: toolbar.scrollDetail
                 }
             }
 
@@ -1110,6 +1127,7 @@ Item {
                 ToolButton {
                     width: parent.btnW; height: root.actionButtonHeight
                     icon: "timerFill"
+                    plainColor: Theme.textMuted   // grey like its neighbours until there is a timer (then lit)
                     // Lit for a show that CARRIES a timer, live or not — the centre page reports its own
                     // total, so the button answers the show on screen before GO LIVE as well.
                     lit: LiveOutputService.autoAdvancing || LiveOutputService.showTimerTotalSeconds > 0

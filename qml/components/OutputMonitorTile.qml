@@ -616,7 +616,7 @@ Rectangle {
     // Switched back on: catch up with what is on air now (nothing was composed while it was off).
     onIsEnabledChanged: if (root.isEnabled) root.refreshOnAirSlide()
 
-    // ---- Program-mix meter (FreeShow's own output-preview design) ---------
+    // ---- Program-mix meter (on the output preview) ------------------------
     component MeterBar: Item {
         id: bar
         required property int channelIndex

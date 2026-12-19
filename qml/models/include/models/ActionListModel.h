@@ -15,7 +15,7 @@ struct ActionItem
     QString effectId;   // compatibility summary: first step
     QString effectValue;
     QString shortcut;
-    // A custom activation (FreeShow's trigger): the app event that runs this
+    // A custom activation (a trigger): the app event that runs this
     // action by itself — one of ActionListModel's own trigger ids, "" = none.
     QString trigger;
     bool visibleInFunctions = true;

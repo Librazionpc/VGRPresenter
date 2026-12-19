@@ -7,6 +7,7 @@
 
 #include <map>
 #include <memory>
+#include <string>
 
 namespace bps::streaming {
 class StreamSession;
@@ -43,6 +44,10 @@ public:
     Q_INVOKABLE void start(const QString &nodeId);
     Q_INVOKABLE void stop(const QString &nodeId);
 
+    // Streams one output where the APP was told to (YouTube's answer for a broadcast), with that output's own
+    // picture and sound settings. The address and key are used, never saved. False = refused (a notice says why).
+    bool startTo(const QString &nodeId, const std::string &serverUrl, const std::string &streamKey);
+
     // Ends every stream, before the engine is torn down.
     void shutdown();
 
@@ -68,6 +73,7 @@ private:
         int kbps = 0;
     };
 
+    bool startWith(const QString &nodeId, const std::string &serverUrl, const std::string &streamKey);
     void poll();
     void publish();
     void release(std::shared_ptr<bps::streaming::StreamSession> session);

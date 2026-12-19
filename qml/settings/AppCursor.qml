@@ -65,11 +65,65 @@ QtObject {
         }
         return false
     }
+    // ---- sheets: the shade under an open menu or popup (ModalScrim) ----
+    // Rows and buttons here light up from the pointer's POSITION, so a shade that swallows mouse events is not
+    // enough: whatever is drawn below one is told it is not hovered.
+    property var _sheets: []
+    function pushSheet(item) {
+        if (!item || _sheets.indexOf(item) >= 0)
+            return
+        _sheets = _sheets.concat([item])
+        blockersChanged()
+    }
+    function popSheet(item) {
+        const i = _sheets.indexOf(item)
+        if (i < 0)
+            return
+        const kept = _sheets.slice()
+        kept.splice(i, 1)
+        _sheets = kept
+        blockersChanged()
+    }
+    function _childIndex(parent, child) {
+        const list = parent.children
+        for (let i = 0; i < list.length; ++i)
+            if (list[i] === child)
+                return i
+        return -1
+    }
+    // Is `item` painted under `sheet`? (siblings paint by z, then by order)
+    function _below(item, sheet) {
+        const up = []
+        for (let o = sheet; o; o = o.parent)
+            up.push(o)
+        let a = item
+        while (a && a.parent) {
+            if (up.indexOf(a) >= 0)
+                return false        // it holds the sheet, or is inside it
+            const j = up.indexOf(a.parent)
+            if (j === 0)
+                return false        // inside the sheet
+            if (j > 0) {
+                const b = up[j - 1]
+                if (a.z !== b.z)
+                    return a.z < b.z
+                return _childIndex(a.parent, a) < _childIndex(a.parent, b)
+            }
+            a = a.parent
+        }
+        return false
+    }
+
     // True when a VISIBLE blocker covers the pointer and `item` is not part of
     // it — neither the blocker itself nor one of its descendants.
     function blocked(item) {
-        if (!item || _blockers.length === 0)
+        if (!item)
             return false
+        for (let i = 0; i < _sheets.length; ++i) {
+            const s = _sheets[i]
+            if (s && _eligible(s) && hovered(s) && _below(item, s))
+                return true
+        }
         for (let i = 0; i < _blockers.length; ++i) {
             const b = _blockers[i]
             // Effectively shown, not merely visible: true — a panel left open

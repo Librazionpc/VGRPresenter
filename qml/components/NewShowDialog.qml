@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import VGRPresenterUI
 
-// "New show" (FreeShow's own New-show popup): a name, a category, and three
+// "New show": a name, a category, and three
 // ways to fill it — Quick lyrics (paste text, split into slides by the
 // engine's own SongText/ChordPro splitter), Web search (not built yet — CCLI/
 // SongSelect lookup is a separate feature), or an Empty show.
@@ -346,7 +346,7 @@ Item {
                         icon: "search"
                         iconGrid24: false
                         naturalIconPx: 10.5   // IconGlyph.qml's searchC: width/height 10.5
-                        // FreeShow's own CreateShow.svelte: this tile brightens
+                        // This tile brightens
                         // once a name is typed (it needs something to search
                         // for). The search itself (CCLI/SongSelect lookup) is
                         // not built yet — brightening it is honest about WHEN

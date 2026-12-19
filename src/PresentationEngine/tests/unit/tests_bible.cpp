@@ -32,7 +32,7 @@ void TestBibleResolver() {
     // Trailing colon (the auto-colon leaves "John 3:" in the box mid-typing): whole chapter.
     auto r10 = bb::ReferenceResolver::Resolve("John 3:", {});
     CHECK(r10.ok() && r10.value().chapter == 3 && r10.value().verseStart == 0);
-    // FreeShow-parity prefix resolution: a typed PREFIX that uniquely names one book
+    // Prefix resolution: a typed PREFIX that uniquely names one book
     // resolves ("gene" opens Genesis) — with or without a chapter/verse tail.
     auto p1 = bb::ReferenceResolver::Resolve("gene", {});
     CHECK(p1.ok() && p1.value().bookId == "GEN");
@@ -1021,7 +1021,7 @@ void TestBibleOutline() {
 }
 
 // ---------------------------------------------------------------------------
-// Scripture on slides (FreeShow's rules): a template with placeholders, filled with the picked verses.
+// Scripture on slides: a template with placeholders, filled with the picked verses.
 // ---------------------------------------------------------------------------
 void TestBookFill() {
     namespace pf = bps::presentation;

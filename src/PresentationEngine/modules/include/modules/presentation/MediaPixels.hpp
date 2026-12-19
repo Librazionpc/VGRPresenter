@@ -21,7 +21,7 @@ struct MediaItemValues {
     rendering::SlideFilterValues filter;
     double sepia = 0.0;    // 0–1 (not part of the slide filter set)
     double opacity = 1.0;  // 0–1, the file's own transparency (a filter row)
-    // FreeShow's own blend name ("normal", "screen", "soft-light" …) — how the
+    // The blend's name ("normal", "screen", "soft-light" …) — how the
     // picture composites onto what is already under it. Empty = normal.
     std::string blend;
 

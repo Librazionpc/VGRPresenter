@@ -1,6 +1,5 @@
 #include "services/CallTrace.h"
 #include "services/CrashHandler.h"
-#include "platform/sensors/SensorsPolicy.hpp"
 #include "services/DataRoot.h"
 #include "services/EngineBridge.h"
 #include "modules/presentation/LiveOutputController.hpp"
@@ -258,11 +257,7 @@ LONG WINAPI HandleSEH(EXCEPTION_POINTERS *info)
                                                   PMINIDUMP_EXCEPTION_INFORMATION,
                                                   PMINIDUMP_USER_STREAM_INFORMATION,
                                                   PMINIDUMP_CALLBACK_INFORMATION);
-                // Settings > Privacy & Sensors: without problem report data no dump is written. The crash log
-                // line is still written (one line, and it names no other program); the .dmp is not.
-                if (HMODULE dbgDump = bps::platform::SensorsPolicy::Instance().ProblemReports()
-                                          ? LoadLibraryA("dbghelp.dll")
-                                          : nullptr) {
+                if (HMODULE dbgDump = LoadLibraryA("dbghelp.dll")) {
                     const auto miniDump = reinterpret_cast<FnMiniDump>(reinterpret_cast<void *>(
                         GetProcAddress(dbgDump, "MiniDumpWriteDump")));
                     if (miniDump) {
@@ -348,18 +343,16 @@ void HandleSignal(int sig, siginfo_t *info, void *)
             }
             backtrace_symbols_fd(frames, count, fileno(f));   // then "module(symbol+off) [addr]"
 
-            const bool allowCore = bps::platform::SensorsPolicy::Instance().ProblemReports();
             struct rlimit core = {};
             if (getrlimit(RLIMIT_CORE, &core) == 0) {
-                core.rlim_cur = allowCore ? core.rlim_max : 0;
+                core.rlim_cur = core.rlim_max;
                 (void)setrlimit(RLIMIT_CORE, &core);
             }
             std::snprintf(buf, sizeof(buf), "dump: %s",
-                          !allowCore ? "none (problem report data is off in Settings > Privacy & Sensors)"
 #if defined(__APPLE__)
-                                     : "the OS core file, if /cores is writable (macOS)");
+                          "the OS core file, if /cores is writable (macOS)");
 #else
-                                     : "the OS core file (coredumpctl list, or the core_pattern path)");
+                          "the OS core file (coredumpctl list, or the core_pattern path)");
 #endif
             FlushLine(buf);
             std::fclose(f);

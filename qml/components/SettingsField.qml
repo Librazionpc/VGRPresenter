@@ -14,6 +14,7 @@ Column {
     property string suffix: ""
     property string placeholder: ""
     property string error: ""
+    readonly property bool inputFocused: input.activeFocus
 
     // User-driven edits only (not programmatic `text =` assignments) — the
     // dialog pattern: load once on open, write back through this.

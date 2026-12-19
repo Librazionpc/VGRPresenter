@@ -32,8 +32,6 @@ Item {
     property bool showUseDefaultTemplateButton: true
 
     signal templateEditRequested(string templateId)
-    // "Convert to show": the show's name and its slides ([{ title, background, blocks }]), from the engine.
-    signal convertToShowRequested(string name, var slides)
     signal goLiveRequested(string name, var slides)
     // A SHOW built on this pane from the paragraphs left ON in History ("Make show"): it is already a file
     // in the Shows library (category "Converted history") — the host opens it BY PATH on the Edit canvas, through
@@ -180,7 +178,15 @@ Item {
     // was kept has none, and is listed under "All dates" only); Frequently used by the day it was last used.
     // Highlights is a list of the same kind, with no dates (and so no day picker).
     readonly property bool listSection: root.hasSidebarRows
-        && (root.activeSection === "favourite" || root.activeSection === "frequent" || root.activeSection === "highlights")
+        && (root.activeSection === "favourite" || root.activeSection === "frequent" || root.activeSection === "highlights"
+            || root.searchSection)
+    // Search History is a list of the same kind, with a From – To time within the picked day besides.
+    readonly property bool searchSection: root.activeSection === "searches"
+    property int searchFromMin: 0
+    property int searchToMin: -1
+    function inSearchTime(ms, day) {
+        return HistoryWindow.inRange(ms, HistoryWindow.range(String(day), root.searchFromMin, root.searchToMin, Date.now()))
+    }
     property var listDays: ({})            // section -> "all" or a day's local midnight (as a string)
     function listDateOf(row) {
         return Number(root.activeSection === "favourite" ? row.starredAt : row.usedAt) || 0
@@ -212,7 +218,8 @@ Item {
     }
     readonly property var listRows: root.listDay === "all" ? root.allSectionRows
         : root.allSectionRows.filter((r) => root.listDateOf(r) > 0
-                                     && String(root.dayStartOf(root.listDateOf(r))) === root.listDay)
+                                     && String(root.dayStartOf(root.listDateOf(r))) === root.listDay
+                                     && (!root.searchSection || root.inSearchTime(root.listDateOf(r), root.listDay)))
     // A row of Favourite / Frequently used: opened where sermons are read (a starred paragraph, at that paragraph).
     // Back to where sermons are READ (the tab's first browsing section) — a History / Favourite / Frequently used
     // row opens there.
@@ -225,7 +232,9 @@ Item {
         if (!row)
             return
         root.showBrowseSection()
-        if (row.highlight === true)
+        if (row.search === true)
+            root.openWordSearch(String(row.words))
+        else if (row.highlight === true)
             root.goTo({ bookId: row.bookId, chapter: Number(row.chapter), verseStart: Number(row.number),
                         verseEnd: Number(row.verseEnd) })
         else if (row.number !== undefined)
@@ -427,7 +436,7 @@ Item {
         const target = root.pushTarget
         if (!target) {
             EventBus.notify(qsTr("Choose a variable to push to. Variables are made in the Functions tab."),
-                            "info", qsTr("History"))
+                            "info", qsTr("Speaker Ref"))
             return
         }
         root.pushHistory("day:" + String(target.id), null)
@@ -506,7 +515,7 @@ Item {
             return
         }
         if (!root.pushTarget) {
-            EventBus.notify(qsTr("Choose the variable Auto should keep filling (To: ▾)."), "info", qsTr("History"))
+            EventBus.notify(qsTr("Choose the variable Auto should keep filling (To: ▾)."), "info", qsTr("Speaker Ref"))
             return
         }
         // The first push, like the Push button. NO QUESTION — Auto is set up once and then runs
@@ -533,8 +542,8 @@ Item {
             const words = String(target.text ?? "").trim()
             FunctionsVariables.makeList(listId, true)
             if (words !== "")
-                EventBus.notify(qsTr("“%1” is now a list filled from History (it held “%2”).")
-                                .arg(String(target.name)).arg(words), "info", qsTr("History"))
+                EventBus.notify(qsTr("“%1” is now a list filled from Speaker Ref (it held “%2”).")
+                                .arg(String(target.name)).arg(words), "info", qsTr("Speaker Ref"))
         }
         const before = root.autoSent
         const now = {}
@@ -903,6 +912,9 @@ Item {
                    : qsTr("Nothing was used on this day.")
         if (root.adapter && root.adapter.sectionEmptyText)
             return root.adapter.sectionEmptyText(root.activeSection)
+        if (root.searchSection)
+            return root.allSectionRows.length > 0 ? qsTr("No searches at that day and time.")
+                                                   : qsTr("No searches yet — what you search for in this tab lands here.")
         if (root.activeSection === "history")
             return qsTr("No sermons opened yet — a sermon you open or put on air lands here.")
         if (root.activeSection === "favourite")
@@ -910,7 +922,7 @@ Item {
         if (root.activeSection === "frequent")
             return qsTr("Nothing used yet — the sermons you use most gather here.")
         if (root.activeSection === "highlights")
-            return qsTr("No highlights yet — pick a paragraph, then press Highlight above the paragraphs.")
+            return qsTr("No highlights yet — drag across some words on the preview, then press Highlight.")
         return ""
     }
     // ---- PUSHING HISTORY into a list variable (Functions · Variables) -----------------------------
@@ -967,12 +979,12 @@ Item {
         }
         if (entries.length === 0) {
             EventBus.notify(scope === "day" ? qsTr("No sermon is switched on to push.")
-                                            : qsTr("That sermon could not be found to push."), "info", qsTr("History"))
+                                            : qsTr("That sermon could not be found to push."), "info", qsTr("Speaker Ref"))
             return
         }
         if (listId === "") {
             EventBus.notify(qsTr("Choose a variable to push to. Variables are made in the Functions tab."),
-                            "info", qsTr("History"))
+                            "info", qsTr("Speaker Ref"))
             return
         }
         // A text variable becomes a list variable the moment something is pushed into it. One that holds
@@ -1001,7 +1013,7 @@ Item {
                 name = String(v.name)
         EventBus.notify(moved > 0
                         ? qsTr("Pushed %n entries to \u201C%1\u201D.", "", moved).arg(name)
-                        : qsTr("\u201C%1\u201D already has that.").arg(name), "info", qsTr("History"))
+                        : qsTr("\u201C%1\u201D already has that.").arg(name), "info", qsTr("Speaker Ref"))
     }
 
     // ---- A SLIDE SHOW FROM THE PARAGRAPHS LEFT ON ----------------------------------------------------
@@ -1100,7 +1112,7 @@ Item {
             }) })
         }
         if (groups.length === 0) {
-            EventBus.notify(qsTr("Nothing is switched on in History to make a show from."), "info", qsTr("History"))
+            EventBus.notify(qsTr("Nothing is switched on in Speaker Ref to make a show from."), "info", qsTr("Speaker Ref"))
             return
         }
         // "Converted history": the Shows tab's fixed row under Unlabeled (VGRPresenterMainScreen's
@@ -1119,7 +1131,7 @@ Item {
             const name = root.readsShowNameFor(day, slides)
             const path = ShowService.newLibraryShowPath(category, name)
             if (path === "") {
-                EventBus.notify(qsTr("The show could not be given a place in the library."), "warning", qsTr("History"))
+                EventBus.notify(qsTr("The show could not be given a place in the library."), "warning", qsTr("Speaker Ref"))
                 return
             }
             root.writeReadsShow({ name: name, slides: slides }, path, name,
@@ -1163,7 +1175,7 @@ Item {
             return
         }
         if (!peek || !peek.ok || !peek.show) {
-            EventBus.notify(qsTr("\u201c%1\u201d could not be read to update it.").arg(name), "warning", qsTr("History"))
+            EventBus.notify(qsTr("\u201c%1\u201d could not be read to update it.").arg(name), "warning", qsTr("Speaker Ref"))
             return
         }
         const tab = String(root.adapter.contentType ?? "")
@@ -1242,7 +1254,7 @@ Item {
     function writeReadsShow(show, path, name, summary, reopen, rename) {
         const token = ShowService.writeShowFile(show, path)
         if (!(token > 0)) {
-            EventBus.notify(qsTr("The show could not be built."), "warning", qsTr("History"))
+            EventBus.notify(qsTr("The show could not be built."), "warning", qsTr("Speaker Ref"))
             return
         }
         const jobs = Object.assign({}, root.showBuildJobs)
@@ -1253,7 +1265,7 @@ Item {
     function notifyReadsShow(path, text) {
         const actionId = "history.readsShow.open." + Date.now()
         NotificationCenter.registerAction(actionId, function () { root.dynamicShowBuilt(String(path)) })
-        EventBus.notify(text, "info", qsTr("History"), "history.readsShow", "",
+        EventBus.notify(text, "info", qsTr("Speaker Ref"), "history.readsShow", "",
                         ({ id: actionId, label: qsTr("Open") }))
     }
     // The writes are document jobs (off the interface thread).
@@ -1269,7 +1281,7 @@ Item {
             delete jobs[token]
             root.showBuildJobs = jobs
             if (!ok) {
-                EventBus.notify(qsTr("The show could not be built: %1").arg(String(error)), "error", qsTr("History"))
+                EventBus.notify(qsTr("The show could not be built: %1").arg(String(error)), "error", qsTr("Speaker Ref"))
                 return
             }
             if (job.kind === "saveThenUpsert") {
@@ -1523,16 +1535,64 @@ Item {
         root.userApi.setHighlighted(root.sourceId, root.refOfVerse(v), !root.markFor(v).highlight)
     }
 
-    // ---- HIGHLIGHTS: what is picked goes into the rail's Highlights list, and comes out of it ----------------------
-    readonly property bool selectionHighlighted: root.selected.length > 0
-        && root.selected.every((n) => root.markFor(n).highlight === true)
-    function toggleSelectionHighlight() {
-        if (!root.hasUserData || !root.book || root.selected.length === 0)
+    // ---- HIGHLIGHTS: what was dragged over on the centre preview goes into the rail's Highlights list --------------
+    // The centre page marks the words; these say which verses / paragraphs of the open chapter hold them, and put
+    // those into Highlights or take them out (see centerPreviewFrame).
+    function verseText(number) {
+        const v = root.chapterVerses.find((row) => Number(row.number) === Number(number))
+        return v ? String(v.text).replace(/\s*\n+\s*/g, " ") : ""
+    }
+    // [numbers] holding the mark { before, words, after }. A stretch over a verse's end holds both verses.
+    function versesWith(mark) {
+        if (!mark || !root.book)
+            return []
+        const words = String(mark.words).toLowerCase()
+        const within = []
+        const across = []
+        for (const row of root.chapterVerses) {
+            const n = Number(row.number)
+            const text = root.verseText(n).toLowerCase()
+            if (text === "" || within.indexOf(n) >= 0 || across.indexOf(n) >= 0)
+                continue
+            if (KeptMarks.rangeIn(text, mark)[1] > 0) {
+                within.push(n)
+                continue
+            }
+            let over = words.indexOf(text) >= 0
+            for (let k = Math.min(text.length, words.length) - 1; !over && k >= 8; --k)
+                over = words.startsWith(text.slice(-k)) || words.endsWith(text.slice(0, k))
+            if (over)
+                across.push(n)
+        }
+        if (within.length === 0)
+            return across
+        // (the same words in two places: the one at or after the picked verse is the one being read)
+        const from = root.selected.length > 0 ? Number(root.selected[0]) : 0
+        const next = within.find((n) => n >= from)
+        return [next !== undefined ? next : within[0]]
+    }
+    function versesHighlighted(numbers) {
+        return numbers.length > 0 && numbers.every((n) => root.markFor(n).highlight === true)
+    }
+    // Words taken off by a double-click: a verse / paragraph left with none of its words marked leaves Highlights
+    // too (or marking them again offered "Remove highlight" for words no longer marked).
+    function unhighlightUnmarked(removed, remaining) {
+        const still = []
+        for (const mark of remaining)
+            for (const n of root.versesWith(mark))
+                still.push(n)
+        const gone = []
+        for (const mark of removed)
+            for (const n of root.versesWith(mark))
+                if (still.indexOf(n) < 0 && gone.indexOf(n) < 0 && root.markFor(n).highlight === true)
+                    gone.push(n)
+        root.setVersesHighlighted(gone, false)
+    }
+    function setVersesHighlighted(numbers, on) {
+        if (!root.hasUserData || !root.book)
             return
-        const on = !root.selectionHighlighted
-        for (const n of root.selected)
-            if ((root.markFor(n).highlight === true) !== on)
-                root.userApi.setHighlighted(root.sourceId, root.refOfVerse(n), on)
+        for (const n of numbers)
+            root.userApi.setHighlighted(root.sourceId, root.refOfVerse(n), on)
     }
     function removeHighlightRow(row) {
         const book = root.books.find((b) => String(b.id) === String(row.bookId))
@@ -1977,6 +2037,11 @@ Item {
         // The page's mode tag: Slide / Scroll, and a click switches it (this tab's own choice).
         readonly property bool scrollMode: LiveOutputService.scrollMode
         function toggleMode() { root.toggleScrollMode() }
+        // The page's Highlight button (see versesWith).
+        function versesWith(mark) { return root.hasUserData ? root.versesWith(mark) : [] }
+        function versesHighlighted(numbers) { return root.versesHighlighted(numbers) }
+        function setVersesHighlighted(numbers, on) { root.setVersesHighlighted(numbers, on) }
+        function unhighlightUnmarked(removed, remaining) { root.unhighlightUnmarked(removed, remaining) }
     }
     // ---- THE PANE'S PREVIEW TILE IN SCROLL MODE ---------------------------------------------------------------------
     // It drew the picked paragraph as a SLIDE whatever the mode. In Scroll mode it shows what Scroll reads: the passage from
@@ -2093,7 +2158,8 @@ Item {
         root.liveFlowSlide = next
     }
     onPreviewChanged: {
-        if (root.previewSlideIndex >= root.previewSlides.length)
+        // (read from the preview itself: previewSlides may not be worked out yet while the pane is being built)
+        if (root.previewSlideIndex >= (root.preview.slides || []).length)
             root.previewSlideIndex = 0
     }
     readonly property var mainRows: {
@@ -3206,7 +3272,7 @@ Item {
                 completion = bk.name.slice(needle.length) + " "
             else {
                 // A book typed in full plus a chapter number: the box offers the configured divider
-                // and a space, so the next digits type the verse straight through (FreeShow's
+                // and a space, so the next digits type the verse straight through (the
                 // auto-divider — the user asked why the colon no longer appeared here).
                 const rest = needle.slice(bkLower.length).trim()
                 if (/^\d+$/.test(rest) && bk.chapters.indexOf(parseInt(rest, 10)) >= 0) {
@@ -3249,10 +3315,47 @@ Item {
         return true
     }
     // LEAVING THE PANE'S SEARCH (the × at the top right of its results, or Esc): the
-    // chapter's paragraph list comes back as it was and the query is dropped.
+    // THE WORDS LAST SEARCHED are remembered per tab, also across a restart: saved as they are typed and when the search
+    // is left (however it is left), read back when it is first opened.
+    readonly property string wordSearchKey: !root.adapter ? ""
+        : root.adapter.contentType === "table" ? "session.tableWordSearch"
+        : root.adapter.contentType === "scripture" ? "session.scriptureWordSearch" : ""
+    function rememberWords() {
+        if (root.wordSearchKey !== "")
+            SettingsService.setValue(root.wordSearchKey, searchInput.text)
+    }
+    onSearchingChanged: if (!root.searching) {
+        root.rememberWords()
+        root.logSearch()
+    }
+    // INTO SEARCH HISTORY: a search the reader stayed with (paused on its results, left it, entered it, or took a
+    // result from it), never each keystroke.
+    function logSearch(paused) {
+        if (root.wordSearchKey !== "" && root.userApi && searchInput.text.trim().length >= 2)
+            root.userApi.noteSearch(searchInput.text, paused === true)
+    }
+    onSearchResultsChanged: if (root.searching && root.searchResults.length > 0) searchSettle.restart()
+    Timer {
+        id: searchSettle
+        interval: 1500
+        onTriggered: if (root.searching && root.searchResults.length > 0) root.logSearch(true)
+    }
+    function openWordSearch(words) {
+        root.searching = true
+        root.searchResults = []
+        searchInput.text = words
+        searchInput.forceActiveFocus()
+        searchInput.selectAll()
+        pillDebounce.stop()
+        root.rememberWords()
+        root.runSearch(words)
+    }
+
+    // chapter's paragraph list comes back as it was. The words stay in the box: opening the search again brings them
+    // back (and their results), selected, so typing replaces them.
     function cancelSearch() {
         root.searching = false
-        searchInput.text = ""
+        pillDebounce.stop()
         root.runSearch("")
     }
 
@@ -3328,7 +3431,7 @@ Item {
 
     readonly property string highlightQuery: {
         const typed = SearchWords.words(root.activeQuery)
-        if (root.exact)
+        if (root.exact || !root.searching)
             return typed.join(" ")
         // (No Array.flat in the QML JS engine — plain loops keep it portable.)
         for (const w of root.resolvedWords) {
@@ -3633,7 +3736,7 @@ Item {
                 target = Object.assign({}, row.ref, {
                     verseStart: paragraph,
                     verseEnd: paragraph,
-                    matchText: searchInput.text
+                    matchText: root.searching ? searchInput.text : ""
                 })
         }
         root.applySuggestion(target)
@@ -3643,7 +3746,6 @@ Item {
         root.chapterCursor = -1
         root.column = 2
         root.searching = false
-        searchInput.text = ""
         // TAKEN IS TAKEN: the search is committed, so there is nothing left for Esc to
         // take the reader back from.
         root.searchReturn = null
@@ -3730,12 +3832,6 @@ Item {
         if (root.selected.length === 0 || !root.book)
             return []
         return root.adapter.slides(root.sourceId, root.book.id, root.chapterNumber, root.selected)
-    }
-
-    function convertToShow() {
-        const slides = root.buildSlides()
-        if (slides.length > 0)
-            root.convertToShowRequested(root.referenceText, slides)
     }
 
     function chapterItemText(verse) {
@@ -4154,27 +4250,27 @@ Item {
             if (set.length === 0)
                 return
             root.scrollOutput = set
-            let index = root.scrollIndex
-            // A SET BUILT JUST NOW has no remembered index: find the pick's own slide.
-            if (!stored && root.scrollPiece) {
-                const at = set.findIndex((slide) => (slide.parts || []).some(
-                    (p) => Number(p.number) === Number(root.scrollPiece.number)
-                           && Number(p.partIndex ?? 0) === Number(root.scrollPiece.part)))
-                if (at >= 0)
-                    index = at
-            }
+            // THE VERSE OR PARAGRAPH THE SCREEN IS ON, not the first one of its scroll page: a page holds several, and
+            // switching to Slide went back to the top one (verse 4 on screen came out as verse 2).
+            let piece = root.scrollPiece
             if (root.scrollSourced && root.scrollPages.length > 0) {
-                const page = root.scrollPages[Math.min(LiveOutputService.readingPage,
-                                                       root.scrollPages.length - 1)]
-                const piece = root.pieceAtChapterOffset(Number(page.start ?? 0))
-                const found = piece ? set.findIndex((slide) => (slide.parts || []).some(
-                    (p) => Number(p.number) === piece.number && Number(p.partIndex ?? 0) === piece.partIndex))
-                                    : -1
-                if (found >= 0)
-                    index = found
+                const passage = LiveOutputService.readingPassageChar()
+                const at = passage >= 0
+                    ? root.pieceAtChapterOffset(Number(root.scrollPages[0].start ?? 0) + passage) : null
+                if (at)
+                    piece = { number: Number(at.number), part: Number(at.partIndex) }
             }
+            let index = set.findIndex((slide) => (slide.parts || []).some(
+                (p) => Number(p.number) === Number(piece.number)
+                       && Number(p.partIndex ?? 0) === Number(piece.part)))
+            if (index < 0)
+                index = stored ? root.scrollIndex : 0
             root.scrollSourced = false
             root.scrollIndex = index
+            root.scrollPiece = piece
+            // The pick is now that piece, under its own reference: left as the old one, this tab no longer knew the
+            // screen as its own, and the Scroll button greyed out with no way back.
+            root.lineStepOwnerRef = root.adapter.reference(root.book.name, root.chapterNumber, [piece.number])
             LiveOutputService.stageSlideSet(root.lineStepOwnerRef, set, index)
         }
         root.refreshLiveFlowSlide()
@@ -4379,6 +4475,10 @@ Item {
             x: 8; y: 8
             width: parent.width - 16
             spacing: 2
+            // A SHORT PANEL WITH A SOURCE LIST UNDER THE RAIL (Scripture): the rows close up so that list keeps at
+            // least one row. (134 = the margins, its heading, one source row and the add button.)
+            readonly property int rowHeight: !sidebar.sourceListShown || root.sidebarRows.length === 0 ? 34
+                : Math.max(26, Math.min(34, Math.floor((sidebar.height - 134) / root.sidebarRows.length) - 2))
 
             Repeater {
                 model: root.sidebarRows
@@ -4387,7 +4487,7 @@ Item {
                     required property var modelData
 
                     width: parent.width
-                    height: 34
+                    height: sectionRail.rowHeight
                     flat: true
                     icon: modelData.icon !== undefined ? String(modelData.icon) : "folder"
                     label: String(modelData.label)
@@ -4842,22 +4942,64 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 1
             height: visible ? 44 : 0
-            SelectField {
-                anchors.left: parent.left
-                anchors.leftMargin: 12
+            Row {
+                x: 12
                 anchors.verticalCenter: parent.verticalCenter
-                width: 180
-                showLabel: false
-                boxHeight: 30
-                menuMaxHeight: 320
-                value: root.listDay === "all" ? qsTr("All dates") : root.dayName(Number(root.listDay))
-                options: {
-                    const out = [{ label: qsTr("All dates  ·  %1").arg(root.allSectionRows.length), value: "all" }]
-                    for (const d of root.listDayOptions)
-                        out.push({ label: qsTr("%1  ·  %2").arg(d.name).arg(d.count), value: String(d.start) })
-                    return out
+                spacing: 6
+                SelectField {
+                    width: root.searchSection ? 160 : 180
+                    showLabel: false
+                    boxHeight: 30
+                    menuMaxHeight: 320
+                    value: root.listDay === "all" ? qsTr("All dates") : root.dayName(Number(root.listDay))
+                    options: {
+                        const out = [{ label: qsTr("All dates  ·  %1").arg(root.allSectionRows.length), value: "all" }]
+                        for (const d of root.listDayOptions) {
+                            // (Search History: what the day's list will show inside the From – To time)
+                            const count = !root.searchSection ? d.count
+                                : root.allSectionRows.filter((r) => root.dayStartOf(root.listDateOf(r)) === d.start
+                                                             && root.inSearchTime(root.listDateOf(r), d.start)).length
+                            out.push({ label: qsTr("%1  ·  %2").arg(d.name).arg(count), value: String(d.start) })
+                        }
+                        return out
+                    }
+                    onValuePicked: (picked) => root.setListDay(picked)
                 }
-                onValuePicked: (picked) => root.setListDay(picked)
+                SelectField {
+                    visible: root.searchSection && root.listDay !== "all"
+                    width: 84
+                    showLabel: false
+                    boxHeight: 30
+                    menuMaxHeight: 300
+                    options: root.timeOptions(false)
+                    value: root.clockText(root.searchFromMin)
+                    onValuePicked: (picked) => {
+                        root.searchFromMin = Number(picked)
+                        if (root.searchToMin >= 0 && root.searchToMin <= root.searchFromMin)
+                            root.searchToMin = -1
+                    }
+                }
+                Text {
+                    visible: root.searchSection && root.listDay !== "all"
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "–"
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.textSm
+                }
+                SelectField {
+                    visible: root.searchSection && root.listDay !== "all"
+                    width: 84
+                    showLabel: false
+                    boxHeight: 30
+                    menuMaxHeight: 300
+                    options: root.timeOptions(true)
+                    value: root.searchToMin < 0 ? qsTr("Now") : root.clockText(root.searchToMin)
+                    onValuePicked: (picked) => {
+                        const to = Number(picked)
+                        root.searchToMin = to >= 0 && to <= root.searchFromMin ? -1 : to
+                    }
+                }
             }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.borderSubtle }
         }
@@ -5177,6 +5319,8 @@ Item {
                         readonly property bool isPart: modelData.number !== undefined
                         // A HIGHLIGHT: drawn like a part, removed with its ✕ instead of a star.
                         readonly property bool isMark: modelData.highlight === true
+                        // A SEARCH (Search History): the words, when, and a ✕.
+                        readonly property bool isSearch: modelData.search === true
                         // The paragraphs the reader has been through in this sermon ("1, 2, 3-10") —
                         // History shows them under the citation, with how many are left OUT of a show.
                         readonly property string readLabel: {
@@ -5230,6 +5374,8 @@ Item {
                             root.userRevision
                             if (isPart)
                                 return true     // it is in the list because it is starred
+                            if (sermonRow.isSearch)
+                                return false
                             return root.canFavourite
                                    && root.sermonIsFavourite(modelData.bookId, modelData.chapter)
                         }
@@ -5253,7 +5399,8 @@ Item {
                         // History rows say WHEN they were used: the time today, the day before that.
                         Text {
                             id: whenText
-                            visible: root.activeSection === "history" && sermonRow.modelData.usedAt !== undefined
+                            visible: (root.activeSection === "history" || sermonRow.isSearch)
+                                     && sermonRow.modelData.usedAt !== undefined
                             anchors.right: parent.right
                             anchors.rightMargin: starButton.visible ? 32 : 12
                             anchors.verticalCenter: parent.verticalCenter
@@ -5381,7 +5528,7 @@ Item {
                         Item {
                             id: starButton
                             z: 2
-                            visible: !sermonRow.isMark && (sermonRow.isPart || root.canFavourite)
+                            visible: !sermonRow.isMark && !sermonRow.isSearch && (sermonRow.isPart || root.canFavourite)
                             anchors.right: parent.right
                             anchors.rightMargin: 4
                             anchors.verticalCenter: parent.verticalCenter
@@ -5415,7 +5562,7 @@ Item {
                         }
                         Item {
                             z: 2
-                            visible: sermonRow.isMark
+                            visible: sermonRow.isMark || sermonRow.isSearch
                             anchors.right: parent.right
                             anchors.rightMargin: 4
                             anchors.verticalCenter: parent.verticalCenter
@@ -5431,7 +5578,10 @@ Item {
                                 width: 10; height: 10
                             }
                             HoverHandler { id: unmarkHover; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: root.removeHighlightRow(sermonRow.modelData) }
+                            TapHandler {
+                                onTapped: sermonRow.isSearch ? root.userApi.removeSearch(String(sermonRow.modelData.key))
+                                                             : root.removeHighlightRow(sermonRow.modelData)
+                            }
                         }
                     }
                 }
@@ -5467,42 +5617,11 @@ Item {
         width: parent.width - x - previewCol.width; height: parent.height
         color: Theme.referenceContentBg
 
-        // ---- THE HIGHLIGHT BAR: what is picked, and the button that keeps it in Highlights -------------------------
-        Item {
-            id: markBar
-            visible: root.hasUserData && root.hasSidebarRows && !!root.book && versesFlick.visible
-            y: root.crossTopInset
-            width: parent.width
-            height: 40
-            Text {
-                x: 14; anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(0, parent.width - highlightButton.width - 40)
-                elide: Text.ElideRight
-                text: root.selected.length > 0 && root.book
-                      ? String(root.adapter.reference(root.book.name, root.chapterNumber, root.selected))
-                      : ""
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily; font.pixelSize: 13
-            }
-            AppButton {
-                id: highlightButton
-                objectName: "selfTestHighlightButton-" + root.paneTag
-                anchors.right: parent.right; anchors.rightMargin: 12
-                anchors.verticalCenter: parent.verticalCenter
-                implicitHeight: 28
-                variant: "secondary"
-                enabled: root.selected.length > 0
-                text: root.selectionHighlighted ? qsTr("Remove highlight") : qsTr("Highlight")
-                onClicked: root.toggleSelectionHighlight()
-            }
-            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.borderSubtle }
-        }
-
         ListView {
             id: versesFlick
             objectName: "selfTestVersesList-" + root.paneTag   // (the scroll probe scrolls it by name)
             anchors.fill: parent
-            anchors.topMargin: root.crossTopInset + (markBar.visible ? markBar.height : 0)
+            anchors.topMargin: root.crossTopInset
             anchors.bottomMargin: root.crossBottomInset
             visible: !root.searching && root.citationMatches.length === 0
             clip: true
@@ -5843,6 +5962,7 @@ Item {
                     }
                     TapHandler {
                         onTapped: {
+                            root.logSearch()
                             root.hitCursor = hitRow.index
                             root.goTo({ bookId: hitRow.modelData.bookId, chapter: hitRow.modelData.chapter,
                                         verseStart: hitRow.modelData.verse, verseEnd: hitRow.modelData.verse,
@@ -5855,7 +5975,6 @@ Item {
                                         verseStart: hitRow.modelData.verse, verseEnd: hitRow.modelData.verse,
                                         matchText: searchInput.text })
                             root.searching = false
-                            searchInput.text = ""
                         }
                     }
                     HoverDetail {
@@ -6024,46 +6143,29 @@ Item {
 
         Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.border }
 
-        // ---- the floating reference chip (FreeShow's left FloatingInputs) ----
+        // ---- the floating reference chip, bottom left: the reference alone, the source is the one
+        // picked in the rail ----
         Rectangle {
             id: referenceChip
             visible: root.currentSource !== null && root.referenceText !== ""
             x: 12; y: parent.height - height - 12 - root.crossBottomInset
             height: 30
-            width: Math.min(referenceTextMetrics.advanceWidth
-                             + (versesCol.width > 560
-                                ? referenceSourceLabel.implicitWidth + refRow.spacing : 0) + 24,
+            width: Math.min(referenceTextMetrics.advanceWidth + 24,
                              Math.max(60, parent.width - (root.searching ? pill.width : searchPill.width) - 36))
             radius: 15
             color: Qt.alpha(Theme.windowBg, 0.9)
             border.color: Theme.border
             clip: true
-            Row {
-                id: refRow
+            Text {
+                id: referenceText
                 anchors.fill: parent
                 anchors.leftMargin: 12
                 anchors.rightMargin: 12
-                spacing: 6
-                Text {
-                    id: referenceSourceLabel
-                    anchors.verticalCenter: parent.verticalCenter   // a Row only places its children across, never down
-                    visible: versesCol.width > 560   // a narrow pane keeps just the reference
-                    text: (root.currentSource ? root.currentSource.name : "") + ":"
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily; font.pixelSize: 14
-                }
-                Text {
-                    id: referenceText
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Math.max(0, refRow.width
-                                    - (referenceSourceLabel.visible
-                                       ? referenceSourceLabel.implicitWidth + refRow.spacing : 0))
-                    text: root.referenceText
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily; font.pixelSize: 14
-                    elide: Text.ElideRight
-                    clip: true
-                }
+                verticalAlignment: Text.AlignVCenter
+                text: root.referenceText
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily; font.pixelSize: 14
+                elide: Text.ElideRight
             }
             TextMetrics {
                 id: referenceTextMetrics
@@ -6103,16 +6205,17 @@ Item {
                         font.family: Theme.fontFamily; font.pixelSize: 14
                         clip: true
                         onTextChanged: {
+                            searchSettle.stop()      // (still typing)
                             pillDebounce.restart()
                         }
                         onAccepted: {
                             pillDebounce.stop()
+                            root.logSearch()
                             if (root.hitCursor >= 0 && root.hitCursor < root.searchResults.length) {
                                 const row = root.searchResults[root.hitCursor]
                                 root.goTo({ bookId: row.bookId, chapter: row.chapter,
                                             verseStart: row.verse, verseEnd: row.verse, matchText: text })
                                 root.searching = false
-                                searchInput.text = ""
                             } else {
                                 root.runSearch(text)
                             }
@@ -6138,7 +6241,10 @@ Item {
                     Timer {
                         id: pillDebounce
                         interval: 150
-                        onTriggered: root.runSearch(searchInput.text)
+                        onTriggered: {
+                            root.rememberWords()
+                            root.runSearch(searchInput.text)
+                        }
                     }
                     Text {
                         visible: searchInput.text === ""
@@ -6239,8 +6345,11 @@ Item {
             onClicked: {
                 root.searching = true
                 root.searchResults = []
-                searchInput.text = ""
+                if (searchInput.text === "" && root.wordSearchKey !== "")
+                    searchInput.text = String(SettingsService.values[root.wordSearchKey] ?? "")
                 searchInput.forceActiveFocus()
+                searchInput.selectAll()
+                root.runSearch(searchInput.text)
             }
         }
 
@@ -6414,20 +6523,16 @@ Item {
                 id: previewFlickContent
                 width: previewFlick.width
 
-                // Shared by "Use default template" (in the template section) and "Convert to show" (in the always-present
-                // footer below) - declared once here so both scopes can use it without redeclaring the same local type.
+                // The panel's wide button ("Use default template").
                 component PanelButton: Rectangle {
                     id: btn
                     property string text: ""
-                    property string info: ""
                     signal clicked()
                     width: parent.width; height: 44; radius: 6
                     color: btnHover.hovered ? Theme.surface : Theme.windowBg; border.color: Theme.border
-                    Row {
+                    Text {
                         anchors.centerIn: parent
-                        spacing: 8
-                        Text { text: btn.text; color: Theme.textPrimary; font.family: Theme.fontFamily; font.pixelSize: 15 }
-                        Text { visible: btn.info !== ""; text: btn.info; color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 14 }
+                        text: btn.text; color: Theme.textPrimary; font.family: Theme.fontFamily; font.pixelSize: 15
                     }
                     HoverHandler { id: btnHover; cursorShape: Qt.PointingHandCursor }
                     TapHandler { onTapped: btn.clicked() }
@@ -6557,7 +6662,7 @@ Item {
                     }
                 }
 
-                // ---- the template controls (FreeShow's "Template" row, the note about old templates, the two buttons) ----
+                // ---- the template controls (the "Template" row, the note about old templates, the two buttons) ----
                 Column {
                     visible: root.supportsTemplates && !root.optionsOpen
                     x: 10; width: parent.width - 20
@@ -6773,20 +6878,11 @@ Item {
                     }
             }
 
-            // ---- Convert to show, with the round options button beside it - always present, part of the scroll flow ----
+            // ---- the round options button - always present, part of the scroll flow ----
             Item {
                 x: 10; width: parent.width - 20; height: 48 + 12   // 12 bottom breathing room, matching the old bottom margin
 
-                PanelButton {
-                    visible: !root.optionsOpen
-                    y: 0
-                    width: parent.width - 58
-                    text: qsTr("Convert to show")
-                    info: root.preview.slideCount > 1 ? qsTr("%1 slides").arg(root.preview.slideCount) : ""
-                    onClicked: root.convertToShow()
-                }
-
-                // The round button that swaps the panel between the template and the options (FreeShow's tune button).
+                // The round button that swaps the panel between the template and the options (the tune button).
                 // Scripture-only chrome — The Table hides it (no scripture options apply).
                 Item {
                     id: optionsButton

@@ -115,7 +115,7 @@ Column {
     }
 
     // ---- The slide's own settings ---------------------------------------
-    // One headerless block, like FreeShow's Slide tab: these apply to the slide,
+    // One headerless block, a Slide tab of its own: these apply to the slide,
     // not to whatever is selected on it, so they never fold away.
     InspectorSection {
         width: parent.width
@@ -195,14 +195,14 @@ Column {
     }
 
     // ---- Arrange items ---------------------------------------------------
-    // FreeShow's "edit.arrange_items": the stack, top first, each row numbered,
+    // Arrange items: the stack, top first, each row numbered,
     // named by kind, tagged with its first words, and moved one step at a time.
     InspectorSection {
         width: parent.width
         // Nothing to arrange is a state, not an empty card.
         visible: root.rows.length > 0
         title: qsTr("Arrange items")
-        // FreeShow's own card header (its ItemsList.svelte: `<Icon id="rearrange" />`).
+        // The card header's "rearrange" glyph.
         icon: "rearrange"
         iconColor: "#a16adb"
 
@@ -232,7 +232,7 @@ Column {
                     Behavior on color { ColorAnimation { duration: Theme.hoverFade; easing.type: Theme.hoverEasing } }
 
                     // The selection bar on the row's leading edge, and the hairline
-                    // under it — FreeShow marks the active row the same way.
+                    // under it mark the active row.
                     Rectangle {
                         x: 0
                         y: 0
@@ -361,7 +361,7 @@ Column {
         width: parent.width
         title: qsTr("Filters")
         icon: "sliders"
-        // FreeShow's sectionColors entry for filters.
+        // The section colour for filters.
         iconColor: "#ceffbe"
         hasChanges: root.filtersChanged
         onResetRequested: root.filtersResetRequested()

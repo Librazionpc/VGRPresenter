@@ -35,7 +35,7 @@ std::vector<ImportFormat> BuildFormats() {
     using K = ImportKind;
     std::vector<ImportFormat> f;
 
-    // ---- FreeShow's own files ----
+    // ---- The native show / project files ----
     f.push_back(Fmt("freeshow", "FreeShow Song/Presentation File", { "show", "json" }, K::Show, "freeshow", true, "presentation", true));
     f.push_back(Fmt("freeshow_project", "FreeShow Project File", { "project", "shows", "json", "zip" }, K::Project, "freeshow", true, "folder", true));
     f.push_back(Fmt("freeshow_template", "FreeShow Template File", { "fstemplate", "fst", "template", "json", "zip" }, K::Template, "freeshow", false, "layoutTemplate"));
@@ -80,7 +80,7 @@ std::vector<ImportFormat> BuildFormats() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// CSV: FreeShow makes one slide of every line, one text box of every field
+// CSV: one slide of every line, one text box of every field
 // ---------------------------------------------------------------------------------------------------------------------
 
 // Fields of a line: "quoted, with commas", ""\"three quotes\"" (kept as one quoted word) or plain.
@@ -330,7 +330,7 @@ std::shared_ptr<song::ISongProvider> SongProviderFor(std::string_view formatId) 
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// FreeShow's own show file: { name, category, meta, slides: { id: { group, notes, items, children } }, layouts, settings }
+// The native show file: { name, category, meta, slides: { id: { group, notes, items, children } }, layouts, settings }
 // ---------------------------------------------------------------------------------------------------------------------
 
 std::string ItemsText(const J& items) {
@@ -399,7 +399,7 @@ std::vector<presentation::ContentBlock> FreeShowBlocks(const J& items, const Imp
     std::vector<ContentBlock> blocks;
     if (!items.asArray()) return blocks;
 
-    // FreeShow stores positions in a 1920x1080 canvas; the app's stage uses
+    // The show file stores positions in a 1920x1080 canvas; the app's stage uses
     // the same proportions on its 754x428 logical grid.
     constexpr double kFreeShowWidth = 1920.0;
     constexpr double kFreeShowHeight = 1080.0;
@@ -467,7 +467,7 @@ std::vector<presentation::ContentBlock> FreeShowBlocks(const J& items, const Imp
         meta["align"] = J::String("center");
         meta["autoSize"] = J::String("shrinkToFit");
 
-        // The first run describes the text item's common font in FreeShow's
+        // The first run describes the text item's common font in the
         // usual case. Preserve its supported font attributes at block level.
         std::string runStyle;
         for (const J& line : *lines->asArray()) {

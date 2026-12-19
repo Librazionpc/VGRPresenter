@@ -895,7 +895,7 @@ static std::string FindText(const p::Presentation& show, const std::string& id) 
     return "<missing>";
 }
 
-// The slide menu (FreeShow's): what disable, change group, format, find and replace, cut in half, merge, transition and outputs do.
+// The slide menu: what disable, change group, format, find and replace, cut in half, merge, transition and outputs do.
 void TestSlideMenu() {
     using E = p::ShowEditor;
     p::Presentation show;

@@ -29,6 +29,8 @@ public:
     IInput& Input() override { return self().input_; }
     IDialogs& Dialogs() override { return self().dialogs_; }
     INotifications& Notifications() override { return self().notifications_; }
+    IWebClient& Web() override { return self().web_; }
+    ISecretStore& Secrets() override { return self().secrets_; }
 
 private:
     Derived& self() { return *static_cast<Derived*>(this); }

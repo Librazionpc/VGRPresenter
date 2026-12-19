@@ -5,7 +5,6 @@
 #include "modules/presentation/PresentationDocument.hpp"
 #include "services/DesignLibraryService.h"
 #include "platform/PlatformAccessor.hpp"
-#include "platform/sensors/SensorsPolicy.hpp"
 #include "services/EngineBridge.h"
 #include "services/EngineWorker.h"
 #include "services/EventBus.h"
@@ -455,7 +454,7 @@ QVariantMap ImportService::importText(const QString &text, const QString &name, 
 }
 
 struct ImportService::ClipboardPick {
-    enum class Kind { Text, Image, ImagesOff, NoImageSupport, Empty } kind = Kind::Empty;
+    enum class Kind { Text, Image, NoImageSupport, Empty } kind = Kind::Empty;
     QString text;         // Kind::Text
     QString imagePath;    // Kind::Image: the saved screenshot
     QString imageFolder;  // ... and the folder it landed in
@@ -472,9 +471,6 @@ void ImportService::importClipboard()
             if (auto text = clipboard.ReadText(); text.ok() && !text.value().empty()) {
                 pick.kind = ClipboardPick::Kind::Text;
                 pick.text = qstr(text.value());
-            } else if (!bps::platform::SensorsPolicy::Instance().ClipboardImages()) {
-                // Settings > Privacy & Sensors: with clipboard images off the image is not read at all.
-                pick.kind = ClipboardPick::Kind::ImagesOff;
             } else {
                 auto image = clipboard.ReadImage();
                 if (image.ok() && !image.value().empty()) {
@@ -537,10 +533,6 @@ void ImportService::applyClipboardRead(const ClipboardPick &pick)
         emit clipboardImported(answer);
         return;
     }
-    case ClipboardPick::Kind::ImagesOff:
-        emit clipboardImported(failure(tr("The clipboard holds no text. Reading images from the clipboard is "
-                                          "switched off in Settings › Privacy & Sensors.")));
-        return;
     case ClipboardPick::Kind::NoImageSupport:
         emit clipboardImported(failure(tr("The clipboard holds no text, and this platform cannot "
                                           "read clipboard images.")));

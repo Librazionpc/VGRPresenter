@@ -1,7 +1,5 @@
 #include "platform/sensors/HwinfoProbe.hpp"
 
-#include "platform/sensors/SensorsPolicy.hpp"
-
 #include <hwinfo/battery.h>
 #include <hwinfo/gpu.h>
 #include <hwinfo/monitoring.h>
@@ -16,16 +14,14 @@
 
 namespace bps::platform {
 
-// One GPU (the first adapter: the one the compositor draws on in practice) and one battery, asked for once — or
-// again when the privacy page turns a grant that was off back on (a device a query skipped cannot be sampled).
+// One GPU (the first adapter: the one the compositor draws on in practice) and one battery, asked for once.
 struct HwinfoProbe::Impl {
     std::mutex mutex;
-    // The device query's own thread. It lives for one query, not for the life of the app; a new grant starts a
-    // new one, and the old one is joined first (it finished long ago in every real case).
+    // The device query's own thread. It lives for one query, not for the life of the app.
     std::thread worker;
     bool started = false;   // a worker was started (or the attempt failed and may be retried)
     bool ready = false;     // a query finished, whatever it found
-    // What the last query asked hwinfo for: a grant turned ON later needs its own query.
+    // What the last query asked hwinfo for.
     bool askedGpu = false;
     bool askedVendor = false;
     bool askedBattery = false;
@@ -36,7 +32,7 @@ struct HwinfoProbe::Impl {
 
 namespace {
 
-// What one query should ask for, taken from the grants at the moment it starts.
+// What one query should ask for.
 struct Want {
     bool gpu = false;
     bool vendor = false;
@@ -47,9 +43,6 @@ struct Want {
 // (NVML, Level Zero, OpenCL) and walks the device tree: ~100 ms on a machine with a driver. Telemetry samples
 // on the interface thread, so doing it there would hitch the UI on its first tick. The sampler is built here
 // too, so all driver setup stays on this thread; sampling afterwards is a counter delta.
-//
-// A GRANT THAT IS OFF IS NOT ASKED FOR: nothing is enumerated for a device the operator did not allow, so a
-// machine whose GPU row is off never loads a vendor library through this probe.
 //
 // hwinfo touches no Qt object (it reads sysfs / IOKit and dlopens vendor libraries), so a plain std::thread is
 // safe here — unlike a thread that reaches QFile or any other Qt class, which must be a bps::QtThread.
@@ -98,15 +91,14 @@ void HwinfoProbe::Fill(Snapshot& snapshot) {
     if (!impl_) impl_ = std::make_unique<Impl>();
     Impl& impl = *impl_;
 
-    const SensorGrants grants = SensorsPolicy::Instance().Read();
-    const Want want{grants.gpuSensors, grants.gpuSensors && grants.gpuVendorData, grants.battery};
+    // The operating system's own GPU counters and the battery. The vendor libraries (NVML, Level Zero) stay
+    // unloaded: they can wake a sleeping GPU.
+    const Want want{true, false, true};
 
     bool needsQuery = false;
     std::thread finished;
     {
         std::lock_guard<std::mutex> lock(impl.mutex);
-        // A grant that was OFF during the last query needs a new one: the device was never enumerated. Turning a
-        // grant OFF needs nothing — the fill below simply stops asking.
         needsQuery = !impl.started
                   || (impl.ready
                       && ((want.gpu && !impl.askedGpu) || (want.vendor && !impl.askedVendor)
@@ -137,15 +129,15 @@ void HwinfoProbe::Fill(Snapshot& snapshot) {
     if (!impl.ready)
         return;   // still querying: the fields stay unknown (-1), the next sample has them
 
-    // GPU engine load, only when the platform read nothing and the operator allows it. GpuSampler reports the
+    // GPU engine load, only when the platform read nothing. GpuSampler reports the
     // average since the last call, in [0, 1]; the first call after construction has just the baseline.
-    if (impl.sampler && grants.gpuSensors && snapshot.gpuPct < 0.0) {
+    if (impl.sampler && snapshot.gpuPct < 0.0) {
         if (auto status = impl.sampler->sample(); status.has_value() && status->utilization)
             snapshot.gpuPct = std::clamp(*status->utilization * 100.0, 0.0, 100.0);
     }
 
-    // Battery, only when the native read found none and the operator allows it. A desktop stays -1.
-    if (impl.batteryIndex && grants.battery && snapshot.batteryPercent < 0) {
+    // Battery, only when the native read found none. A desktop stays -1.
+    if (impl.batteryIndex && snapshot.batteryPercent < 0) {
         if (auto status = hwinfo::battery_status(*impl.batteryIndex); status.has_value()) {
             if (status->charge)
                 snapshot.batteryPercent =

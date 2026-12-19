@@ -142,7 +142,7 @@ Item {
                 source: root.scrubbing ? root.pictureUrl(root.frameStep) : ""
             }
 
-            // Mouse position -> frame step (FreeShow: the tile is cut into `steps` bands).
+            // Mouse position -> frame step (the tile is cut into `steps` bands).
             MouseArea {
                 anchors.fill: parent
                 enabled: root.isVideo

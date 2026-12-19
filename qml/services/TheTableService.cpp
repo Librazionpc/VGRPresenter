@@ -204,7 +204,8 @@ TheTableService::TheTableService(QObject *parent)
     record_.attach(this, QStringLiteral("the_table_reader.json"),
                    [this]() { emit userDataChanged(); },
                    [this]() { adoptSermonParts();
-                              reads_.adopt(); });
+                              reads_.adopt();
+                              searches_.adopt(); });
     record_.onUsed([this](bool newEntry) { emit usesChanged(newEntry); });
     // A sermon whose SPLIT is no longer the right one is cut again, in the background: the
     // paragraph continuations the list shows ARE that cut's rows. Two things make it wrong
@@ -848,6 +849,28 @@ QVariantList TheTableService::frequentSermons() const
 
 // The counts are the lists' own lengths, never a count of the record's keys: a sermon the
 // library no longer has would otherwise badge a section that cannot show it.
+QVariantList TheTableService::searchHistory() const
+{
+    return searches_.rows();
+}
+
+int TheTableService::searchHistoryCount() const
+{
+    return searches_.count();
+}
+
+void TheTableService::noteSearch(const QString &words, bool paused)
+{
+    if (searches_.note(words, QDateTime::currentMSecsSinceEpoch(), paused))
+        emit userDataChanged();
+}
+
+void TheTableService::removeSearch(const QString &key)
+{
+    if (searches_.remove(key))
+        emit userDataChanged();
+}
+
 int TheTableService::recentSermonCount() const
 {
     return recentSermons().size();

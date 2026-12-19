@@ -334,7 +334,7 @@ QtObject {
     }
 
     // The same additive px-value rule for the air BETWEEN line boxes —
-    // FreeShow's "line spacing" row, separate from the line height above: the
+    // The "line spacing" row, separate from the line height above: the
     // height sizes a line box, this opens a gap before the next one. Neutral 0.
     readonly property real naturalLineSpacing: EngineBridge.templateLineSpacing(0)
     function lineSpacing(meta) {
@@ -390,7 +390,7 @@ QtObject {
     }
 
     // ---- line boxes, for a ROUNDED per-line band -------------------------
-    // FreeShow's `lineRadius` needs one rounded rectangle per line, and QML's
+    // The line radius needs one rounded rectangle per line, and QML's
     // rich text can band a line but not round it. These boxes are those lines:
     // a greedy word wrap measured with the SAME font the label draws, so the
     // rectangles land on the words Qt wrapped. `maxWidth` is the label's own
@@ -442,7 +442,7 @@ QtObject {
         return out
     }
 
-    // The band's corner radius (FreeShow's lineRadius): 0 = square corners, the
+    // The band's corner radius (the line radius): 0 = square corners, the
     // rich-text path. Neutral 0, so an item that never named it is unchanged.
     readonly property real naturalLineRadius: 0
     function lineRadius(meta) {

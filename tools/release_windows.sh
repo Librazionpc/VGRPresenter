@@ -22,7 +22,7 @@
 #   tools/release_windows.sh --notes-only     # just (re)write the notes skeleton
 #
 # Pre-releases: a version containing "-" (1.0.5-beta.3) is published with
-# --prerelease, exactly like FreeShow's betas. A plain 1.0.5 is a full release.
+# --prerelease, so it is marked as a beta. A plain 1.0.5 is a full release.
 # ============================================================================
 set -euo pipefail
 

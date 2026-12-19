@@ -71,3 +71,6 @@ __pycache__/
 *.mp3
 *.wav
 recordings/
+
+# The app's own Google client (YouTube sign-in). Never commit it.
+/secrets/

@@ -1,4 +1,4 @@
-// Unit tests: projects (FreeShow's Projects panel in the engine) - the folder tree, items and how they move, what may be dropped where.
+// Unit tests: projects (the Projects panel in the engine) - the folder tree, items and how they move, what may be dropped where.
 //   ./bps_unit_tests library
 #include "TestHarness.hpp"
 

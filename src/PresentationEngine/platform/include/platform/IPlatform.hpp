@@ -20,6 +20,8 @@
 #include "IInput.hpp"
 #include "IDialogs.hpp"
 #include "INotifications.hpp"
+#include "platform/ISecretStore.hpp"
+#include "platform/IWebClient.hpp"
 
 #include <memory>
 #include <string>
@@ -187,11 +189,20 @@ public:
     virtual IInput& Input() = 0;
     virtual IDialogs& Dialogs() = 0;
     virtual INotifications& Notifications() = 0;
+    // Web requests (YouTube) and the operating system's own password store for sign-ins.
+    virtual IWebClient& Web() = 0;
+    virtual ISecretStore& Secrets() = 0;
 
     // Telemetry for the ResourceManager (never throws; fills what it can).
     virtual Snapshot Sample() = 0;
 
     virtual std::vector<OsEvent> PollChanges() { return {}; }
+
+    // Whether the operating system's privacy settings currently refuse this app the camera or the microphone. The
+    // OS is the only permission there is: where it can ask, it does so by itself when the device is opened; this is
+    // for a device it has already refused, which otherwise looks like a broken one. False where it cannot tell.
+    enum class CaptureKind { Camera, Microphone };
+    virtual bool IsCaptureBlocked(CaptureKind) { return false; }
 
     // This process's memory, handles and CPU time (see ProcessUsage); light enough to call every few seconds.
     virtual ProcessUsage SampleProcess() { return {}; }

@@ -11,7 +11,7 @@ Item {
     property real strokeWidth: 1.5
     property bool fit: false
     // The glyphs drawn on the Lucide 24-unit grid (the ones `fit` can scale). The others are hand-sized.
-    readonly property bool grid24: ["camera", "mic", "micOff", "volume2", "clock", "play", "bookOpen", "wrench", "music", "star", "info", "cash", "lock", "sliders", "zoomIn", "gridView", "listView", "textLines", "download", "pencil", "flag", "highlighter", "link", "typeCase", "blend", "ban", "copy", "trash", "actions", "clickAction", "lineReveal", "timeIn", "timeOut", "rearrange", "toFront", "toBack", "moveUp", "moveDown", "paste", "selectAll", "duplicate", "delete", "edit", "groups", "alignLeft", "alignCenter", "alignRight", "alignJustify", "alignTop", "alignMiddle", "alignBottom", "listBullets", "transition", "locked", "unlocked", "image", "overlays", "audio", "slide", "scripture", "timerFill", "previous", "next", "shows", "newShow", "media", "template", "bible", "book", "calendar", "overlay", "layoutDashboard", "layers", "folder", "penTool", "fileText", "close", "presentation", "home", "cpu", "activity", "memoryStick", "thermometer", "gauge", "eye", "eyeOff", "cornerDownLeft", "zap", "refresh"].indexOf(name) >= 0
+    readonly property bool grid24: ["camera", "mic", "micOff", "volume2", "clock", "play", "bookOpen", "wrench", "music", "star", "info", "cash", "lock", "sliders", "zoomIn", "gridView", "listView", "textLines", "scrollText", "download", "pencil", "flag", "highlighter", "link", "typeCase", "blend", "ban", "copy", "trash", "actions", "clickAction", "lineReveal", "timeIn", "timeOut", "rearrange", "toFront", "toBack", "moveUp", "moveDown", "paste", "selectAll", "duplicate", "delete", "edit", "groups", "alignLeft", "alignCenter", "alignRight", "alignJustify", "alignTop", "alignMiddle", "alignBottom", "listBullets", "transition", "locked", "unlocked", "image", "overlays", "audio", "slide", "scripture", "timerFill", "previous", "next", "shows", "newShow", "media", "template", "bible", "book", "calendar", "overlay", "layoutDashboard", "layers", "folder", "penTool", "fileText", "close", "presentation", "home", "cpu", "activity", "memoryStick", "thermometer", "gauge", "eye", "eyeOff", "cornerDownLeft", "zap", "refresh"].indexOf(name) >= 0
     implicitWidth: 14
     implicitHeight: 14
 
@@ -56,6 +56,7 @@ Item {
             case "gridView": return gridViewC
             case "listView": return listViewC
             case "textLines": return textLinesC
+            case "scrollText": return scrollTextC
             case "minus": return minusC
             case "moreVertical": return moreVerticalC
             case "settings": return settingsC
@@ -103,7 +104,7 @@ Item {
             case "slide": return slideC
             case "scripture": return scriptureC
             case "timerFill": return timerFillC
-            // FreeShow's menu glyphs (see their components above).
+            // The menu glyphs (see their components above).
             case "actions": return actionsC
             case "clickAction": return clickActionC
             case "lineReveal": return lineRevealC
@@ -174,6 +175,24 @@ Item {
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
             PathSvg { id: svgElement }
+        }
+    }
+
+    // A 2-unit line glyph on the 24-unit grid, drawn at 14px: one path, in the icon's colour.
+    component LineIcon: Shape {
+        anchors.centerIn: parent
+        width: 24; height: 24; scale: 0.5833
+        horizontalAlignment: Shape.AlignLeft
+        verticalAlignment: Shape.AlignTop
+        property alias svgPath: linePath.path
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            fillColor: "transparent"
+            strokeColor: root.color
+            strokeWidth: 2
+            capStyle: ShapePath.RoundCap
+            joinStyle: ShapePath.RoundJoin
+            PathSvg { id: linePath }
         }
     }
 
@@ -503,6 +522,19 @@ Item {
         }
     }
 
+    // Lines of text with an up-and-down arrow beside them: scrolling a passage.
+    Component {
+        id: scrollTextC
+        StrokeIcon {
+            width: 24; height: 24; scale: 0.5833
+            ShapePath {
+                fillColor: "transparent"; strokeColor: root.color; strokeWidth: 2
+                capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
+                PathSvg { path: "M 6 4 L 6 20 M 2.5 7.5 L 6 4 L 9.5 7.5 M 2.5 16.5 L 6 20 L 9.5 16.5 M 13 6 L 22 6 M 13 12 L 22 12 M 13 18 L 22 18" }
+            }
+        }
+    }
+
     // A minus: zoom out.
     Component {
         id: minusC
@@ -737,13 +769,11 @@ Item {
         horizontalAlignment: onGrid ? Shape.AlignLeft : Shape.AlignHCenter
         verticalAlignment: onGrid ? Shape.AlignTop : Shape.AlignVCenter
         property alias svgPath: svgElement.path
-        // OddEvenFill for the few paths the curve renderer drops (or half-draws) under winding fill.
-        property int rule: ShapePath.WindingFill
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
             fillColor: root.color
             strokeColor: "transparent"
-            fillRule: fillIcon.rule
+            fillRule: ShapePath.WindingFill
             PathSvg { id: svgElement }
         }
     }
@@ -987,67 +1017,18 @@ Item {
         }
     }
 
-    // ---- Align icons — FreeShow's OWN Material-style glyphs (src/frontend/values/icons.ts), pulled path-for-
-    // path rather than hand-drawn, per the user's ask for "icons that freeshow used". Filled (not stroked),
-    // like FreeShow's own SVGs. Used by TextItemPanel.qml's Align section (horizontal + vertical rows).
-    Component {
-        id: alignLeftC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M15 15H3v2h12v-2zm0-8H3v2h12V7zM3 13h18v-2H3v2zm0 8h18v-2H3v2zM3 3v2h18V3H3z"
-        }
-    }
-    Component {
-        id: alignCenterC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M7 15v2h10v-2H7zm-4 6h18v-2H3v2zm0-8h18v-2H3v2zm4-6v2h10V7H7zM3 3v2h18V3H3z"
-        }
-    }
-    Component {
-        id: alignRightC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M3 21h18v-2H3v2zm6-4h12v-2H9v2zm-6-4h18v-2H3v2zm6-4h12V7H9v2zM3 3v2h18V3H3z"
-        }
-    }
-    Component {
-        id: alignJustifyC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M3 21h18v-2H3v2zm0-4h18v-2H3v2zm0-4h18v-2H3v2zm0-4h18V7H3v2zm0-6v2h18V3H3z"
-        }
-    }
-    Component {
-        id: alignTopC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M8 11h3v10h2V11h3l-4-4-4 4zM4 3v2h16V3H4z"
-        }
-    }
-    Component {
-        id: alignMiddleC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M8 19h3v4h2v-4h3l-4-4-4 4zm8-14h-3V1h-2v4H8l4 4 4-4zM4 11v2h16v-2H4z"
-        }
-    }
-    Component {
-        id: alignBottomC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M16 13h-3V3h-2v10H8l4 4 4-4zM4 19v2h16v-2H4z"
-        }
-    }
+    // ---- Align icons: TextItemPanel.qml's Align section (horizontal + vertical rows) ----
+    // Horizontal: lines of text set against that edge. Vertical: two boxes set against it.
+    Component { id: alignLeftC; LineIcon { svgPath: "M3 5h18 M3 10h11 M3 15h15 M3 20h9" } }
+    Component { id: alignCenterC; LineIcon { svgPath: "M3 5h18 M6.5 10h11 M4.5 15h15 M7.5 20h9" } }
+    Component { id: alignRightC; LineIcon { svgPath: "M3 5h18 M10 10h11 M6 15h15 M12 20h9" } }
+    Component { id: alignJustifyC; LineIcon { svgPath: "M3 5h18 M3 10h18 M3 15h18 M3 20h18" } }
+    Component { id: alignTopC; LineIcon { svgPath: "M3 3h18 M6 7h4v13h-4z M14 7h4v8h-4z" } }
+    Component { id: alignMiddleC; LineIcon { svgPath: "M2 12h4 M10 12h4 M18 12h4 M6 4h4v16h-4z M14 7h4v10h-4z" } }
+    Component { id: alignBottomC; LineIcon { svgPath: "M3 21h18 M6 4h4v13h-4z M14 9h4v8h-4z" } }
 
-    // FreeShow's own "list" glyph (src/frontend/values/icons.ts) — three bullet squares beside three text bars.
-    Component {
-        id: listBulletsC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M3,14h4v-4H3V14z M3,19h4v-4H3V19z M3,9h4V5H3V9z M8,14h13v-4H8V14z M8,19h13v-4H8V19z M8,5v4h13V5H8z"
-        }
-    }
+    // A bulleted list: three dots, three lines.
+    Component { id: listBulletsC; LineIcon { svgPath: "M3.5 6h1 M3.5 12h1 M3.5 18h1 M9 6h11 M9 12h11 M9 18h11" } }
 
     Component {
         id: shapeC
@@ -1064,188 +1045,49 @@ Item {
         }
     }
 
-    // ---- FreeShow's preview chrome glyphs (values/icons.ts, path-for-path) ----
-    Component {
-        id: transitionC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833; rule: ShapePath.OddEvenFill
-            svgPath: "M7.5,12c0-0.97,0.23-4.16,3.03-6.5C9.75,5.19,8.9,5,8,5c-3.86,0-7,3.14-7,7s3.14,7,7,7c0.9,0,1.75-0.19,2.53-0.5 C7.73,16.16,7.5,12.97,7.5,12z M16,5c-0.9,0-1.75,0.19-2.53,0.5c0.61,0.51,1.1,1.07,1.49,1.63C15.29,7.05,15.64,7,16,7c2.76,0,5,2.24,5,5s-2.24,5-5,5 c-0.36,0-0.71-0.05-1.04-0.13c-0.39,0.56-0.88,1.12-1.49,1.63C14.25,18.81,15.1,19,16,19c3.86,0,7-3.14,7-7S19.86,5,16,5z M12,6.26 C10.4,8.01,9.5,10.29,9.5,12s0.9,3.99,2.5,5.74c1.6-1.75,2.5-4.03,2.5-5.74S13.6,8.01,12,6.26z"
-        }
-    }
+    // ---- Preview controls ----
+    // "transition": a slide with a wipe running across it.
+    Component { id: transitionC; LineIcon { svgPath: "M4 4h16v16H4z M4 20L20 4 M11 20L20 11 M17 20l3-3" } }
     // "locked" / "unlocked": the padlock (the output lock — red while locked).
-    Component {
-        id: lockedC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"
-        }
-    }
-    Component {
-        id: unlockedC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h1.9c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm0 12H6V10h12v10z"
-        }
-    }
-    // "image": ClearButtons' clear.background (a picture frame with mountains).
-    Component {
-        id: imageC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"
-        }
-    }
-    // "overlays": ClearButtons' clear.overlays (two stacked layers).
-    Component {
-        id: overlaysC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M11.99 18.54l-7.37-5.73L3 14.07l9 7 9-7-1.63-1.27-7.38 5.74zM12 16l7.36-5.73L21 9l-9-7-9 7 1.63 1.27L12 16z"
-        }
-    }
-    // "audio": ClearButtons' clear.audio (a music book).
-    Component {
-        id: audioC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 5h-3v5.5c0 1.38-1.12 2.5-2.5 2.5S10 13.88 10 12.5s1.12-2.5 2.5-2.5c.57 0 1.08.19 1.5.51V5h4v2zM4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6z"
-        }
-    }
-    // "slide": ClearButtons' clear.slide (a slide card with text lines).
-    Component {
-        id: slideC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"
-        }
-    }
-    // "scripture": ClearButtons' clear.slide for scripture content (an open bible).
-    Component {
-        id: scriptureC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M21,5c-1.11-0.35-2.33-0.5-3.5-0.5c-1.95,0-4.05,0.4-5.5,1.5c-1.45-1.1-3.55-1.5-5.5-1.5S2.45,4.9,1,6v14.65 c0,0.25,0.25,0.5,0.5,0.5c0.1,0,0.15-0.05,0.25-0.05C3.1,20.45,5.05,20,6.5,20c1.95,0,4.05,0.4,5.5,1.5c1.35-0.85,3.8-1.5,5.5-1.5 c1.65,0,3.35,0.3,4.75,1.05c0.1,0.05,0.15,0.05,0.25,0.05c0.25,0,0.5-0.25,0.5-0.5V6C22.4,5.55,21.75,5.25,21,5z M21,18.5 c-1.1-0.35-2.3-0.5-3.5-0.5c-1.7,0-4.15,0.65-5.5,1.5V8c1.35-0.85,3.8-1.5,5.5-1.5c1.2,0,2.4,0.15,3.5,0.5V18.5z"
-        }
-    }
-    // "timer": ClearButtons' clear.nextTimer (stopwatch with top button).
-    Component {
-        id: timerFillC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M19.03,7.39l1.42-1.42c-0.43-0.51-0.9-0.99-1.41-1.41l-1.42,1.42C16.07,4.74,14.12,4,12,4c-4.97,0-9,4.03-9,9 c0,4.97,4.02,9,9,9s9-4.03,9-9C21,10.88,20.26,8.93,19.03,7.39z M13,14h-2V8h2V14z M9,1h6v2H9z"
-        }
-    }
+    Component { id: lockedC; LineIcon { svgPath: "M7 11V8a5 5 0 0 1 10 0v3 M5 11h14v10H5z M12 15v2.5" } }
+    Component { id: unlockedC; LineIcon { svgPath: "M7 11V8a5 5 0 0 1 9.7-1.7 M5 11h14v10H5z M12 15v2.5" } }
+    // Clear the background: a picture with a sun and hills.
+    Component { id: imageC; LineIcon { svgPath: "M3 5h18v14H3z M7.5 9h0.5 M5 19l6-7 4 4.5 2-2 4 4.5" } }
+    // Clear the overlays: a screen with a box laid over its corner.
+    Component { id: overlaysC; LineIcon { svgPath: "M3 5h18v14H3z M13 12h5v4h-5z" } }
+    // Clear the audio: a sound wave.
+    Component { id: audioC; LineIcon { svgPath: "M3 10v4 M7.5 6v12 M12 3v18 M16.5 7v10 M21 10v4" } }
+    // Clear the slide: a slide with two lines of text.
+    Component { id: slideC; LineIcon { svgPath: "M3 5h18v14H3z M7 10h10 M7 14h6" } }
+    // Clear the slide when it is scripture: an open book with lines on both pages.
+    Component { id: scriptureC; LineIcon { svgPath: "M12 6C10 4.5 6.5 4 3 5v14c3.5-1 7-0.5 9 1 M12 6c2-1.5 5.5-2 9-1v14c-3.5-1-7-0.5-9 1 M12 6v14 M6 9l3 0.5 M6 13l3 0.5 M15 9.5l3-0.5 M15 13.5l3-0.5" } }
+    // Clear the next-slide timer: a stopwatch.
+    Component { id: timerFillC; LineIcon { svgPath: "M9 2h6 M12 2v4 M12 6a7.5 7.5 0 1 1 0 15a7.5 7.5 0 1 1 0-15 M12 13.5l3-3 M18 6l2 2" } }
 
-    // ---- FreeShow's own menu glyphs (its values/icons.ts) ------------------
+    // ---- Menu glyphs -------------------------------------------------------
 
-    // "actions" — a flagged bookmark; the Item-actions submenu's own mark.
-    Component {
-        id: actionsC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M14.4 6L14 4H5v17h2v-7h5.6l.4 2h7V6z"
-        }
-    }
-    // "click_action" — a cursor over a radiating ring (reveal on click).
-    Component {
-        id: clickActionC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M11.71,17.99C8.53,17.84,6,15.22,6,12c0-3.31,2.69-6,6-6c3.22,0,5.84,2.53,5.99,5.71l-2.1-0.63C15.48,9.31,13.89,8,12,8 c-2.21,0-4,1.79-4,4c0,1.89,1.31,3.48,3.08,3.89L11.71,17.99z M22,12c0,0.3-0.01,0.6-0.04,0.9l-1.97-0.59C20,12.21,20,12.1,20,12 c0-4.42-3.58-8-8-8s-8,3.58-8,8s3.58,8,8,8c0.1,0,0.21,0,0.31-0.01l0.59,1.97C12.6,21.99,12.3,22,12,22C6.48,22,2,17.52,2,12 C2,6.48,6.48,2,12,2S22,6.48,22,12z M18.23,16.26L22,15l-10-3l3,10l1.26-3.77l4.27,4.27l1.98-1.98L18.23,16.26z"
-        }
-    }
-    // "line_reveal" — lines appearing one at a time.
-    Component {
-        id: lineRevealC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M2 9v2h19V9H2zm0 6h5v-2H2v2zm7 0h5v-2H9v2zm7 0h5v-2h-5v2z"
-        }
-    }
-    // "time_in" / "time_out" — a clock with an arriving / leaving hand pair
-    // ("time until show" / "time until hide").
-    Component {
-        id: timeInC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zM12.5 7H11v6l5.25 3.15.75-1.23-4.5-2.67z"
-        }
-    }
-    Component {
-        id: timeOutC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M15.1,19.37l1,1.74c-0.96,0.44-2.01,0.73-3.1,0.84v-2.02C13.74,19.84,14.44,19.65,15.1,19.37z M4.07,13H2.05 c0.11,1.1,0.4,2.14,0.84,3.1l1.74-1C4.35,14.44,4.16,13.74,4.07,13z M15.1,4.63l1-1.74C15.14,2.45,14.1,2.16,13,2.05v2.02 C13.74,4.16,14.44,4.35,15.1,4.63z M19.93,11h2.02c-0.11-1.1-0.4-2.14-0.84-3.1l-1.74,1C19.65,9.56,19.84,10.26,19.93,11z M8.9,19.37l-1,1.74c0.96,0.44,2.01,0.73,3.1,0.84v-2.02C10.26,19.84,9.56,19.65,8.9,19.37z M11,4.07V2.05 c-1.1,0.11-2.14,0.4-3.1,0.84l1,1.74C9.56,4.35,10.26,4.16,11,4.07z M18.36,7.17l1.74-1.01c-0.63-0.87-1.4-1.64-2.27-2.27 l-1.01,1.74C17.41,6.08,17.92,6.59,18.36,7.17z M4.63,8.9l-1.74-1C2.45,8.86,2.16,9.9,2.05,11h2.02C4.16,10.26,4.35,9.56,4.63,8.9z M19.93,13c-0.09,0.74-0.28,1.44-0.56,2.1l1.74,1c0.44-0.96,0.73-2.01,0.84-3.1H19.93z M16.83,18.36l1.01,1.74 c0.87-0.63,1.64-1.4,2.27-2.27l-1.74-1.01C17.92,17.41,17.41,17.92,16.83,18.36z M7.17,5.64L6.17,3.89 C5.29,4.53,4.53,5.29,3.9,6.17l1.74,1.01C6.08,6.59,6.59,6.08,7.17,5.64z M5.64,16.83L3.9,17.83c0.63,0.87,1.4,1.64,2.27,2.27 l1.01-1.74C6.59,17.92,6.08,17.41,5.64,16.83z M13,7h-2v5.41l4.29,4.29l1.41-1.41L13,11.59V7z"
-        }
-    }
-    // "rearrange" — a looping arrow beside a two-box stack.
-    Component {
-        id: rearrangeC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M3,11c0,2.45,1.76,4.47,4.08,4.91l-1.49-1.49L7,13l4,4.01L7,21l-1.41-1.41l1.58-1.58l0-0.06C3.7,17.54,1,14.58,1,11 c0-3.87,3.13-7,7-7h3v2H8C5.24,6,3,8.24,3,11z M22,11V4h-9v7H22z M20,9h-5V6h5V9z M13 13H22V20H13Z"
-        }
-    }
-    // "to_front" / "to_back" — the same two-box stack with the front / back box
-    // picked out; the Rearrange submenu's first and last rows.
-    Component {
-        id: toFrontC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M3 13h2v-2H3v2zm0 4h2v-2H3v2zm2 4v-2H3c0 1.1.89 2 2 2zM3 9h2V7H3v2zm12 12h2v-2h-2v2zm4-18H9c-1.11 0-2 .9-2 2v10c0 1.1.89 2 2 2h10c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 12H9V5h10v10zm-8 6h2v-2h-2v2zm-4 0h2v-2H7v2z"
-        }
-    }
-    Component {
-        id: toBackC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M9 7H7v2h2V7zm0 4H7v2h2v-2zm0-8c-1.11 0-2 .9-2 2h2V3zm4 12h-2v2h2v-2zm6-12v2h2c0-1.1-.9-2-2-2zm-6 0h-2v2h2V3zM9 17v-2H7c0 1.1.89 2 2 2zm10-4h2v-2h-2v2zm0-4h2V7h-2v2zm0 8c1.1 0 2-.9 2-2h-2v2zM5 7H3v12c0 1.1.89 2 2 2h12v-2H5V7zm10-2h2V3h-2v2zm0 12h2v-2h-2v2z"
-        }
-    }
+    // "actions" — a bookmark; the Item-actions submenu's own mark.
+    Component { id: actionsC; LineIcon { svgPath: "M6 3h12v18l-6-4-6 4z" } }
+    // "click_action" — a pointer with rays round its tip (reveal on click).
+    Component { id: clickActionC; LineIcon { svgPath: "M10 10l10 4-4.5 1.5L14 20z M10 3v3 M3 10h3 M5 5l2 2 M15 5l-2 2 M5 15l2-2" } }
+    // "line_reveal" — a line, a shorter one, and the rest still to come.
+    Component { id: lineRevealC; LineIcon { svgPath: "M3 6h18 M3 12h12 M3 18h4 M11 18h0.5 M15.5 18h0.5" } }
+    // "time_in" / "time_out" — a clock with an arrow into it / out of it ("time until show" / "time until hide").
+    Component { id: timeInC; LineIcon { svgPath: "M15 6a6 6 0 1 1 0 12a6 6 0 1 1 0-12 M15 9v3l2 2 M2 12h5 M5 10l2 2-2 2" } }
+    Component { id: timeOutC; LineIcon { svgPath: "M9 6a6 6 0 1 1 0 12a6 6 0 1 1 0-12 M9 9v3l2 2 M17 12h5 M20 10l2 2-2 2" } }
+    // "rearrange" — one arrow up, one down.
+    Component { id: rearrangeC; LineIcon { svgPath: "M8 20V4 M4.5 7.5L8 4l3.5 3.5 M16 4v16 M12.5 16.5L16 20l3.5-3.5" } }
+    // "to_front" / "to_back" — a double chevron against the end it goes to; the Rearrange submenu's first and last rows.
+    Component { id: toFrontC; LineIcon { svgPath: "M5 4h14 M7 13l5-5 5 5 M7 19l5-5 5 5" } }
+    Component { id: toBackC; LineIcon { svgPath: "M5 20h14 M7 5l5 5 5-5 M7 11l5 5 5-5" } }
     // "up" / "down" — the single-step arrows between them.
-    Component {
-        id: moveUpC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z"
-        }
-    }
-    Component {
-        id: moveDownC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M20 12l-1.41-1.41L13 16.17V4h-2v12.17l-5.58-5.59L4 12l8 8 8-8z"
-        }
-    }
+    Component { id: moveUpC; LineIcon { svgPath: "M12 20V5 M6 11l6-6 6 6" } }
+    Component { id: moveDownC; LineIcon { svgPath: "M12 4v15 M6 13l6 6 6-6" } }
     // "paste" / "select" / "duplicate" / "delete" — the clipboard rows.
-    Component {
-        id: pasteC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833; rule: ShapePath.OddEvenFill
-            svgPath: "M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z"
-        }
-    }
-    Component {
-        id: selectAllC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M3 5h2V3c-1.1 0-2 .9-2 2zm0 8h2v-2H3v2zm4 8h2v-2H7v2zM3 9h2V7H3v2zm10-6h-2v2h2V3zm6 0v2h2c0-1.1-.9-2-2-2zM5 21v-2H3c0 1.1.9 2 2 2zm-2-4h2v-2H3v2zM9 3H7v2h2V3zm2 18h2v-2h-2v2zm8-8h2v-2h-2v2zm0 8c1.1 0 2-.9 2-2h-2v2zm0-12h2V7h-2v2zm0 8h2v-2h-2v2zm-4 4h2v-2h-2v2zm0-16h2V3h-2v2zM7 17h10V7H7v10zm2-8h6v6H9V9z"
-        }
-    }
-    Component {
-        id: duplicateC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm-1 4l6 6v10c0 1.1-.9 2-2 2H7.99C6.89 23 6 22.1 6 21l.01-14c0-1.1.89-2 1.99-2h7zm-1 7h5.5L14 6.5V12z"
-        }
-    }
-    Component {
-        id: deleteC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"
-        }
-    }
+    Component { id: pasteC; LineIcon { svgPath: "M9 3h6v4H9z M9 5H5v16h14V5h-4 M8.5 12h7 M8.5 16h5" } }
+    Component { id: selectAllC; LineIcon { svgPath: "M3 7V3h4 M10 3h4 M17 3h4v4 M21 10v4 M21 17v4h-4 M14 21h-4 M7 21H3v-4 M3 14v-4 M8 8h8v8H8z" } }
+    Component { id: duplicateC; LineIcon { svgPath: "M9 9h12v12H9z M15 12v6 M12 15h6 M5 15H3V3h12v2" } }
+    Component { id: deleteC; LineIcon { svgPath: "M4 6h16 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7" } }
     // "edit" — THE app's Edit mark: the header's own Edit tab icon (ViewTabs: the pencil over its line), so every
     // "edit this" button — a template card, an overlay or template in the library, the slide menu's Edit row — wears
     // the one the operator already knows from the top of the window.
@@ -1256,15 +1098,8 @@ Item {
             svgPath: "M 4.55 14.16 L 4.55 17.35 L 7.74 17.35 L 17.14 7.95 L 13.95 4.76 Z M 19.6 5.48 C 19.93 5.15 19.93 4.61 19.6 4.28 L 17.61 2.29 C 17.28 1.96 16.74 1.96 16.41 2.29 L 14.85 3.85 L 18.04 7.04 Z M 4 20.2 L 20 20.2 L 20 21.8 L 4 21.8 Z"
         }
     }
-    // "groups" — a two-row stack; FreeShow's Change-group row (and its slide
-    // menu's group submenu).
-    Component {
-        id: groupsC
-        FillIcon {
-            width: 24; height: 24; scale: 0.5833
-            svgPath: "M3,17v-2c0-1.1,0.9-2,2-2h14c1.1,0,2,0.9,2,2v2c0,1.1-0.9,2-2,2H5C3.9,19,3,18.1,3,17z M3,7v2c0,1.1,0.9,2,2,2h14c1.1,0,2-0.9,2-2V7c0-1.1-0.9-2-2-2H5C3.9,5,3,5.9,3,7z"
-        }
-    }
+    // "groups" — two rows, each with its tab; the Change-group row (and the slide menu's group submenu).
+    Component { id: groupsC; LineIcon { svgPath: "M3 4h18v6H3z M3 14h18v6H3z M7 4v6 M7 14v6" } }
 
     // ---- Resource-health glyphs (Lucide 24 grid, stroke 2) -----------------
     Component {

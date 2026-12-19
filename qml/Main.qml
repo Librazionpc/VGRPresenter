@@ -281,18 +281,8 @@ ApplicationWindow {
             else
                 EventBus.notify(qsTr("The new template could not be opened for editing."), "warning", qsTr("Templates"))
         }
-        // The Scripture tab's "Convert to show": a new show with the slides the engine built for the passage, opened on the Edit screen.
         // A Functions-pane action row's Run mark.
         onActionRunRequested: (actionId) => window.runActionById(actionId)
-        onScriptureShowRequested: (name, slides) => {
-            editScreen.session.closeDesign()
-            editScreen.session.guardUnsaved(function () {
-                ShowService.newShowDocument(name)
-                slides.forEach((s) => ShowService.addSlide({ title: s.title, background: s.background, blocks: s.blocks }))
-                editScreen.session.applyShow(ShowService.currentShow)
-                window.currentView = "edit"
-            })
-        }
     }
 
     EditScreen {
@@ -328,7 +318,10 @@ ApplicationWindow {
     }
     // Switching the page while Settings is open is also "where you were" (see
     // rememberSettingsPage): the newest section is the one a resume comes back to.
-    onSettingsSectionChanged: window.rememberSettingsPage()
+    onSettingsSectionChanged: {
+        window.popupOnly = ""      // (moved to another page: Settings stays)
+        window.rememberSettingsPage()
+    }
 
     function rememberSettingsPage() {
         if (!behaviors.started)
@@ -349,12 +342,25 @@ ApplicationWindow {
     // Straight to one style's Edit Style window, or one output's own settings on Routing.
     property int pendingEditOutputRow: -1
     function openStyleEditor(styleId) {
+        const fromOutside = !settingsScrim.visible
         window.pendingEditStyleId = styleId   // (read by the Styles page the moment it exists)
         window.openSettings("styles")
+        if (fromOutside)
+            window.popupOnly = "styles"
     }
     function openOutputSettings(row) {
+        const fromOutside = !settingsScrim.visible
         window.pendingEditOutputRow = row     // (read by the Routing page the same way)
         window.openSettings("routing")
+        if (fromOutside)
+            window.popupOnly = "routing"
+    }
+    // SETTINGS OPENED ONLY FOR ONE POPUP (the two above): closing that popup closes Settings with it, so a volunteer
+    // is back where they were. Holds the page's key while that is so.
+    property string popupOnly: ""
+    function closePopupOnly(section) {
+        if (window.popupOnly === section)
+            settingsScrim.visible = false
     }
 
     AppHeader {
@@ -687,7 +693,12 @@ ApplicationWindow {
         captionReserveHeight: appHeader.captionClusterHeight * window.uiScale
     }
 
-    AppCursorCatcher { }
+    // On top of every popup and shade: it only watches the pointer (blocking nothing), and a shade under it would
+    // otherwise keep it from hearing the pointer at all, so nothing in a menu or popup lit up.
+    AppCursorCatcher {
+        parent: Overlay.overlay
+        z: 100000
+    }
 
 
     // THE KEPT POINTER MARKS (reading.keptMarks, written by CenterPreviewPage): every surface and the engine's outputs
@@ -743,6 +754,8 @@ ApplicationWindow {
         onVisibleChanged: {
             // Opening and closing Settings is part of "where you were" (see
             // rememberSettingsPage): open records the page on screen, closed clears it.
+            if (!settingsScrim.visible)
+                window.popupOnly = ""
             window.rememberSettingsPage()
             // The page underneath must not answer clicks that belong to this modal.
             ModalStack.settingsOpen = settingsScrim.visible
@@ -784,7 +797,6 @@ ApplicationWindow {
                     sourceComponent: {
                         switch (window.settingsSection) {
                         case "general": return generalScreenComponent
-                        case "privacy": return privacyScreenComponent
                         case "smart": return smartConfigScreenComponent
                         case "recording": return recordingScreenComponent
                         case "plugins": return pluginsScreenComponent
@@ -817,14 +829,6 @@ ApplicationWindow {
     }
 
     Component {
-        id: privacyScreenComponent
-        PrivacyScreen {
-            objectName: "privacyScreen"
-            onSectionRequested: (key) => window.settingsSection = key
-        }
-    }
-
-    Component {
         id: smartConfigScreenComponent
         SmartConfigScreen {}
     }
@@ -845,6 +849,7 @@ ApplicationWindow {
             objectName: "stylesScreen"
             openStyleId: window.pendingEditStyleId
             onOpenStyleHandled: window.pendingEditStyleId = ""
+            onStyleEditorClosed: Qt.callLater(window.closePopupOnly, "styles")
             onTemplateEditRequested: (id) => window.editTemplateFromSettings(id)
         }
     }
@@ -867,6 +872,7 @@ ApplicationWindow {
             objectName: "routingScreen"
             openOutputRow: window.pendingEditOutputRow
             onOpenOutputHandled: window.pendingEditOutputRow = -1
+            onOutputEditorClosed: Qt.callLater(window.closePopupOnly, "routing")
             onSectionRequested: (key) => window.settingsSection = key
             onStyleEditRequested: (styleId) => {
                 window.pendingEditStyleId = styleId   // (read by the Styles page the moment it exists)
@@ -900,7 +906,7 @@ ApplicationWindow {
 
     OutputWindowManager { id: outputWindows }
 
-    // File > Import: every format the engine reads (FreeShow's Import screen). Above the screens and the Settings overlay, below the toasts.
+    // File > Import: every format the engine reads. Above the screens and the Settings overlay, below the toasts.
     ImportDialog {
         id: importDialog
         objectName: "selfTestImportDialog"
@@ -6778,36 +6784,6 @@ ApplicationWindow {
         id: selfTestCardPreviewQuit
         interval: 4000
         onTriggered: SelfTest.quit()
-    }
-    // ---- Camera / microphone access for the scenarios that open one ----------
-    // Settings › Privacy & Sensors keeps both OFF on a fresh profile, and a refused device reads as "0 fps" or a
-    // "starved" tap — a privacy answer that looks like a broken camera. These scenarios measure the device, so they
-    // switch access on themselves (as soon as the settings store is open, well before their ~9 s start) instead of
-    // depending on what the profile happens to hold, and put the operator's values back at quit.
-    readonly property bool stNeedsSensors: (typeof SelfTestInputRate !== "undefined" && SelfTestInputRate)
-                                           || (typeof SelfTestBlackout !== "undefined" && SelfTestBlackout)
-                                           || (typeof SelfTestBusLight !== "undefined" && SelfTestBusLight)
-                                           || (typeof SelfTestVideoFps !== "undefined" && SelfTestVideoFps)
-    property var stSensorsSaved: null    // { camera, microphone } as they were, once switched on
-    Timer {
-        running: window.stNeedsSensors
-        interval: 0
-        onTriggered: SettingsService.whenReady(function() {
-            window.stSensorsSaved = { camera: SettingsService.value("privacy.camera") === true,
-                                      microphone: SettingsService.value("privacy.microphone") === true }
-            SettingsService.setValue("privacy.camera", true)
-            SettingsService.setValue("privacy.microphone", true)
-            console.log("[SELFTEST-SENSORS] camera and microphone access on for this run (were camera="
-                        + window.stSensorsSaved.camera + " microphone=" + window.stSensorsSaved.microphone + ")")
-        })
-    }
-    Connections {
-        target: Qt.application
-        enabled: window.stSensorsSaved !== null
-        function onAboutToQuit() {
-            SettingsService.setValue("privacy.camera", window.stSensorsSaved.camera)
-            SettingsService.setValue("privacy.microphone", window.stSensorsSaved.microphone)
-        }
     }
     // ---- Program-feed rate for a held camera (VGR_INPUTRATE_TEST=1) ----------
     property string irLabel: ""

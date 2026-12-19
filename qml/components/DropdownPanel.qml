@@ -29,6 +29,9 @@ Rectangle {
     signal itemActivated(string label, var item)
 
     property bool dismissOnOutsideClick: false
+    // The page behind an open menu is shaded and frozen, by the popups' own shade (ModalScrim). Off for a menu
+    // that opens beside another one, which already has it.
+    property bool overlay: true
     property int highlightedIndex: -1
     signal itemPicked(int index, var payload)
 
@@ -491,6 +494,26 @@ Rectangle {
             y: content.y + headerCol.height + 4
             height: Math.max(0, itemFlick.height - 8)
             z: 1
+        }
+    }
+
+    Loader {
+        // (made when the menu opens: most menus are never opened)
+        active: root.overlay && !root.isFlyout && root.visible
+        visible: active
+        parent: root.parent
+        anchors.fill: parent
+        // (a menu placed where it is declared, as the menu bar's are, sits on the design canvas, which can be
+        // smaller than the window: its shade reaches past it)
+        anchors.margins: root.anchorItem ? 0 : -4000
+        anchors.topMargin: ModalStack.chromeHeight   // the top bar stays in sight, as with the popups
+        z: root.z - 2
+        sourceComponent: ModalScrim {
+            objectName: "selfTestMenuShade"
+            color: "#80000000"
+            // (a menu a caller opened at a point; one bound to a property is closed by its owner)
+            clickToDismiss: root.anchorItem !== null
+            onDismissed: root.visible = false
         }
     }
 

@@ -552,7 +552,7 @@ Result<void> ProjectLibrary::MoveItems(std::string_view projectId, const std::ve
         if (selected.empty()) return {};
         if (position < 0 || position > count) return Invalid("that is not a place in the list");
 
-        // FreeShow's mover: lift the items out, then put them back together at the place, counting from what is left.
+        // The mover: lift the items out, then put them back together at the place, counting from what is left.
         std::vector<ProjectItem> moved, rest;
         int newPos = position;
         for (int i = 0; i < count; ++i) {

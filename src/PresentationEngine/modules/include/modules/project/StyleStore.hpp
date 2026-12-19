@@ -24,7 +24,7 @@ struct StoredStyle {
     bool clearBackgroundOnText = false;
     bool showTemplates[5] = {false, false, false, false, false};
     std::string templateKeys[4];                        // shows | media | scripture | table
-    // Shows-only category label (free text; FreeShow styles name a category).
+    // Shows-only category label (free text).
     std::string category;
     // Optional per-show-library-category template overrides. A row is retained
     // while its override is off so the user can prepare the template first.

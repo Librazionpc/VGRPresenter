@@ -133,7 +133,7 @@ Item {
         input.textEdited()
     }
     // The freeze guard's state: the completed box content letters are frozen against
-    // until a digit or backspace ("" = not frozen). FreeShow's 1.5s timeout applies.
+    // until a digit or backspace ("" = not frozen). A 1.5s timeout applies.
     property string frozenText: ""
     // How many trailing characters of frozenText are a SELECTED suggestion (the chapter digit of
     // "1 John 1"): a letter typed over them is a keystroke for the word before, not a new chapter.
@@ -432,7 +432,7 @@ Item {
             }
             root.text = text
             root.edited(text)
-            // AUTO-DIVIDER (FreeShow's ": "): once the typed book + chapter is valid, the
+            // AUTO-DIVIDER (": "): once the typed book + chapter is valid, the
             // configured divider is offered. It is committed only after a short pause, so a
             // chapter like "12" is typed whole instead of becoming "1: 2" after the first digit.
             if (grew && root.suggestions) {

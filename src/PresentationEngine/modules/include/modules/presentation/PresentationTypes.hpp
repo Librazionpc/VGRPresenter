@@ -271,7 +271,7 @@ struct OutputStyleSpec {
     // The template design's background ("#rrggbb" / ""), painted under the
     // windows exactly like a style's colour is painted under a slide.
     std::string templateBusBackground;
-    // FreeShow's clearStyleBackgroundOnText: when the slide itself carries a
+    // Clear the style background on text: when the slide itself carries a
     // background colour, the style's background steps aside for it.
     bool clearBackgroundOnText = false;
     bool showShows = true;

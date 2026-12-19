@@ -28,6 +28,10 @@ void TestPlatformPathsParity();
 // label-with-place are checked with no monitor. The key/label round trip runs only when a screen exists.
 void TestQtScreensNaming();
 void TestPreviewFrameSharedContract();
+void TestLinkSource();
+void TestYouTube();
+void TestSecretStore();
+void TestWebClient();
 #ifndef _WIN32
 void TestQtFrameSourceStills();
 #endif
@@ -221,7 +225,6 @@ void TestDropRules();
 void TestProjectLibrary();
 void TestAppSettings();
 void TestAppSettingsShippedBaseline();
-void TestSensorGrantSeeding();
 void TestReferencePaneSettingsArePerTab();
 void TestBibleOutline();
 void TestBiblePersistence();
